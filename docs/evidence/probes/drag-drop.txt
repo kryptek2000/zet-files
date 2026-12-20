@@ -1,0 +1,40 @@
+== Wayland drag-and-drop probes with cooperating GTK4 apps (no file copying) ==
+Session: Hyprland workspace 9, app tiled left [12,38] 621x670 logical, cooperating helper
+right [647,38] 621x670 logical; scale 1.5; pointer events injected as real Wayland input
+via tools/zf-pointer (wlr virtual pointer); screenshots via grim.
+
+== Outgoing: ZET Files -> cooperating GTK4 drop target ==
+  ./target/release/zet-files ~/Projects/zet-files                     # current gruvbox theme
+  python3 tools/probes/gtk_drop_target.py /tmp/opencode/helper.log
+  tools/zf-pointer move 168 930 sleep 250 drag 168 930 1400 500 35
+Drop target log:
+  03:03:52 DROP uri-list count=1 uris=['file:///home/bandit/Projects/zet-files/README.md'] at=(262,271)
+App toast in captures/live-dnd-outgoing.png: "Drag finished; ZET Files wrote nothing".
+Evidence: dropped data was text/uri-list only; cooperating target only displays/logs URI;
+ZET Files performed no copy.
+
+== Incoming: cooperating GTK4 drag source -> ZET Files (directory) ==
+  ./target/release/zet-files ~/Projects/zet-files
+  python3 tools/probes/gtk_drag_source.py 'file:///tmp/opencode/zf-fixtures/drop-dir' /tmp/opencode/drag-source.log
+  tools/zf-pointer drag 1300 305 450 600 40 sleep 400
+Drag source log:
+  03:04:19 READY drag source window presented
+  03:04:31 DRAG prepare uri=file:///tmp/opencode/zf-fixtures/drop-dir
+  03:04:31 DRAG begin
+  03:04:32 DRAG end delete=False
+App log:
+zet-files: status: Loading… | 13 entries | theme gruvbox
+zet-files: status: 13 items | 13 entries | theme gruvbox
+zet-files: status: 13 items | 0 entries | theme gruvbox
+zet-files: status: Loading… | 2 entries | theme gruvbox
+zet-files: status: 2 items | 2 entries | theme gruvbox
+Mid-drag screenshot captures/live-dnd-incoming-overlay.png shows the overlay:
+  "Drop to open location (read-only, no files copied)"
+After-drop screenshot captures/live-dnd-incoming-result.png shows the dropped directory opened
+read-only (inside.txt 17 bytes, second.md 7 bytes) with toast "Opened dropped location
+/tmp/opencode/zf-fixtures/drop-dir (read-only)".
+Dropped fixture hashes before/after (unchanged; target never copies):
+  0812360e6d08d08ab6140faf2171a1991b944d1cf90bfe921518a94adcad1866  inside.txt
+  480c2336b410f1ad5f8bf1b28944490255804b65350c527787e74ebdd511e3a4  second.md
+Regular-file drops use the worker's NotADirectory fallback to open the parent directory and
+select the file (covered by integration/UI logic); symlinks are never followed recursively.

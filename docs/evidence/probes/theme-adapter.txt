@@ -1,0 +1,63 @@
+
+=== current Omarchy theme (live state symlink) ===
+theme: gruvbox
+origin: Omarchy theme gruvbox (/home/bandit/.local/state/omarchy/current/theme)
+mode: dark
+palette: window=#161616 panel=#202020 text=#d4be98 muted=#857863 accent=#7daea3 accent2=#c08f9d selection=#2e4540 border=#49534c error=#ea6962
+fallback: false
+
+=== installed Omarchy theme: catppuccin (dark, blue/violet) ===
+theme: catppuccin
+origin: Omarchy theme catppuccin (/usr/share/omarchy/themes/catppuccin)
+mode: dark
+palette: window=#101019 panel=#171724 text=#cdd6f4 muted=#7d8298 accent=#89b4fa accent2=#bca9f8 selection=#142f5d border=#45516d error=#f38ba8
+fallback: false
+
+=== installed Omarchy theme: catppuccin-latte (light) ===
+theme: catppuccin-latte
+origin: Omarchy theme catppuccin-latte (/usr/share/omarchy/themes/catppuccin-latte)
+mode: light
+palette: window=#eff1f5 panel=#f9fafb text=#4c4f69 muted=#81838f accent=#1e66f5 accent2=#7143f0 selection=#d6e2fa border=#dee1e7 error=#d20f39
+fallback: false
+
+=== installed Omarchy theme: gruvbox (warm dark, current), ===
+theme: gruvbox
+origin: Omarchy theme gruvbox (/usr/share/omarchy/themes/gruvbox)
+mode: dark
+palette: window=#161616 panel=#202020 text=#d4be98 muted=#857863 accent=#7daea3 accent2=#c08f9d selection=#2e4540 border=#49534c error=#ea6962
+fallback: false
+
+=== missing theme directory -> Signature fallback ===
+theme: Signature fallback
+origin: Signature fallback: /tmp/zet-theme-probe.UW3rm5/does-not-exist/colors.toml: No such file or directory (os error 2)
+mode: dark
+palette: window=#070d1b panel=#0b1328 text=#eef2ff muted=#8b97b8 accent=#5b7cff accent2=#8a63ff selection=#13235f border=#24335c error=#ff6f7f
+fallback: true
+
+=== malformed colors.toml -> Signature fallback ===
+theme: Signature fallback
+origin: Signature fallback: /tmp/zet-theme-probe.UW3rm5/malformed/colors.toml: malformed colors.toml (line 2: invalid color for accent: "not-a-colour")
+mode: dark
+palette: window=#070d1b panel=#0b1328 text=#eef2ff muted=#8b97b8 accent=#5b7cff accent2=#8a63ff selection=#13235f border=#24335c error=#ff6f7f
+fallback: true
+
+=== incomplete colors.toml -> Signature fallback ===
+theme: Signature fallback
+origin: Signature fallback: /tmp/zet-theme-probe.UW3rm5/incomplete/colors.toml: incomplete colors.toml (missing selection, muted, background, dark_background, darker_background, lighter_background, foreground, dark_foreground, light_foreground, bright_foreground, red, yellow, green, cyan, blue, magenta)
+mode: dark
+palette: window=#070d1b panel=#0b1328 text=#eef2ff muted=#8b97b8 accent=#5b7cff accent2=#8a63ff selection=#13235f border=#24335c error=#ff6f7f
+fallback: true
+
+=== explicit reload: swap disposable theme copy dark -> light and re-read ===
+# before swap (expects catppuccin dark):
+theme: swap
+origin: Omarchy theme swap (/tmp/zet-theme-probe.UW3rm5/swap)
+mode: dark
+palette: window=#101019 panel=#171724 text=#cdd6f4 muted=#7d8298 accent=#89b4fa accent2=#bca9f8 selection=#142f5d border=#45516d error=#f38ba8
+fallback: false
+# after swap (expects light derivation; same call path as F5 reload):
+theme: swap
+origin: Omarchy theme swap (/tmp/zet-theme-probe.UW3rm5/swap)
+mode: light
+palette: window=#eff1f5 panel=#f9fafb text=#4c4f69 muted=#81838f accent=#1e66f5 accent2=#7143f0 selection=#d6e2fa border=#dee1e7 error=#d20f39
+fallback: false

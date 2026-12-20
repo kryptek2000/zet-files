@@ -1,0 +1,43 @@
+[package]
+name = "zet-files"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "ZET Files — native, keyboard-first file manager foundation (ZF-00B read-only slice)"
+repository = "https://github.com/kryptek2000/zet-files"
+publish = false
+
+[lib]
+name = "zet_files"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zet-files"
+path = "src/main.rs"
+
+[dependencies]
+accesskit = "0.25"
+accesskit_unix = "0.24"
+bytemuck = { version = "1", features = ["derive"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+env_logger = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
+libc = "0.2"
+log = "0.4"
+percent-encoding = "2"
+pollster = "0.4"
+raw-window-handle = "0.6"
+resvg = { version = "0.51", default-features = false }
+unicode-segmentation = "1"
+winit = "=0.31.0-beta.5"
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

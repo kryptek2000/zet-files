@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="{{FOLDER_LIGHT}}"/>
+      <stop offset="0.52" stop-color="{{FOLDER_MID}}"/>
+      <stop offset="1" stop-color="{{FOLDER_DARK}}"/>
+    </linearGradient>
+  </defs>
+  <path d="M5 15.5A6.5 6.5 0 0 1 11.5 9h12.1c1.7 0 3.4.7 4.6 1.9l2.6 2.6c1.2 1.2 2.9 1.9 4.6 1.9H52A6 6 0 0 1 58 21.4V48a7 7 0 0 1-7 7H12a7 7 0 0 1-7-7V15.5z" fill="url(#g)" fill-opacity="0.88"/>
+  <rect x="4" y="20" width="56" height="35" rx="8.5" fill="url(#g)" stroke="{{FOLDER_LIGHT}}" stroke-opacity="0.55" stroke-width="1.3"/>
+  <path d="M7 25.5h50" stroke="{{FOLDER_LIGHT}}" stroke-opacity="0.38" stroke-width="1.4" stroke-linecap="round"/>
+  <rect x="10" y="27" width="44" height="22" rx="5" fill="none" stroke="{{FOLDER_LIGHT}}" stroke-opacity="0.16" stroke-width="1"/>
+</svg>

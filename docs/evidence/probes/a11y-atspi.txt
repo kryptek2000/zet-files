@@ -1,0 +1,126 @@
+== AT-SPI session state before probe (runtime only, originally false) ==
+(<true>,)
+
+== probe 1: dump tree depth 4 and click list item AGENTS.md (visible virtualized row) ==
+/home/bandit/Projects/zet-files/tools/probes/a11y_probe.py:39: DeprecationWarning: Atspi.Action.get_action_name is deprecated
+  names.append(Atspi.Action.get_action_name(node, i))
+A11Y frame before: 'ZET Files — zet-files'
+[application] name='zet-files' actions=[] states= children=1
+  [frame] name='ZET Files — zet-files' description='~/Projects/zet-files' actions=[] states=active,enabled,sensitive,showing,visible children=5
+    [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=7
+      [button] name='Back' actions=[] states=showing,visible children=0
+      [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Refresh folder and theme' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Hide inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to Home' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to Projects' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Current location: zet-files' actions=[] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [landmark] name='Places' actions=[] states=enabled,sensitive,showing,visible children=8
+      [button] name='Collapse places rail' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Home: ~' description='Current folder. ~' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [button] name='Documents: ~/Documents' description='~/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Downloads: ~/Downloads' description='~/Downloads' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Music: ~/Music' description='~/Music' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Pictures: ~/Pictures' description='~/Pictures' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Videos: ~/Videos' description='~/Videos' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='File System: /' description='/' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list box] name='Files in ~/Projects/zet-files — 13 items' actions=[] states=enabled,focusable,focused,sensitive,showing,vertical,visible children=11
+      [list item] name='.git' description='Folder, not applicable, modified Dec 20 2026, 02:36, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='.github' description='Folder, not applicable, modified Dec 20 2026, 02:33, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='assets' description='Folder, not applicable, modified Dec 20 2026, 02:33, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='docs' description='Folder, not applicable, modified Dec 20 2026, 02:37, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='src' description='Folder, not applicable, modified Dec 20 2026, 01:54, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='target' description='Folder, not applicable, modified Dec 20 2026, 02:31, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='tests' description='Folder, not applicable, modified Dec 20 2026, 02:31, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='tools' description='Folder, not applicable, modified Dec 20 2026, 02:33, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='.gitignore' description='File, 74 bytes, modified Dec 20 2026, 02:33, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='AGENTS.md' description='Markdown document, 5.4 KiB (5,481 bytes), modified Dec 20 2026, 02:33, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Cargo.lock' description='Lockfile, 87.9 KiB (90,058 bytes), modified Dec 20 2026, 01:39, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [panel] name='Inspector' actions=[] states=enabled,sensitive,showing,visible children=4
+      [button] name='Collapse inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [label] name='No item selected' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Folder: ~/Projects/zet-files' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Items: 13 items' actions=[] states=enabled,sensitive,showing,visible children=0
+    [status bar] name='13 items' actions=[] states=enabled,sensitive,showing,visible children=0
+A11Y action click on [list item] 'AGENTS.md': result=True
+A11Y frame after: 'ZET Files — zet-files'
+[application] name='zet-files' actions=[] states= children=1
+  [frame] name='ZET Files — zet-files' description='~/Projects/zet-files' actions=[] states=active,enabled,sensitive,showing,visible children=5
+    [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=7
+    [landmark] name='Places' actions=[] states=enabled,sensitive,showing,visible children=8
+    [list box] name='Files in ~/Projects/zet-files — 13 items' actions=[] states=enabled,sensitive,showing,vertical,visible children=11
+    [panel] name='Inspector' actions=[] states=enabled,sensitive,showing,visible children=7
+    [status bar] name='13 items · 1 selected' actions=[] states=enabled,sensitive,showing,visible children=0
+
+== probe 2: dump depth 4 after selection (focused/selected row, Inspector labels) ==
+/home/bandit/Projects/zet-files/tools/probes/a11y_probe.py:39: DeprecationWarning: Atspi.Action.get_action_name is deprecated
+  names.append(Atspi.Action.get_action_name(node, i))
+A11Y frame before: 'ZET Files — zet-files'
+[application] name='zet-files' actions=[] states= children=1
+  [frame] name='ZET Files — zet-files' description='~/Projects/zet-files' actions=[] states=active,enabled,sensitive,showing,visible children=5
+    [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=7
+      [button] name='Back' actions=[] states=showing,visible children=0
+      [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Refresh folder and theme' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Hide inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to Home' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to Projects' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Current location: zet-files' actions=[] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [landmark] name='Places' actions=[] states=enabled,sensitive,showing,visible children=8
+      [button] name='Collapse places rail' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Home: ~' description='Current folder. ~' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [button] name='Documents: ~/Documents' description='~/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Downloads: ~/Downloads' description='~/Downloads' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Music: ~/Music' description='~/Music' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Pictures: ~/Pictures' description='~/Pictures' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Videos: ~/Videos' description='~/Videos' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='File System: /' description='/' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list box] name='Files in ~/Projects/zet-files — 13 items' actions=[] states=enabled,sensitive,showing,vertical,visible children=11
+      [list item] name='.git' description='Folder, not applicable, modified Dec 20 2026, 02:36, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='.github' description='Folder, not applicable, modified Dec 20 2026, 02:33, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='assets' description='Folder, not applicable, modified Dec 20 2026, 02:33, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='docs' description='Folder, not applicable, modified Dec 20 2026, 02:37, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='src' description='Folder, not applicable, modified Dec 20 2026, 01:54, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='target' description='Folder, not applicable, modified Dec 20 2026, 02:31, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='tests' description='Folder, not applicable, modified Dec 20 2026, 02:31, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='tools' description='Folder, not applicable, modified Dec 20 2026, 02:33, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='.gitignore' description='File, 74 bytes, modified Dec 20 2026, 02:33, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='AGENTS.md' description='Markdown document, 5.4 KiB (5,481 bytes), modified Dec 20 2026, 02:33, permissions rw-r--r-- (644)' actions=['click'] states=enabled,focusable,focused,selectable,selected,sensitive,showing,visible children=0
+      [list item] name='Cargo.lock' description='Lockfile, 87.9 KiB (90,058 bytes), modified Dec 20 2026, 01:39, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [panel] name='Inspector' actions=[] states=enabled,sensitive,showing,visible children=7
+      [button] name='Collapse inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [label] name='Name: AGENTS.md' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Kind: Markdown document' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Location: ~/Projects/zet-files' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Size: 5.4 KiB (5,481 bytes)' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Modified: Dec 20 2026, 02:33' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Permissions: rw-r--r-- (644)' actions=[] states=enabled,sensitive,showing,visible children=0
+    [status bar] name='13 items · 1 selected' actions=[] states=enabled,sensitive,showing,visible children=0
+
+== probe 3: click Up button via AT-SPI action ==
+A11Y frame before: 'ZET Files — zet-files'
+[application] name='zet-files' actions=[] states= children=1
+  [frame] name='ZET Files — zet-files' description='~/Projects/zet-files' actions=[] states=active,enabled,sensitive,showing,visible children=5
+    [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=7
+    [landmark] name='Places' actions=[] states=enabled,sensitive,showing,visible children=8
+    [list box] name='Files in ~/Projects/zet-files — 13 items' actions=[] states=enabled,sensitive,showing,vertical,visible children=11
+    [panel] name='Inspector' actions=[] states=enabled,sensitive,showing,visible children=7
+    [status bar] name='13 items · 1 selected' actions=[] states=enabled,sensitive,showing,visible children=0
+A11Y action click on [button] 'Up': result=True
+A11Y frame after: 'ZET Files — Projects'
+[application] name='zet-files' actions=[] states= children=1
+  [frame] name='ZET Files — Projects' description='~/Projects' actions=[] states=active,enabled,sensitive,showing,visible children=5
+    [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=6
+    [landmark] name='Places' actions=[] states=enabled,sensitive,showing,visible children=8
+    [list box] name='Files in ~/Projects — 6 items' actions=[] states=enabled,focusable,focused,sensitive,showing,vertical,visible children=6
+    [panel] name='Inspector' actions=[] states=enabled,sensitive,showing,visible children=4
+    [status bar] name='6 items' actions=[] states=enabled,sensitive,showing,visible children=0
+
+== app stderr log ==
+[2026-12-20T08:02:32Z WARN  winit_wayland::window::state] `xdg_toplevel_icon_manager_v1` is not supported
+zet-files: renderer ready: Vulkan / IntegratedGpu / Intel(R) HD Graphics 620 (KBL GT2) / Intel open-source Mesa driver / "Mesa 26.3.1-arch1.3" (surface Rgba8UnormSrgb, 1280x720 px, scale 1)
+zet-files: first frame presented: startup=148.6ms scan_so_far=142.1ms entries=0 theme=catppuccin
+zet-files: status: Loading… | 13 entries | theme catppuccin
+zet-files: status: 13 items | 13 entries | theme catppuccin
+zet-files: status: 13 items · 1 selected | 0 entries | theme catppuccin
+zet-files: status: Loading… | 6 entries | theme catppuccin

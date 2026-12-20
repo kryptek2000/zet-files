@@ -1,0 +1,28 @@
+== Live theme swap + explicit F5 reload (Omarchy files never modified) ==
+Setup: disposable copy of an installed theme under /tmp/opencode/theme-swap:
+  mkdir -p /tmp/opencode/theme-swap
+  cp /usr/share/omarchy/themes/catppuccin/colors.toml /tmp/opencode/theme-swap/colors.toml
+  ZET_FILES_THEME_DIR=/tmp/opencode/theme-swap ./target/release/zet-files ~/Projects/zet-files
+Actions (live window on Hyprland workspace 9, 1256x670 logical at 1.5 scale):
+  wtype -k End                      # select README.md (inspector shows real metadata)
+  grim -> cropped 1884x1005 px     # captures/live-theme-reload-dark.png
+  cp /usr/share/omarchy/themes/catppuccin-latte/colors.toml /tmp/opencode/theme-swap/colors.toml
+  wtype -k F5                       # explicit reload of theme + directory (no restart)
+  grim -> cropped 1884x1005 px     # captures/live-theme-reload-light.png
+
+App stderr (live-theme.log):
+[2026-12-20T08:02:43Z WARN  winit_wayland::window::state] `xdg_toplevel_icon_manager_v1` is not supported
+zet-files: renderer ready: Vulkan / IntegratedGpu / Intel(R) HD Graphics 620 (KBL GT2) / Intel open-source Mesa driver / "Mesa 26.3.1-arch1.3" (surface Rgba8UnormSrgb, 1280x720 px, scale 1)
+zet-files: first frame presented: startup=146.3ms scan_so_far=140.0ms entries=0 theme=theme-swap
+zet-files: status: Loading… | 13 entries | theme theme-swap
+zet-files: status: 13 items | 13 entries | theme theme-swap
+zet-files: status: 13 items · 1 selected | 13 entries | theme theme-swap
+zet-files: theme loaded: theme-swap (Omarchy theme theme-swap (/tmp/opencode/theme-swap))
+zet-files: status: 13 items · 1 selected | 0 entries | theme theme-swap
+zet-files: status: Loading… | 13 entries | theme theme-swap
+
+Result: dark blue/violet catppuccin-derived surfaces/selection switched in-place to the
+contrast-derived light palette after F5; README.md stayed selected and Inspector refreshed
+(13 items · 1 selected, theme label "theme-swap"); nothing was written to Omarchy or Hyprland
+configuration. Installed theme directories were also read directly via --print-theme
+(theme-adapter.txt) without using live Omarchy switching.

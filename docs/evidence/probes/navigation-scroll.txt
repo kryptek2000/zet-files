@@ -1,0 +1,50 @@
+== Live navigation, keyboard selection, wheel scroll and Back/Up (Hyprland, scale 1.5) ==
+Session A (previous live session on 1256x670 logical window, catppuccin theme):
+  wtype -k Down; wtype -k Down          -> status: 9 items · 1 selected (assets row), Inspector updated
+  wtype -k Return                       -> opened real folder assets (2 entries)
+  wtype -k BackSpace                    -> Up: returned to zet-files (9 entries)
+  wtype -M alt -k Left -m alt           -> Back: returned into assets (2 entries)
+  wtype -M ctrl -k i -m ctrl            -> Inspector collapsed; list reflowed to use freed width
+  wtype -M ctrl -k b -m ctrl            -> Rail collapsed; content full width; rail toggle appeared
+  pointer click on row (virtual pointer) -> selected src; double click opened src (13 entries)
+  pointer clicks on rail toggle / Inspector toggle -> panels restored
+  Tail of live2.log:
+zet-files: first frame presented: startup=263.6ms scan_so_far=253.2ms entries=0 theme=catppuccin
+zet-files: status: Loading… | 9 entries | theme catppuccin
+zet-files: status: 9 items | 9 entries | theme catppuccin
+zet-files: status: 9 items · 1 selected | 9 entries | theme catppuccin
+zet-files: status: Loading… | 2 entries | theme catppuccin
+zet-files: status: 2 items | 2 entries | theme catppuccin
+zet-files: status: Loading… | 9 entries | theme catppuccin
+zet-files: status: 9 items | 9 entries | theme catppuccin
+zet-files: status: Loading… | 2 entries | theme catppuccin
+zet-files: status: 2 items | 2 entries | theme catppuccin
+zet-files: status: Loading… | 9 entries | theme catppuccin
+zet-files: status: 9 items | 9 entries | theme catppuccin
+zet-files: status: 9 items · 1 selected | 9 entries | theme catppuccin
+zet-files: status: Loading… | 13 entries | theme catppuccin
+zet-files: status: 13 items | 13 entries | theme catppuccin
+zet-files: status: Loading… | 0 entries | theme catppuccin
+zet-files: status: Loading… | 10 entries | theme catppuccin
+zet-files: status: 10 items | 10 entries | theme catppuccin
+zet-files: status: 10 items · 1 selected | 10 entries | theme catppuccin
+zet-files: status: Loading… | 0 entries | theme catppuccin
+
+Session B (100-entry disposable fixture /tmp/opencode/zf-fixtures/scroll-100, current gruvbox theme):
+  ./target/release/zet-files /tmp/opencode/zf-fixtures/scroll-100
+  wtype -k Down; wtype -k Page_Down; wtype -k Page_Down
+  pointer moved over list; zf-pointer scroll down 4 (wheel); wtype -k End
+== keyboard navigation & wheel on 100-entry disposable fixture ==
+-- initial
+zet-files: status: 100 items | 100 entries | theme gruvbox
+-- after Down, Page_Down x2
+zet-files: status: 100 items · 1 selected | 100 entries | theme gruvbox
+-- after wheel scroll down 4 over list
+zet-files: status: 100 items · 1 selected | 100 entries | theme gruvbox
+-- after keyboard End
+zet-files: status: 100 items · 1 selected | 100 entries | theme gruvbox
+
+Screenshot captures/live-scroll-100-entries-end.png shows: status "100 items · 1 selected",
+list scrolled to the end, selected item-098.txt with scrollbar thumb at bottom, hovered
+item-095.txt under the pointer, Inspector showing real 0-byte size, two-line wrapped
+Location /tmp/opencode/zf-fixtures/scroll-100, Modified and Permissions (644).
