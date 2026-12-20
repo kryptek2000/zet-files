@@ -1,4 +1,4 @@
-== ZF-02 live operations probes (final candidate binary a1e18a81...) ==
+== ZF-02 live operations probes (final candidate binary 4e788b6a...) ==
 Session: Hyprland 0.57.2, Omarchy 4.6.1, 1920x1080 monitor at scale 1.5, Vulkan Intel HD 620 Mesa 26.3.1-arch1.3.
 Binary: target/release/zet-files SHA-256 4e788b6a6caeea181cd1b2a34a348214cd18049d081dfc97a47e21f2354ab343.
 Window tiled at [12,38] 1256x670 logical (zero margins within workspace).
@@ -83,7 +83,7 @@ UI remains responsive (non-modal center; navigation/selection/scroll keys work).
 
 -- Crash recovery (SIGKILL mid-copy) --
 Started same copy into empty target/zf02-final-crash; kill -9 after ~0.22s.
-Pre-restart: one .zet-staging-file-... artifact (218,103,208 bytes) remained; journal tail
+Pre-restart: one .zet-staging-file-969377-4-d947c200 artifact (197,132,288 bytes) remained; journal tail
 had job_started + item_intent and no job_finished. Relaunching same STATE dir:
 toast "Recovered 1 interrupted operation(s); review Operations"
 (live-crash-recovery-toast.png); Ctrl+J operations center shows "Copy · Interrupted

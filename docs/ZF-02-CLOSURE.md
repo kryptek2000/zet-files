@@ -9,17 +9,17 @@ are not self-granted here.
 - Draft pull request: #5 — https://github.com/kryptek2000/zet-files/pull/5
 - Approved baseline: `dc1b7bb9a53919fc49cb299de0a944ae297db753`
   (`origin/main`, accepted ZF-01 merge)
-- Implementation/evidence commit:
-  `dd2ab922d04866ea41acfbc0d7b859fb805c293d`
-- Final closure/CI commit: the follow-up commit containing this report (also
-  adds the permission-denial integration test and a Rust-1.100 clippy
-  portability fix in the UI test); exact final head SHA and exact-head CI run
-  URLs are recorded in the vault copy at
+- Final implementation/evidence commit:
+  `73f89b0043fb5047dbefa49683d942eddfc54fc8` (this includes the post-conflict
+  source-fingerprint hardening fix found during CI hardening, the final
+  permission-denial test and fresh final-binary evidence; earlier candidate
+  commits `dd2ab922…` / `d050ada7…` were superseded).
+- Final closure/CI commit: the follow-up commit containing this report; exact
+  final head SHA and exact-head CI run URLs are recorded in the vault copy at
   `/home/bandit/Documents/Obsidian-Vault/OpenCode Chats/ZF-02-CLOSURE.md`.
 - Candidate release binary SHA-256:
-  `a1e18a81a664011f3e76a693b4c14ee3c775b40c224d80bcdadf6506a334e1b3`
-  (`cargo build --release` from the implementation commit; release code is
-  unchanged by the test/closure follow-up; CI builds `--release --locked`).
+  `4e788b6a6caeea181cd1b2a34a348214cd18049d081dfc97a47e21f2354ab343`
+  (`cargo build --release` from `73f89b0`; CI builds `--release --locked`).
 
 ## 1. Architecture
 
@@ -151,8 +151,8 @@ entry point calls `OperationEngine::submit(OperationRequest)` (or the headless
 
 ## 3. Validation
 
-On implementation commit `dd2ab92` / final closure commit (release code
-unchanged by test/closure follow-up):
+On final implementation/evidence commit `73f89b0` / closure follow-up
+(release code unchanged by the closure report commit):
 
 ```bash
 cargo fmt --all -- --check                         # pass
@@ -176,10 +176,15 @@ and crash journal recovery leaving artifacts untouched.
 Exact-head CI: the final commit containing this report is verified by the CI
 workflow (fmt, check, clippy, test, `--release --locked` build, theme smoke);
 exact final head SHA and run URLs are recorded in the vault closure copy and
-draft PR #5. Prior implementation commit CI exposed a Rust-1.100 clippy lint in
-a test-only range loop; fixed in the final follow-up `tests/zf02_ui.rs`.
+draft PR #5. CI hardening caught two things in earlier candidate commits: a
+Rust-1.100 clippy lint in a test-only range loop (fixed in `d050ada`) and, on
+fast CI tmpfs, an inode-reuse race where source replacement kept the same
+dev/ino while changing size/time; `73f89b0` now revalidates the full
+source fingerprint (size/mtime/ctime) after conflict waits and during
+directory copy finalization, with regression tests. No unresolved known CI
+failures remain in the candidate.
 
-## 4. Benchmarks (final binary `a1e18a81…`)
+## 4. Benchmarks (final binary `4e788b6a…`)
 
 ### 1 GiB copy comparison vs native `cp` (warm btrfs, 3 runs each)
 
@@ -192,13 +197,15 @@ page cache not dropped (warm comparison, noisy shared host). Raw JSON:
 
 | Method | Runs | Median ms | Median MiB/s | Min ms | Max ms | SHA verified |
 |---|---:|---:|---:|---:|---:|---|
-| ZF-02 engine copy (journal + metadata) | 3 | 9505.436 | 107.73 | 6622.740 | 16652.889 | 3/3 |
-| `cp --reflink=never --preserve=mode,timestamps` | 3 | 13373.812 | 76.57 | 9632.769 | 15256.104 | 3/3 |
+| ZF-02 engine copy (journal + metadata) | 3 | 10609.721 | 96.52 | 8052.694 | 11481.720 | 3/3 |
+| `cp --reflink=never --preserve=mode,timestamps` | 3 | 11513.939 | 88.94 | 9586.478 | 12247.530 | 3/3 |
 
-Engine/native median wall-time ratio: **0.711** (1.0 = equal). The engine is
-close to/better than native `cp` in this warm sample despite journal and
-metadata work; large run-to-run host variance is retained honestly in the JSON.
-Cold-cache and cross-filesystem throughput comparisons are not claimed.
+Engine/native median wall-time ratio: **0.921** (1.0 = equal). The engine is
+within ~8% of native `cp` wall time while also journaling every item and
+preserving mode/timestamps/ownership-best-effort/xattrs; earlier repeated
+samples on the shared host showed wide run-to-run variance that is retained in
+the evidence JSON. Cold-cache and cross-filesystem throughput comparisons are
+not claimed.
 
 ### Repeated explorer benchmark (10k/100k list + grid, final binary)
 
@@ -207,27 +214,29 @@ Harness: `tools/bench/run_benchmarks.py --sizes 10000,100000 --views list,grid
 isolated config/state/trash per run. Raw JSON/SUMMARY in
 `docs/evidence/zf02/benchmarks/explorer/`.
 
-| Entries | View | Startup ms | First rows ms | Scroll CPU p95 ms | Scroll total p95 ms | Rebuild p95 ms | Idle VmRSS / VmHWM MB |
+| Entries | View | Startup ms | First rows ms | Scroll CPU p50/p95 ms | Scroll total p50/p95 ms | Rebuild p95 ms | Idle VmRSS / VmHWM MB |
 |---:|:---:|---:|---:|---:|---:|---:|---:|
-| 10000 | list | 226.951 | 248.114 | 0.820 | 1.839 | 0.274 | 70.2 / 72.4 |
-| 10000 | grid | 154.077 | 159.786 | 0.920 | 3.380 | 0.253 | 69.9 / 72.1 |
-| 100000 | list | 154.111 | 182.930 | 0.868 | 3.336 | 0.297 | 96.5 / 112.0 |
-| 100000 | grid | 207.636 | 228.101 | 1.082 | 2.571 | 0.234 | 96.2 / 110.1 |
+| 10000 | list | 151.958 | 169.661 | 0.594/1.055 | 1.093/1.807 | 0.356 | 69.6 / 72.6 |
+| 10000 | grid | 141.463 | 155.547 | 0.532/0.848 | 1.119/1.809 | 0.205 | 69.9 / 72.2 |
+| 100000 | list | 151.813 | 172.476 | 0.564/0.872 | 1.087/1.849 | 0.281 | 96.2 / 110.1 |
+| 100000 | grid | 143.029 | 161.829 | 0.510/0.756 | 1.100/1.738 | 0.234 | 96.0 / 110.5 |
 
-Scroll CPU stays ≤1.1 ms p95 at 100k in both views (input-to-submit excludes
-vsync/compositor scanout); memory remains under 100 MB idle RSS. Some startup/
-idle samples on the loaded shared host were noisy (100k grid startup 207.6 ms,
-10k list 248.1 ms, one 100k list idle CPU projection 0.26% in-app / 0.6666%
-external tick sample); full raw values are retained in SUMMARY/JSON. No freezes
-or unbounded stalls occurred, and live large-transfer cancellation/navigation
-tests confirm jobs stay off the UI event loop.
+All warm median idle in-app CPU samples were 0.009% (external 10 ms tick max
+0.3333%); 100k scroll CPU p95 is below 0.9 ms in both views (input-to-submit
+excludes vsync/compositor scanout), total p95 below 1.85 ms, and memory remains
+under 97 MB idle RSS / 111 MB peak VmHWM. 100k scroll/rebuild are equal or
+better than the accepted ZF-00/ZF-01 baseline despite added dialogs, progress
+overlay and operations engine. Some startup/idle samples vary with host load
+across repeated runs; raw values are retained. Live large-transfer
+cancellation + progress tests confirm jobs stay off the UI event loop and the
+non-modal center allows navigation/selection/rendering/scrolling during work.
 
 ## 5. Evidence index
 
 All evidence is under `docs/evidence/zf02/` (indexed in `README.md`):
 
 - 53 captures: 29 deterministic offscreen wgpu captures + 24 live compositor
-  screenshots from final binary `a1e18a81…` covering initial wide list, empty
+  screenshots from final binary `4e788b6a…` covering initial wide list, empty
   menu, New File/Folder/Rename dialogs and receipts, copy toast/receipt,
   conflict dialogs with Keep Both and Replace, Trash receipt/view/restore
   menu/restore receipt/empty state, external clipboard URI paste receipt, live
