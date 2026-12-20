@@ -1,6 +1,6 @@
 # ZF-02 native captures
 
-All 53 captures were produced from the final candidate release binary (`target/release/zet-files`, SHA-256 `a1e18a81a664011f3e76a693b4c14ee3c775b40c224d80bcdadf6506a334e1b3`).
+All 53 captures were produced from the final candidate release binary (`target/release/zet-files`, SHA-256 `4e788b6a6caeea181cd1b2a34a348214cd18049d081dfc97a47e21f2354ab343`).
 29 are deterministic offscreen wgpu renderer captures from `tools/capture/run_zf02_captures.sh` (isolated config/state/trash); 24 are live Hyprland `grim` screenshots of the real window at 1920×1080 / scale 1.5.
 
 ## Offscreen explorer/state captures
@@ -63,9 +63,9 @@ All 53 captures were produced from the final candidate release binary (`target/r
 - `live-wide-list-catppuccin.png`
 
 Live captures show: wide list/empty menu, New File dialog + completed receipt, New Folder dialog,
-Rename dialog + receipt, copy toast + copy receipt, conflict dialog for multi/move copy with
+Rename dialog + receipt, copy toast + copy receipt, conflict dialog for move/copy with
 Keep Both and Replace resolutions, Trash receipt/view/restore menu/restore receipt/empty Trash,
 external clipboard URI-list paste receipt, incoming GTK drag-and-drop copy, active 800 MiB copy
-progress with Cancel, Cancelled receipt with preserved source, crash recovery toast and reunited
+progress with Cancel, Cancelled receipt with preserved source, crash recovery toast and
 Operations center with retained staging artifact reported, and recovered journal receipts.
 See `../probes/operations-probes.txt`, `../probes/live-transcript.txt` and `../probes/live-ops-journal.jsonl`.

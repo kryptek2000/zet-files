@@ -1,8 +1,8 @@
 {
   "schema": "zet-files-benchmark-v1",
-  "started_unix": 1797790055,
-  "pid": 961956,
-  "directory": "/tmp/zet-files-bench-czdq330l/fixture-10000",
+  "started_unix": 1797790996,
+  "pid": 971016,
+  "directory": "/tmp/zet-files-bench-7fw2qyz6/fixture-10000",
   "entries": 10001,
   "batch_size_max": 256,
   "batches": 40,
@@ -26,20 +26,20 @@
   ],
   "scale": 1.5,
   "startup": {
-    "first_frame_ms": 226.951
+    "first_frame_ms": 146.43
   },
   "listing": {
-    "first_batch_ms": 217.533,
-    "first_rows_presented_ms": 248.114,
-    "complete_ms": 249.356,
-    "first_batch_from_process_ms": 227.645,
-    "first_rows_from_process_ms": 258.226,
-    "complete_from_process_ms": 259.467
+    "first_batch_ms": 138.345,
+    "first_rows_presented_ms": 161.244,
+    "complete_ms": 161.286,
+    "first_batch_from_process_ms": 146.466,
+    "first_rows_from_process_ms": 169.366,
+    "complete_from_process_ms": 169.407
   },
   "idle": {
-    "wall_ms": 3000.205,
-    "in_app_cpu_ms": 0.484,
-    "in_app_cpu_percent": 0.0161
+    "wall_ms": 3000.025,
+    "in_app_cpu_ms": 0.262,
+    "in_app_cpu_percent": 0.0087
   },
   "scroll": {
     "requested_steps": 120,
@@ -47,79 +47,79 @@
     "page_flip_steps": 15,
     "total_ms": {
       "count": 120,
-      "min": 0.522,
-      "p50": 1.092,
-      "p95": 1.839,
-      "p99": 2.275,
-      "max": 2.839,
-      "mean": 1.186
+      "min": 0.568,
+      "p50": 1.093,
+      "p95": 1.807,
+      "p99": 3.029,
+      "max": 3.456,
+      "mean": 1.177
     },
     "cpu_input_to_submit_ms": {
       "count": 120,
-      "min": 0.436,
-      "p50": 0.541,
-      "p95": 0.809,
-      "p99": 0.873,
-      "max": 1.105,
-      "mean": 0.574
+      "min": 0.493,
+      "p50": 0.594,
+      "p95": 1.032,
+      "p99": 1.329,
+      "max": 1.548,
+      "mean": 0.673
     },
     "rebuild_scene_ms": {
       "count": 120,
-      "min": 0.05,
-      "p50": 0.075,
-      "p95": 0.278,
-      "p99": 0.33,
-      "max": 0.353,
-      "mean": 0.097
+      "min": 0.052,
+      "p50": 0.073,
+      "p95": 0.318,
+      "p99": 0.407,
+      "max": 0.506,
+      "mean": 0.109
     },
     "renderer_prepare_ms": {
       "count": 120,
-      "min": 0.088,
-      "p50": 0.109,
-      "p95": 0.157,
-      "p99": 0.223,
-      "max": 0.286,
-      "mean": 0.117
+      "min": 0.093,
+      "p50": 0.112,
+      "p95": 0.216,
+      "p99": 0.349,
+      "max": 0.499,
+      "mean": 0.13
     },
     "renderer_submit_ms": {
       "count": 120,
-      "min": 0.202,
-      "p50": 0.356,
-      "p95": 0.468,
-      "p99": 0.531,
-      "max": 0.628,
-      "mean": 0.36
+      "min": 0.242,
+      "p50": 0.375,
+      "p95": 0.81,
+      "p99": 0.865,
+      "max": 0.909,
+      "mean": 0.434
     },
     "acquire_wait_ms": {
       "count": 120,
-      "min": 0.014,
-      "p50": 0.555,
-      "p95": 1.236,
-      "p99": 1.593,
-      "max": 1.732,
-      "mean": 0.609
+      "min": 0.016,
+      "p50": 0.499,
+      "p95": 0.955,
+      "p99": 1.719,
+      "max": 2.428,
+      "mean": 0.5
     }
   },
   "navigation": {
-    "target": "/tmp/zet-files-bench-czdq330l/fixture-10000/sub",
+    "target": "/tmp/zet-files-bench-7fw2qyz6/fixture-10000/sub",
     "entries": 100,
     "failed": false,
-    "first_batch_ms": 3.668,
-    "first_rows_presented_ms": 5.774,
-    "complete_ms": 3.672
+    "first_batch_ms": 5.338,
+    "first_rows_presented_ms": 8.825,
+    "complete_ms": 5.344
   },
   "read_only": true,
   "external": {
-    "wall_process_ms": 3975.523,
-    "wall_startup_first_frame_ms": 228.97291998378932,
-    "rss_idle_start_kb": 71916,
+    "wall_process_ms": 3876.481,
+    "wall_startup_first_frame_ms": 148.14042201032862,
+    "rss_idle_start_kb": 71256,
     "threads_idle": 12,
-    "vmsize_kb": 981692,
-    "rss_idle_end_kb": 71916,
-    "vm_hwm_kb": 73960,
+    "vmsize_kb": 981288,
+    "rss_idle_end_kb": 71256,
+    "vm_hwm_kb": 74296,
     "idle_cpu_ms": 0.0,
     "idle_cpu_percent": 0.0,
-    "idle_wall_ms": 3000.205
+    "idle_wall_ms": 3000.025
   },
   "run": {
     "label": "warm-1",

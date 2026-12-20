@@ -1,4 +1,4 @@
-binary_sha256=a1e18a81a664011f3e76a693b4c14ee3c775b40c224d80bcdadf6506a334e1b3
+binary_sha256=4e788b6a6caeea181cd1b2a34a348214cd18049d081dfc97a47e21f2354ab343
 Hyprland 0.57.2, 1920x1080 scale 1.5; ZET Files tiled [12,38] 1256x670 logical; catppuccin theme; isolated CFG/STATE/TRASH
 fixture /tmp/opencode/zf02-live-final: docs/child.txt, projects/plan.md, alpha.txt, beta.md, .hidden
 new_file_created=yes
@@ -10,12 +10,12 @@ beta_in_docs=yes; root_beta=yes
 trash_root_beta=trashed; trash_files=/tmp/opencode/zf02-live-final-trash/info/beta.md.trashinfo,/tmp/opencode/zf02-live-final-trash/files/beta.md,
 restored_root_beta=yes; trash_files_after=0
 external_clipboard_plan_copied=yes; source_preserved=yes
-13:04:58 READY drag source window presented
-13:05:00 DRAG prepare uri=file:///tmp/opencode/zf02-live-final-dnd/drop.txt
-13:05:00 DRAG begin
-13:05:01 DRAG end delete=False
+13:20:45 READY drag source window presented
+13:20:47 DRAG prepare uri=file:///tmp/opencode/zf02-live-final-dnd/drop.txt
+13:20:47 DRAG begin
+13:20:48 DRAG end delete=False
 dnd_copied_drop=yes; source_preserved=yes
 progress_cancel_dest_files=0; staging_after_cancel=0; source_preserved=yes
-crash_artifacts=.zet-staging-file-960241-4-7b5fceff,; staging_bytes=218103808
+crash_artifacts=.zet-staging-file-969377-4-d947c200,; staging_bytes=197132288
 a11y_folder_created=yes
-artifacts_after_recovery=.zet-staging-file-960241-4-7b5fceff,
+artifacts_after_recovery=.zet-staging-file-969377-4-d947c200,

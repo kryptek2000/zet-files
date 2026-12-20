@@ -1404,7 +1404,7 @@ impl Runner {
             _ => return Err("destination folder changed; operation cancelled".to_string()),
         }
         let cur_source = lstat_info(source).map_err(|e| format!("source unavailable: {e}"))?;
-        if !plan_source.same_object(&cur_source) {
+        if !plan_source.unchanged(&cur_source) {
             return Err("source changed since planning; operation cancelled".to_string());
         }
         let plan = self.plan_conflict(
@@ -1435,7 +1435,7 @@ impl Runner {
             }
         }
         match lstat_info(source) {
-            Ok(now) if plan_source.same_object(&now) => {}
+            Ok(now) if plan_source.unchanged(&now) => {}
             Ok(_) | Err(_) => {
                 return Err(
                     "source changed while waiting for conflict decision; operation cancelled"
@@ -1590,7 +1590,7 @@ impl Runner {
             .source_stat
             .ok_or_else(|| "source unavailable".to_string())?;
         let cur_source = lstat_info(source).map_err(|e| format!("source unavailable: {e}"))?;
-        if !plan_source.same_object(&cur_source) {
+        if !plan_source.unchanged(&cur_source) {
             return Err("source changed since planning; operation cancelled".to_string());
         }
         match cur_source.mode & libc::S_IFMT {
@@ -1636,7 +1636,7 @@ impl Runner {
             }
         }
         match lstat_info(source) {
-            Ok(now) if plan_source.same_object(&now) => {}
+            Ok(now) if plan_source.unchanged(&now) => {}
             Ok(_) | Err(_) => {
                 return Err(
                     "source changed while waiting for conflict decision; operation cancelled"
@@ -1908,7 +1908,7 @@ impl Runner {
             .source_stat
             .ok_or_else(|| "source unavailable".to_string())?;
         let cur = lstat_info(source).map_err(|e| format!("source unavailable: {e}"))?;
-        if !plan_source.same_object(&cur) {
+        if !plan_source.unchanged(&cur) {
             return Err("source changed since planning; operation cancelled".to_string());
         }
         let trash_dir = item
@@ -2064,7 +2064,7 @@ impl Runner {
             .source_stat
             .ok_or_else(|| "trashed item unavailable".to_string())?;
         let cur = lstat_info(source).map_err(|e| format!("trashed item unavailable: {e}"))?;
-        if !plan_source.same_object(&cur) {
+        if !plan_source.unchanged(&cur) {
             return Err("trashed item changed since planning; operation cancelled".to_string());
         }
         let original = item
@@ -2109,7 +2109,7 @@ impl Runner {
             }
         }
         match lstat_info(source) {
-            Ok(now) if plan_source.same_object(&now) => {}
+            Ok(now) if plan_source.unchanged(&now) => {}
             Ok(_) | Err(_) => {
                 return Err(
                     "trashed item changed while waiting for conflict decision; operation cancelled"

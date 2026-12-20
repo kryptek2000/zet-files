@@ -758,7 +758,7 @@ fn stage_entry(
             }
             preserve_metadata(&stat, source, &temp, false, notes);
             match lstat_info(source) {
-                Ok(after) if stat.same_object(&after) => Ok(temp),
+                Ok(after) if stat.unchanged(&after) => Ok(temp),
                 _ => {
                     let _ = remove_any(&temp);
                     Err(

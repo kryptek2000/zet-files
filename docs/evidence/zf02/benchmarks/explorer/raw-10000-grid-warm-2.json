@@ -1,8 +1,8 @@
 {
   "schema": "zet-files-benchmark-v1",
-  "started_unix": 1797790075,
-  "pid": 962059,
-  "directory": "/tmp/zet-files-bench-czdq330l/fixture-10000",
+  "started_unix": 1797791015,
+  "pid": 971273,
+  "directory": "/tmp/zet-files-bench-7fw2qyz6/fixture-10000",
   "entries": 10001,
   "batch_size_max": 256,
   "batches": 40,
@@ -17,29 +17,29 @@
   "adapter": "Vulkan / IntegratedGpu / Intel(R) HD Graphics 620 (KBL GT2) / Intel open-source Mesa driver / \"Mesa 26.3.1-arch1.3\"",
   "present_mode": "Some(Mailbox)",
   "window_px": [
-    1280,
-    720
+    630,
+    674
   ],
   "logical_size": [
-    1280.0,
-    720.0
+    630.0,
+    674.0
   ],
   "scale": 1.5,
   "startup": {
-    "first_frame_ms": 154.179
+    "first_frame_ms": 140.647
   },
   "listing": {
-    "first_batch_ms": 147.505,
-    "first_rows_presented_ms": 160.075,
-    "complete_ms": 154.64,
-    "first_batch_from_process_ms": 154.212,
-    "first_rows_from_process_ms": 166.782,
-    "complete_from_process_ms": 161.346
+    "first_batch_ms": 134.198,
+    "first_rows_presented_ms": 155.547,
+    "complete_ms": 155.59,
+    "first_batch_from_process_ms": 140.679,
+    "first_rows_from_process_ms": 162.028,
+    "complete_from_process_ms": 162.071
   },
   "idle": {
-    "wall_ms": 3000.203,
-    "in_app_cpu_ms": 2.237,
-    "in_app_cpu_percent": 0.0746
+    "wall_ms": 3000.106,
+    "in_app_cpu_ms": 0.241,
+    "in_app_cpu_percent": 0.008
   },
   "scroll": {
     "requested_steps": 120,
@@ -47,79 +47,79 @@
     "page_flip_steps": 15,
     "total_ms": {
       "count": 120,
-      "min": 0.514,
-      "p50": 1.946,
-      "p95": 3.321,
-      "p99": 3.928,
-      "max": 5.727,
-      "mean": 2.105
+      "min": 0.521,
+      "p50": 1.12,
+      "p95": 1.981,
+      "p99": 2.474,
+      "max": 3.164,
+      "mean": 1.192
     },
     "cpu_input_to_submit_ms": {
       "count": 120,
-      "min": 0.498,
-      "p50": 0.609,
-      "p95": 0.92,
-      "p99": 1.127,
-      "max": 1.365,
-      "mean": 0.646
+      "min": 0.434,
+      "p50": 0.536,
+      "p95": 0.848,
+      "p99": 1.352,
+      "max": 1.803,
+      "mean": 0.584
     },
     "rebuild_scene_ms": {
       "count": 120,
-      "min": 0.07,
-      "p50": 0.09,
-      "p95": 0.26,
-      "p99": 0.289,
-      "max": 0.297,
-      "mean": 0.111
+      "min": 0.031,
+      "p50": 0.062,
+      "p95": 0.218,
+      "p99": 0.253,
+      "max": 0.307,
+      "mean": 0.08
     },
     "renderer_prepare_ms": {
       "count": 120,
-      "min": 0.108,
-      "p50": 0.137,
-      "p95": 0.225,
-      "p99": 0.274,
-      "max": 0.29,
-      "mean": 0.15
+      "min": 0.066,
+      "p50": 0.092,
+      "p95": 0.173,
+      "p99": 0.359,
+      "max": 0.679,
+      "mean": 0.109
     },
     "renderer_submit_ms": {
       "count": 120,
-      "min": 0.199,
-      "p50": 0.375,
-      "p95": 0.515,
-      "p99": 0.658,
-      "max": 0.832,
-      "mean": 0.384
+      "min": 0.184,
+      "p50": 0.369,
+      "p95": 0.591,
+      "p99": 0.859,
+      "max": 1.192,
+      "mean": 0.394
     },
     "acquire_wait_ms": {
       "count": 120,
-      "min": 0.011,
-      "p50": 1.311,
-      "p95": 2.673,
-      "p99": 3.124,
-      "max": 4.557,
-      "mean": 1.456
+      "min": 0.013,
+      "p50": 0.588,
+      "p95": 1.144,
+      "p99": 1.368,
+      "max": 2.39,
+      "mean": 0.606
     }
   },
   "navigation": {
-    "target": "/tmp/zet-files-bench-czdq330l/fixture-10000/sub",
+    "target": "/tmp/zet-files-bench-7fw2qyz6/fixture-10000/sub",
     "entries": 100,
     "failed": false,
-    "first_batch_ms": 6.518,
-    "first_rows_presented_ms": 8.351,
-    "complete_ms": 6.523
+    "first_batch_ms": 3.811,
+    "first_rows_presented_ms": 5.493,
+    "complete_ms": 3.816
   },
   "read_only": true,
   "external": {
-    "wall_process_ms": 3978.169,
-    "wall_startup_first_frame_ms": 155.74199700495228,
-    "rss_idle_start_kb": 71588,
+    "wall_process_ms": 3876.409,
+    "wall_startup_first_frame_ms": 142.2778069972992,
+    "rss_idle_start_kb": 71180,
     "threads_idle": 12,
-    "vmsize_kb": 982340,
-    "rss_idle_end_kb": 71588,
-    "vm_hwm_kb": 73796,
+    "vmsize_kb": 981268,
+    "rss_idle_end_kb": 71180,
+    "vm_hwm_kb": 73896,
     "idle_cpu_ms": 0.0,
     "idle_cpu_percent": 0.0,
-    "idle_wall_ms": 3000.203
+    "idle_wall_ms": 3000.106
   },
   "run": {
     "label": "warm-2",

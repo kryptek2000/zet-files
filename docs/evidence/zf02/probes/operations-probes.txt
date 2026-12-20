@@ -1,6 +1,6 @@
 == ZF-02 live operations probes (final candidate binary a1e18a81...) ==
 Session: Hyprland 0.57.2, Omarchy 4.6.1, 1920x1080 monitor at scale 1.5, Vulkan Intel HD 620 Mesa 26.3.1-arch1.3.
-Binary: target/release/zet-files SHA-256 a1e18a81a664011f3e76a693b4c14ee3c775b40c224d80bcdadf6506a334e1b3.
+Binary: target/release/zet-files SHA-256 4e788b6a6caeea181cd1b2a34a348214cd18049d081dfc97a47e21f2354ab343.
 Window tiled at [12,38] 1256x670 logical (zero margins within workspace).
 Isolation: ZET_FILES_CONFIG_DIR=/tmp/opencode/zf02-live-final-cfg,
 ZET_FILES_STATE_DIR=/tmp/opencode/zf02-live-final-state,

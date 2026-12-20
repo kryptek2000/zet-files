@@ -1,8 +1,8 @@
 {
   "schema": "zet-files-benchmark-v1",
-  "started_unix": 1797790051,
-  "pid": 961935,
-  "directory": "/tmp/zet-files-bench-czdq330l/fixture-10000",
+  "started_unix": 1797790992,
+  "pid": 970988,
+  "directory": "/tmp/zet-files-bench-7fw2qyz6/fixture-10000",
   "entries": 10001,
   "batch_size_max": 256,
   "batches": 40,
@@ -26,20 +26,20 @@
   ],
   "scale": 1.5,
   "startup": {
-    "first_frame_ms": 247.854
+    "first_frame_ms": 205.065
   },
   "listing": {
-    "first_batch_ms": 239.605,
-    "first_rows_presented_ms": 266.298,
-    "complete_ms": 266.383,
-    "first_batch_from_process_ms": 247.963,
-    "first_rows_from_process_ms": 274.657,
-    "complete_from_process_ms": 274.741
+    "first_batch_ms": 192.998,
+    "first_rows_presented_ms": 219.666,
+    "complete_ms": 219.744,
+    "first_batch_from_process_ms": 205.102,
+    "first_rows_from_process_ms": 231.77,
+    "complete_from_process_ms": 231.848
   },
   "idle": {
-    "wall_ms": 3000.078,
-    "in_app_cpu_ms": 0.258,
-    "in_app_cpu_percent": 0.0086
+    "wall_ms": 3000.032,
+    "in_app_cpu_ms": 0.253,
+    "in_app_cpu_percent": 0.0084
   },
   "scroll": {
     "requested_steps": 120,
@@ -47,79 +47,79 @@
     "page_flip_steps": 15,
     "total_ms": {
       "count": 120,
-      "min": 0.525,
-      "p50": 1.1,
-      "p95": 1.828,
-      "p99": 2.137,
-      "max": 3.348,
-      "mean": 1.18
+      "min": 0.599,
+      "p50": 1.08,
+      "p95": 1.98,
+      "p99": 2.403,
+      "max": 3.236,
+      "mean": 1.178
     },
     "cpu_input_to_submit_ms": {
       "count": 120,
-      "min": 0.423,
-      "p50": 0.549,
-      "p95": 0.958,
-      "p99": 1.128,
-      "max": 1.176,
-      "mean": 0.606
+      "min": 0.466,
+      "p50": 0.578,
+      "p95": 1.041,
+      "p99": 1.717,
+      "max": 2.07,
+      "mean": 0.664
     },
     "rebuild_scene_ms": {
       "count": 120,
-      "min": 0.038,
-      "p50": 0.072,
-      "p95": 0.296,
-      "p99": 0.494,
-      "max": 0.622,
-      "mean": 0.102
+      "min": 0.05,
+      "p50": 0.075,
+      "p95": 0.365,
+      "p99": 0.465,
+      "max": 0.53,
+      "mean": 0.113
     },
     "renderer_prepare_ms": {
       "count": 120,
-      "min": 0.078,
-      "p50": 0.109,
-      "p95": 0.191,
-      "p99": 0.243,
-      "max": 0.263,
-      "mean": 0.121
+      "min": 0.077,
+      "p50": 0.11,
+      "p95": 0.219,
+      "p99": 0.372,
+      "max": 0.595,
+      "mean": 0.131
     },
     "renderer_submit_ms": {
       "count": 120,
-      "min": 0.191,
-      "p50": 0.359,
-      "p95": 0.584,
-      "p99": 0.763,
-      "max": 0.886,
-      "mean": 0.382
+      "min": 0.258,
+      "p50": 0.379,
+      "p95": 0.59,
+      "p99": 1.071,
+      "max": 1.175,
+      "mean": 0.421
     },
     "acquire_wait_ms": {
       "count": 120,
-      "min": 0.039,
-      "p50": 0.543,
-      "p95": 1.107,
-      "p99": 1.339,
-      "max": 2.169,
-      "mean": 0.572
+      "min": 0.024,
+      "p50": 0.514,
+      "p95": 1.137,
+      "p99": 1.417,
+      "max": 2.163,
+      "mean": 0.511
     }
   },
   "navigation": {
-    "target": "/tmp/zet-files-bench-czdq330l/fixture-10000/sub",
+    "target": "/tmp/zet-files-bench-7fw2qyz6/fixture-10000/sub",
     "entries": 100,
     "failed": false,
-    "first_batch_ms": 3.278,
-    "first_rows_presented_ms": 5.708,
-    "complete_ms": 3.283
+    "first_batch_ms": 4.282,
+    "first_rows_presented_ms": 6.766,
+    "complete_ms": 4.287
   },
   "read_only": true,
   "external": {
-    "wall_process_ms": 3976.955,
-    "wall_startup_first_frame_ms": 250.44230799539946,
-    "rss_idle_start_kb": 71812,
+    "wall_process_ms": 3926.593,
+    "wall_startup_first_frame_ms": 207.4727499857545,
+    "rss_idle_start_kb": 71808,
     "threads_idle": 12,
-    "vmsize_kb": 981680,
-    "rss_idle_end_kb": 71812,
-    "vm_hwm_kb": 74148,
-    "idle_cpu_ms": 0.0,
-    "idle_cpu_percent": 0.0,
-    "idle_wall_ms": 3000.078
+    "vmsize_kb": 981740,
+    "rss_idle_end_kb": 71808,
+    "vm_hwm_kb": 74224,
+    "idle_cpu_ms": 10.0,
+    "idle_cpu_percent": 0.3333,
+    "idle_wall_ms": 3000.032
   },
   "run": {
     "label": "first-run",

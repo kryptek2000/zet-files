@@ -26,13 +26,13 @@ A11Y frame before: 'ZET Files — zf02-live-final'
       [button] name='File System: /' description='Current folder. /' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
       [button] name='Trash: Trash' description='Deleted items (restore-only; nothing permanently deleted here)' actions=['click'] states=enabled,sensitive,showing,visible children=0
     [list box] name='Files in /tmp/opencode/zf02-live-final — 7 items, 1 hidden item' actions=[] states=enabled,focusable,focused,sensitive,showing,vertical,visible children=7
-      [list item] name='docs' description='Folder, not applicable, modified Dec 20 2026, 13:04, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
-      [list item] name='projects' description='Folder, not applicable, modified Dec 20 2026, 13:03, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
-      [list item] name='projects2' description='Folder, not applicable, modified Dec 20 2026, 13:04, permissions rwx------ (700)' actions=['click'] states=enabled,sensitive,showing,visible children=0
-      [list item] name='beta.md' description='Markdown document, 10 bytes, modified Dec 20 2026, 13:03, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
-      [list item] name='drop.txt' description='Text document, 13 bytes, modified Dec 20 2026, 13:04, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
-      [list item] name='plan.md' description='Markdown document, 12 bytes, modified Dec 20 2026, 13:03, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
-      [list item] name='renamed.txt' description='Text document, 0 bytes, modified Dec 20 2026, 13:03, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='docs' description='Folder, not applicable, modified Dec 20 2026, 13:20, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='projects' description='Folder, not applicable, modified Dec 20 2026, 13:20, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='projects2' description='Folder, not applicable, modified Dec 20 2026, 13:20, permissions rwx------ (700)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='beta.md' description='Markdown document, 10 bytes, modified Dec 20 2026, 13:20, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='drop.txt' description='Text document, 13 bytes, modified Dec 20 2026, 13:20, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='plan.md' description='Markdown document, 12 bytes, modified Dec 20 2026, 13:20, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='renamed.txt' description='Text document, 0 bytes, modified Dec 20 2026, 13:20, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
     [panel] name='Inspector' actions=[] states=enabled,sensitive,showing,visible children=4
       [button] name='Collapse inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
       [label] name='No item selected' actions=[] states=enabled,sensitive,showing,visible children=0

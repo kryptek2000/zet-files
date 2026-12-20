@@ -1,7 +1,7 @@
 # ZF-02 Safe File Operations Engine evidence
 
 Final candidate binary: `target/release/zet-files`, SHA-256
-`a1e18a81a664011f3e76a693b4c14ee3c775b40c224d80bcdadf6506a334e1b3`
+`4e788b6a6caeea181cd1b2a34a348214cd18049d081dfc97a47e21f2354ab343`
 (built from the implementation commits before the closure/report commit; the
 trailing closure commit changes only docs/evidence/closure text and CI rebuilds
 with `--locked`).
@@ -33,17 +33,18 @@ owner's personal files, preferences, state journal and Trash were not touched
   Hyprland 0.57.2, monitor/scale, GPU/Mesa, journal/Trash paths and isolation.
 - [`benchmarks/COPY-1GB.md`](benchmarks/COPY-1GB.md) — 1 GiB copy benchmark
   (warm, btrfs): 3 runs per method with SHA-256 verification after every copy.
-  Engine median **9505 ms (107.7 MiB/s)**, native `cp --reflink=never
-  --preserve` median **13374 ms (76.6 MiB/s)**; ratio 0.711 (engine faster in
-  this run). High run-to-run variance on this shared integrated machine is
-  recorded in the JSON.
+  Engine median **10609.7 ms (96.5 MiB/s)**, native `cp --reflink=never
+  --preserve` median **11513.9 ms (88.9 MiB/s)**; ratio 0.921 (engine within
+  8% wall time while also journaling and preserving metadata). High run-to-run
+  variance on this shared integrated machine is recorded in the JSON.
 - [`benchmarks/explorer/SUMMARY.md`](benchmarks/explorer/SUMMARY.md) — repeated
   10k/100k list+grid explorer benchmark on the final binary (isolated config):
-  100k scroll CPU p95 0.868 ms (list) / 1.082 ms (grid), total p95 3.336 /
-  2.571 ms, rebuild p95 0.297 / 0.234 ms; idle VmRSS 96.5 / 96.2 MB; peak VmHWM
-  112.0 / 110.1 MB. Individual startup/idle samples were noisy on the loaded
-  host (100k grid startup 207.6 ms, 10k list first rows 248.1 ms, one idle CPU
-  sample 0.26%); the raw JSON and summary are reported without smoothing.
+  100k scroll CPU p95 0.872 ms (list) / 0.756 ms (grid), total p95 1.849 /
+  1.738 ms, rebuild p95 0.281 / 0.234 ms; idle VmRSS 96.2 / 96.0 MB; peak VmHWM
+  110.1 / 110.5 MB. Individual startup/idle samples varied on the shared host
+  (100k grid startup 143.0 ms, 10k list first rows 169.7 ms, max external idle
+  tick sample 0.3333%); the raw JSON and summary are reported without
+  smoothing.
 
 ## Verification coverage
 
