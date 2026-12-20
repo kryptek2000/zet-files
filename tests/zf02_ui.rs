@@ -215,13 +215,8 @@ fn conflict_dialog_exposes_all_choices_apply_all_and_a11y() {
     let frame = build_frame(&state, &mut text, (1440.0, 900.0));
     let dialog = frame.layout.dialog.as_ref().expect("conflict layout");
     assert_eq!(dialog.buttons.len(), 4);
-    for i in 0..4 {
-        assert!(contains(
-            &frame,
-            dialog.buttons[i],
-            &state,
-            Target::DialogButton(i)
-        ));
+    for (i, rect) in dialog.buttons.iter().enumerate().take(4) {
+        assert!(contains(&frame, *rect, &state, Target::DialogButton(i)));
     }
     let apply = dialog.apply_all.expect("apply-all checkbox");
     assert!(contains(&frame, apply, &state, Target::DialogApplyAll));

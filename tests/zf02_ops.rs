@@ -1117,3 +1117,70 @@ fn trash_cross_filesystem_copy_verify_then_remove_and_restore() {
     assert_eq!(read_file(&src), b"cross trash");
     assert!(list_trash().unwrap().is_empty());
 }
+
+#[test]
+fn permission_denials_fail_honestly_and_preserve_source() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipping permission-denied case as root");
+        return;
+    }
+    let env = TestEnv::new();
+    let engine = OperationEngine::spawn(|| {});
+    let src = env.path("source.txt");
+    write_file(&src, b"source intact");
+    let readonly = env.path("readonly-dest");
+    fs::create_dir_all(&readonly).unwrap();
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o500)).unwrap();
+    let receipt = run(
+        &engine,
+        OperationRequest::copy(
+            vec![src.clone()],
+            readonly.clone(),
+            zet_files::ops::ConflictPolicy::Ask,
+        ),
+    );
+    let _ = fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755));
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert!(
+        receipt.items[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("permission denied"),
+        "unexpected error: {receipt:?}"
+    );
+    assert_eq!(read_file(&src), b"source intact");
+    assert!(!readonly.join("source.txt").exists());
+    assert!(staging_leftovers(&readonly).is_empty());
+
+    // Unreadable source fails before publication and preserves the source.
+    let locked = env.path("locked.txt");
+    write_file(&locked, b"locked content");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let dest = env.path("dest2");
+    fs::create_dir_all(&dest).unwrap();
+    let receipt = run(
+        &engine,
+        OperationRequest::copy(
+            vec![locked.clone()],
+            dest.clone(),
+            zet_files::ops::ConflictPolicy::Ask,
+        ),
+    );
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert!(
+        receipt.items[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("permission denied"),
+        "unexpected error: {receipt:?}"
+    );
+    assert_eq!(read_file(&locked), b"locked content");
+    assert!(!dest.join("locked.txt").exists());
+    assert!(staging_leftovers(&dest).is_empty());
+}

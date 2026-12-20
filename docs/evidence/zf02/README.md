@@ -47,9 +47,9 @@ owner's personal files, preferences, state journal and Trash were not touched
 
 ## Verification coverage
 
-`cargo test --workspace` passes 104 tests: 77 library/unit tests (including
+`cargo test --workspace` passes 105 tests: 77 library/unit tests (including
 journal crash recovery), 7 preserved ZF-00 fixtures, 3 preserved ZF-01
-explorer fixtures, 13 ZF-02 operations integration tests and 4 ZF-02 UI
+explorer fixtures, 14 ZF-02 operations integration tests and 4 ZF-02 UI
 scene/layout/a11y tests. Operations tests cover create/rename/copy/move/trash/
 restore, all conflict choices and apply-to-remaining, raw non-UTF-8 names,
 nested directories, symlinks (never followed), hardlink preservation, sparse
@@ -57,8 +57,9 @@ file preservation, special-file rejection, recursive self-copy rejection,
 same-filesystem and cross-filesystem moves (/tmp vs /dev/shm or project btrfs),
 metadata/xattr preservation, mid-transfer cancel, injected ENOSPC, simulated
 publication race, source-changed detection, destination-changed Replace
-rejection, Trash freedesktop `.trashinfo`/restore conflicts/cross-fs path, and
-journal recovery leaving ambiguous artifacts untouched.
+rejection, permission-denied destination/source handling, Trash freedesktop
+`.trashinfo`/restore conflicts/cross-fs path, and journal recovery leaving
+ambiguous artifacts untouched.
 
 ## Reproduce
 
