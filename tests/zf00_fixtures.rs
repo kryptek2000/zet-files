@@ -133,7 +133,7 @@ fn real_fixture_scan_preserves_identity_and_distinguishes_symlinks() {
     symlink(".", dir.join("loop")).unwrap();
 
     let client = ScanClient::spawn(|| {});
-    client.request(1, dir.clone());
+    client.request(1, dir.clone(), SortSpec::default());
     let (messages, outcome) = drain_until_complete(&client, 1, Duration::from_secs(5));
     assert!(outcome.fatal.is_none());
     assert!(outcome.partial.is_none());
@@ -199,12 +199,12 @@ fn empty_missing_and_permission_denied_are_distinct_states_and_scenes() {
     let client = ScanClient::spawn(|| {});
     let mut outcomes = Vec::new();
     for (generation, path) in [(1u64, &empty), (2, &missing)] {
-        client.request(generation, path.clone());
+        client.request(generation, path.clone(), SortSpec::default());
         let (messages, outcome) = drain_until_complete(&client, generation, Duration::from_secs(5));
         outcomes.push((messages, outcome));
     }
     if !is_root {
-        client.request(3, locked.clone());
+        client.request(3, locked.clone(), SortSpec::default());
         let result = drain_until_complete(&client, 3, Duration::from_secs(5));
         outcomes.push(result);
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
@@ -290,9 +290,9 @@ fn rapid_navigation_discards_stale_generation_results() {
     }
 
     let client = ScanClient::spawn(|| {});
-    client.request(10, big.clone());
+    client.request(10, big.clone(), SortSpec::default());
     // Supersede immediately, as rapid keyboard navigation would.
-    client.request(11, small.clone());
+    client.request(11, small.clone(), SortSpec::default());
     let (messages, outcome) = drain_until_complete(&client, 11, Duration::from_secs(10));
     assert!(outcome.fatal.is_none());
     assert!(
@@ -318,11 +318,11 @@ fn rapid_navigation_discards_stale_generation_results() {
     state.dir.generation = 11;
     let arrival = batches_of(&messages, 11);
     assert_eq!(arrival.len(), 3, "only current-generation entries applied");
-    state.dir.entries = arrival;
+    state.dir.append_entries(arrival);
     state.dir.complete(outcome.clone());
     let names: Vec<String> = state.dir.entries.iter().map(|e| e.display_name()).collect();
     assert_eq!(names, vec!["a.txt", "m.txt", "z.txt"]);
-    state.dir.select_index(Some(1));
+    state.dir.select_single(Some(1));
 
     let mut text = TextEngine::new();
     let frame = build_frame(&state, &mut text, (1440.0, 900.0));
@@ -343,7 +343,7 @@ fn worker_never_blocks_on_bounded_queue_overflow_from_construction() {
         fs::File::create(dir.join(format!("entry-{i:05}.dat"))).unwrap();
     }
     let client = ScanClient::spawn(|| {});
-    client.request(77, dir.clone());
+    client.request(77, dir.clone(), SortSpec::default());
     let (messages, outcome) = drain_until_complete(&client, 77, Duration::from_secs(20));
     let entries = batches_of(&messages, 77);
     assert_eq!(entries.len(), 7000);
@@ -536,32 +536,69 @@ fn sorting_and_selection_survive_real_scan_results() {
     fs::write(dir.join("c.txt"), vec![0u8; 30]).unwrap();
 
     let client = ScanClient::spawn(|| {});
-    client.request(5, dir.clone());
+    client.request(5, dir.clone(), SortSpec::default());
     let (messages, outcome) = drain_until_complete(&client, 5, Duration::from_secs(5));
     let mut state = test_state(dir.clone(), tmp.path().to_path_buf());
     state.dir = DirState::new(dir.clone());
     state.dir.generation = 5;
-    state.dir.entries = batches_of(&messages, 5);
+    state.dir.append_entries(batches_of(&messages, 5));
     state.dir.complete(outcome);
     let names: Vec<String> = state.dir.entries.iter().map(|e| e.display_name()).collect();
     assert_eq!(
         names,
         vec!["alpha-dir", "beta-dir", "a.txt", "b.txt", "c.txt"]
     );
-    // Clicking Size sorts files by size; directories stay first.
-    state.dir.sort_in_place(SortSpec {
-        column: SortColumn::Size,
-        descending: false,
-    });
+    // Clicking Size sorts files on the worker; directories stay first.
+    let sort_via_worker = |request_id: u64, spec: SortSpec, dir: &mut DirState| {
+        client.request_sort(5, request_id, spec);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for Sorted"
+            );
+            client.begin_drain();
+            let mut found = None;
+            while let Some(message) = client.try_recv() {
+                if let ScanMessage::Sorted {
+                    generation: 5,
+                    request_id: rid,
+                    order,
+                    ..
+                } = message
+                    && rid == request_id
+                {
+                    found = Some(order);
+                }
+            }
+            if let Some(order) = found {
+                dir.apply_order(order);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    sort_via_worker(
+        1,
+        SortSpec {
+            column: SortColumn::Size,
+            descending: false,
+        },
+        &mut state.dir,
+    );
     let names: Vec<String> = state.dir.entries.iter().map(|e| e.display_name()).collect();
     assert_eq!(
         names,
         vec!["alpha-dir", "beta-dir", "a.txt", "b.txt", "c.txt"]
     );
-    state.dir.sort_in_place(SortSpec {
-        column: SortColumn::Size,
-        descending: true,
-    });
+    sort_via_worker(
+        2,
+        SortSpec {
+            column: SortColumn::Size,
+            descending: true,
+        },
+        &mut state.dir,
+    );
     let names: Vec<String> = state.dir.entries.iter().map(|e| e.display_name()).collect();
     assert_eq!(
         names,

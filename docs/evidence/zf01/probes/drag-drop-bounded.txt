@@ -1,0 +1,51 @@
+== ZF-01 Wayland drag-and-drop probes (final release binary ac129f4c...) ==
+Session: Hyprland workspace 4 at scale 1.5; ZET Files tiled left [12,38] 621x670
+logical, cooperating GTK4 drag source right [647,38]; real pointer injection via
+tools/zf-pointer; app preferences isolated with ZET_FILES_CONFIG_DIR.
+
+== Incoming bounded text/uri-list drag (directory) ==
+python3 tools/probes/gtk_drag_source.py 'file:///tmp/opencode/zf01-live/alpha-dir' /tmp/opencode/zf01-dnd-source.log
+tools/zf-pointer move 1300 305 sleep 200 drag 1300 305 450 600 45 sleep 500
+Source log:
+  10:35:48 READY drag source window presented
+  10:35:58 DRAG prepare uri=file:///tmp/opencode/zf01-live/alpha-dir
+  10:35:58 DRAG begin
+  10:35:59 DRAG end delete=False
+App log:
+  zet-files: status: Loading… | 5 entries | theme gruvbox
+  zet-files: status: 3 items · 2 hidden | 5 entries | theme gruvbox
+  zet-files: status: 3 items · 2 hidden | 0 entries | theme gruvbox
+  zet-files: status: Loading… | 1 entries | theme gruvbox
+  zet-files: status: 1 item | 1 entries | theme gruvbox
+After-drop compositor capture: docs/evidence/zf01/captures/live-dnd-incoming-result.png
+(dropped folder opened read-only with child.txt; the app copied nothing).
+
+== Incoming oversized text/uri-list drag (>64 KiB) ==
+Temporary copy of tools/probes/gtk_drag_source.py advertising a 70,014-byte URI at
+/tmp/opencode/gtk_drag_source_big.py; app preferences/temp config as above.
+Source log:
+  10:36:21 DRAG prepare oversized bytes=70014
+  10:36:21 DRAG begin
+  10:36:22 DRAG end delete=False
+App behavior: read_bounded_io stopped at MAX_PAYLOAD_BYTES (64 KiB) and showed toast
+"Drop ignored: payload exceeds the allowed size limit"; directory stayed alpha-dir
+(no navigation, nothing copied). Compositor capture:
+docs/evidence/zf01/captures/live-dnd-oversized-rejected.png
+
+== Incoming text/uri-list drag with 300 entries (entry cap 256) ==
+Temporary copy /tmp/opencode/gtk_drag_source_many.py advertising 300 URIs (7,690 bytes).
+Source log:
+  10:36:41 DRAG prepare many entries=300 bytes=7690
+  10:36:41 DRAG begin
+  10:36:42 DRAG end delete=False
+App behavior: rejected with toast "Drop ignored: payload has more than 256 entries";
+directory stayed alpha-dir. Compositor capture:
+docs/evidence/zf01/captures/live-dnd-too-many-entries-rejected.png
+
+== Outgoing drag from ZET Files -> cooperating GTK4 drop target ==
+python3 tools/probes/gtk_drop_target.py /tmp/opencode/zf01-drop-target.log
+tools/zf-pointer move 300 270 sleep 200 drag 300 270 1400 500 40 sleep 700
+Drop target log:
+  10:37:13 DROP uri-list count=1 uris=['file:///tmp/opencode/zf01-live/alpha-dir/child.txt'] at=(262,271)
+App log: "zet-files: status: 1 item · 1 selected | 1 entries | theme gruvbox"
+Capture: docs/evidence/zf01/captures/live-dnd-outgoing.png (read-only source; target logs only).

@@ -43,6 +43,12 @@ pub enum IconId {
     X,
     Check,
     Info,
+    Grid,
+    Eye,
+    EyeOff,
+    Copy,
+    Layers,
+    ArrowRight,
     Folder,
     File,
     Logo,
@@ -101,6 +107,15 @@ const LINE_ICONS: &[(IconId, &str)] = &[
     (IconId::X, include_str!("../assets/icons/x.svg")),
     (IconId::Check, include_str!("../assets/icons/check.svg")),
     (IconId::Info, include_str!("../assets/icons/info.svg")),
+    (IconId::Grid, include_str!("../assets/icons/grid.svg")),
+    (IconId::Eye, include_str!("../assets/icons/eye.svg")),
+    (IconId::EyeOff, include_str!("../assets/icons/eye-off.svg")),
+    (IconId::Copy, include_str!("../assets/icons/copy.svg")),
+    (IconId::Layers, include_str!("../assets/icons/layers.svg")),
+    (
+        IconId::ArrowRight,
+        include_str!("../assets/icons/arrow-right.svg"),
+    ),
 ];
 
 const COLORED_ICONS: &[(IconId, &str, u32)] = &[
@@ -121,7 +136,9 @@ const COLORED_ICONS: &[(IconId, &str, u32)] = &[
     ),
 ];
 
-pub const ALL_ICONS: [IconId; 28] = [
+pub const ICON_COUNT: usize = 34;
+
+pub const ALL_ICONS: [IconId; ICON_COUNT] = [
     IconId::Home,
     IconId::Doc,
     IconId::Download,
@@ -137,10 +154,16 @@ pub const ALL_ICONS: [IconId; 28] = [
     IconId::ChevronRight,
     IconId::ArrowLeft,
     IconId::ArrowUp,
+    IconId::ArrowRight,
     IconId::Refresh,
     IconId::PanelLeft,
     IconId::PanelRight,
     IconId::List,
+    IconId::Grid,
+    IconId::Eye,
+    IconId::EyeOff,
+    IconId::Copy,
+    IconId::Layers,
     IconId::Alert,
     IconId::Lock,
     IconId::Symlink,
@@ -165,7 +188,7 @@ pub struct IconAtlas {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
-    uvs: [[f32; 4]; 28],
+    uvs: [[f32; 4]; ICON_COUNT],
 }
 
 impl IconAtlas {
@@ -175,7 +198,7 @@ impl IconAtlas {
         let width = ICON_ATLAS_WIDTH as usize;
         let height = ICON_ATLAS_HEIGHT as usize;
         let mut pixels = vec![0u8; width * height * 4];
-        let mut uvs = [[0.0f32; 4]; 28];
+        let mut uvs = [[0.0f32; 4]; ICON_COUNT];
 
         let mut record = |id: IconId, x: u32, y: u32, size: u32, rgba: &[u8]| {
             let uv = [
@@ -238,7 +261,7 @@ impl IconAtlas {
         self.uvs[icon.index()]
     }
 
-    pub fn all_uvs(&self) -> &[[f32; 4]; 28] {
+    pub fn all_uvs(&self) -> &[[f32; 4]; ICON_COUNT] {
         &self.uvs
     }
 

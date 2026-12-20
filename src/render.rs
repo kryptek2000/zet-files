@@ -12,7 +12,7 @@ use cosmic_text::{CacheKey, SwashCache, SwashContent};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::Window;
 
-use crate::icons::{ICON_ATLAS_HEIGHT, ICON_ATLAS_WIDTH, IconAtlas};
+use crate::icons::{ICON_ATLAS_HEIGHT, ICON_ATLAS_WIDTH, ICON_COUNT, IconAtlas};
 use crate::scene::{Fill, Scene};
 use crate::text::TextEngine;
 
@@ -86,6 +86,8 @@ struct TexInstance {
     rect: [f32; 4],
     uv: [f32; 4],
     color: [f32; 4],
+    /// Physical-pixel clip rectangle; all zeros disables clipping.
+    clip: [f32; 4],
     mode: f32,
     _pad: [f32; 3],
 }
@@ -115,11 +117,12 @@ const RECT_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     5 => Float32x4,
 ];
 
-const TEX_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+const TEX_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x4,
     1 => Float32x4,
     2 => Float32x4,
-    3 => Float32,
+    3 => Float32x4,
+    4 => Float32,
 ];
 
 const RECT_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
@@ -388,7 +391,7 @@ pub struct Renderer {
     shelf: ShelfPacker,
     icon_texture: Option<wgpu::Texture>,
     icon_bind_group: Option<wgpu::BindGroup>,
-    icon_uvs: [[f32; 4]; 28],
+    icon_uvs: [[f32; 4]; ICON_COUNT],
     rect_store: InstanceStore,
     tex_store: InstanceStore,
     frames_presented: u64,
@@ -681,7 +684,7 @@ impl Renderer {
             shelf: ShelfPacker::new(GLYPH_ATLAS_SIZE),
             icon_texture: None,
             icon_bind_group: None,
-            icon_uvs: [[0.0; 4]; 28],
+            icon_uvs: [[0.0; 4]; ICON_COUNT],
             rect_store,
             tex_store,
             frames_presented: 0,
@@ -1008,6 +1011,7 @@ impl Renderer {
                         rect: [(r.x + r.w * 0.5) * scale, (r.y + r.h * 0.5) * scale, hw, hh],
                         uv: self.icon_uvs[icon.icon.index()],
                         color: icon.tint.rgb.to_linear_rgba(icon.tint.a),
+                        clip: [0.0; 4],
                         mode: 1.0,
                         _pad: [0.0; 3],
                     });
@@ -1019,6 +1023,15 @@ impl Renderer {
                     }
                     let origin = (text.x * scale, text.y * scale);
                     let base_color = text.color.rgb.to_linear_rgba(text.color.a);
+                    let clip = match text.clip {
+                        Some(rect) => [
+                            rect.x * scale,
+                            rect.y * scale,
+                            rect.right() * scale,
+                            rect.bottom() * scale,
+                        ],
+                        None => [0.0; 4],
+                    };
                     for glyph in &text.shaped.glyphs {
                         let (key, px, py) = glyph.physical(origin, scale);
                         let Some(slot) = self.ensure_glyph(key, font_system) else {
@@ -1040,6 +1053,7 @@ impl Renderer {
                             ],
                             uv: slot.uv,
                             color,
+                            clip,
                             mode: if slot.color { 1.0 } else { 0.0 },
                             _pad: [0.0; 3],
                         });

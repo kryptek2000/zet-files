@@ -1,0 +1,11 @@
+binary ac129f4cedf9036b0a74bae22169924a47360bf69710fc23166540a81ed35b4e
+--- plain text via wl-copy
+CLIPBOARD type=plaintext value="hello bounded clipboard"
+--- text/uri-list via wl-copy --type text/uri-list
+CLIPBOARD type=uri-list count=1 uris=["file:///tmp/opencode/zf01-live/beta.txt"]
+--- oversized 70 KiB plain text via wl-copy
+CLIPBOARD error reading payload: payload exceeds the allowed size limit
+--- oversized URI-list (>64 KiB) via wl-copy --type text/uri-list
+CLIPBOARD error reading payload: payload exceeds the allowed size limit
+--- URI-list with 300 entries (entry cap 256)
+CLIPBOARD error reading uri-list: payload has more than 256 entries
