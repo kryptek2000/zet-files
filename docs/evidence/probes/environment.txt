@@ -1,0 +1,121 @@
+== date
+Sun Dec 20 07:35:10 AM UTC 2026
+== uname
+Linux omarchy 7.3.6-17-omarchy #1 SMP PREEMPT_DYNAMIC Wed, 09 Dec 2026 04:34:39 +0000 x86_64 GNU/Linux
+== os
+NAME="Omarchy"
+PRETTY_NAME="Omarchy"
+ID=omarchy
+ID_LIKE=arch
+BUILD_ID="4.6.1"
+VERSION_ID="4.6.1"
+== compositor
+Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+Date: Mon Nov 9 11:05:46 2026
+Tag: v0.57.2, commits: 8015
+
+Libraries:
+Hyprgraphics: built against 0.7.0, system has 0.7.0
+Hyprutils: built against 0.14.4, system has 0.14.4
+Hyprcursor: built against 0.1.14, system has 0.1.14
+Hyprlang: built against 0.6.8, system has 0.6.8
+Aquamarine: built against 0.16.0, system has 0.16.0
+
+Version ABI string: 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_aq_0.16_hu_0.14_hg_0.7_hc_0.1_hlg_0.6
+no flags were set
+
+== monitor
+Monitor eDP-1 (ID 0):
+	1920x1080@60.00000 at 0x0
+	description: BOE 0x06C0
+	make: BOE
+	model: 0x06C0
+	physical size (mm): 280x160
+	serial: 
+	active workspace: 9 (9)
+	special workspace:  ()
+	reserved: 0 26 0 0
+	scale: 1.5
+	transform: 0
+	focused: yes
+	dpmsStatus: 1
+	vrr: false
+	solitary: 0
+	solitaryBlockedBy: windowed mode,missing candidate
+	activelyTearing: false
+	tearingBlockedBy: next frame is not torn,user settings,missing candidate,hw cursor
+	directScanoutTo: 0
+	directScanoutBlockedBy: user settings,missing candidate
+	disabled: false
+	currentFormat: XRGB8888
+	mirrorOf: none
+	availableModes: 1920x1080@60.00Hz 1920x1080@48.00Hz 
+	colorManagementPreset: srgb
+	sdrBrightness: 1
+	sdrSaturation: 1
+	sdrMinLuminance: 0.2
+	sdrMaxLuminance: 80
+	hardwareCursorsInUse: true
+	hardwareDetails:
+		backend: drm
+		hdr: no
+		chroma: yes
+		bt2020: no
+		vrrCapable: no
+
+
+== gpu
+00:02.0 VGA compatible controller: Intel Corporation Kaby Lake-U GT2 [HD Graphics 620] (rev 02)
+00:13.0 Non-VGA unclassified device: Intel Corporation Sunrise Point-LP Integrated Sensor Hub (rev 21)
+== toolchain
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo 1.99.1 (5f94df478 2026-08-27)
+== tools
+Missing argument to --version
+wl-clipboard 2.3.0
+Python 3.14.10
+Usage: grim [options...] [output-file]
+== omarchy theme
+/home/bandit/.local/state/omarchy/current/theme
+gruvbox
+== installed sample themes
+anduril-bluechip
+catppuccin
+catppuccin-latte
+ethereal
+everforest
+flexoki-light
+gruvbox
+hackerman
+jade-horse
+kanagawa
+last-horizon
+lumon
+lupine
+matte-black
+miasma
+nord
+retro-82
+ristretto
+rose-pine
+solitude
+starship
+tokyo-night
+vantablack
+white
+== clk_tck
+100
+== cpu
+CPU(s):                                  4
+On-line CPU(s) list:                     0-3
+Model name:                              Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz
+Thread(s) per core:                      2
+Core(s) per socket:                      2
+CPU(s) scaling MHz:                      89%
+CPU max MHz:                             3500.0000
+CPU min MHz:                             400.0000
+== mem
+MemTotal:        7998248 kB
+== filesystem /tmp
+tmpfs
+tmpfs          tmpfs   3999124 1162284   2836840  30% /tmp
