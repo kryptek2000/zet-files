@@ -1,8 +1,10 @@
 # ZF-00B evidence index
 
 > ZF-00B evidence in this directory is preserved unchanged. ZF-01 Native
-> Explorer evidence (list/grid captures, live probes and the 100k list+grid
-> benchmark comparison) lives in [`zf01/README.md`](zf01/README.md).
+> Explorer evidence lives in [`zf01/README.md`](zf01/README.md). ZF-02 Safe
+> File Operations Engine evidence (dialogs, conflicts, Trash, progress/cancel,
+> crash recovery, bounded clipboard/DnD, accessibility, explorer repeat and
+> 1 GiB copy benchmark) lives in [`zf02/README.md`](zf02/README.md).
 
 All evidence here was collected on the owner's Omarchy/Hyprland machine
 (`Hyprland 0.57.2`, 1920×1080 at scale 1.5, Intel HD Graphics 620 / Mesa

@@ -1,0 +1,17 @@
+== ZF-02 probe environment ==
+date_utc=2026-12-20T18:22:00Z
+binary_sha256=4e788b6a6caeea181cd1b2a34a348214cd18049d081dfc97a47e21f2354ab343
+PRETTY_NAME="Omarchy"
+ID=omarchy
+VERSION_ID="4.6.1"
+/usr/share/omarchy/version=4.0.0.alpha
+Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+monitor eDP-1 1920 x 1080 scale 1.5
+cpu=Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz
+gpu=Intel Kaby Lake-U GT2 [HD Graphics 620]; Vulkan / IntegratedGpu / Mesa 26.3.1-arch1.3
+theme_state=/home/bandit/.local/state/omarchy/current/theme (test captures used catppuccin/catppuccin-latte via ZET_FILES_THEME_DIR)
+default_journal=$XDG_STATE_HOME/zet-files/ops-journal.jsonl or ~/.local/state/zet-files/ops-journal.jsonl
+default_trash=$XDG_DATA_HOME/Trash or ~/.local/share/Trash plus topdir .Trash/$uid / .Trash-$uid
+probe_isolation=ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR pointed at disposable /tmp/opencode/zf02-* directories
+owner_config_after_probes=~/.config/zet-files absent
+owner_trash_untouched=override trash used; existing unrelated owner Trash entry untouched

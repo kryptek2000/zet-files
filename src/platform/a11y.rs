@@ -7,6 +7,7 @@
 //! an older listing/filter/sort is rejected instead of selecting a different
 //! entry.
 
+use std::os::unix::ffi::OsStrExt;
 use std::sync::{Arc, Mutex};
 
 use accesskit::{
@@ -19,7 +20,7 @@ use winit::event_loop::EventLoopProxy;
 use crate::fs::{
     Entry, EntryKind, display_path, format_modified, format_permissions, format_size_detail,
 };
-use crate::state::{AppState, DirStatus, FocusRegion, ViewMode, active_place_index};
+use crate::state::{AppState, DialogKind, DirStatus, FocusRegion, ViewMode, active_place_index};
 use crate::ui::Layout;
 
 pub const ROOT: NodeId = NodeId(1);
@@ -35,13 +36,15 @@ pub const VIEW_GRID: NodeId = NodeId(10);
 pub const HIDDEN_TOGGLE: NodeId = NodeId(11);
 pub const EDIT_PATH: NodeId = NodeId(12);
 pub const PATH_EDIT: NodeId = NodeId(13);
-pub const CRUMB_BASE: u64 = 100;
+/// Shared token space for revision-aware crumb/menu node ids.
+pub const A11Y_TOKEN_SLOTS: u64 = 1 << 32;
+pub const CRUMB_BASE: u64 = 1 << 61;
 pub const CRUMB_SLOTS: u64 = 256;
 pub const RAIL: NodeId = NodeId(200);
 pub const RAIL_COLLAPSE: NodeId = NodeId(201);
 pub const RAIL_ITEM_BASE: u64 = 1000;
 pub const RAIL_ITEM_SLOTS: u64 = 512;
-pub const MENU_ITEM_BASE: u64 = 3000;
+pub const MENU_ITEM_BASE: u64 = 1 << 60;
 pub const MENU_ITEM_SLOTS: u64 = 512;
 pub const LIST: NodeId = NodeId(300);
 pub const LIST_STATE: NodeId = NodeId(301);
@@ -51,6 +54,16 @@ pub const INSPECTOR_LABEL_BASE: u64 = 410;
 pub const STATUS: NodeId = NodeId(500);
 pub const TOAST: NodeId = NodeId(510);
 pub const MENU: NodeId = NodeId(600);
+pub const OPS_TOGGLE: NodeId = NodeId(14);
+pub const OPS_PANEL: NodeId = NodeId(700);
+pub const OPS_CLOSE: NodeId = NodeId(701);
+pub const OPS_CANCEL_BASE: u64 = 7000;
+pub const OPS_CANCEL_SLOTS: u64 = 128;
+pub const DIALOG: NodeId = NodeId(800);
+pub const DIALOG_FIELD: NodeId = NodeId(801);
+pub const DIALOG_APPLY_ALL: NodeId = NodeId(802);
+pub const DIALOG_BUTTON_BASE: u64 = 8000;
+pub const DIALOG_BUTTON_SLOTS: u64 = 16;
 
 /// Base and strides for generation + content-revision encoded item nodes.
 ///
@@ -66,16 +79,72 @@ pub const POSITION_SLOTS: u64 = 1_000_000;
 pub const CONTENT_SLOTS: u64 = 1 << 20;
 pub const GENERATION_SLOTS: u64 = 1 << 16;
 
-pub fn crumb_node(index: usize) -> NodeId {
-    NodeId(CRUMB_BASE + index as u64)
+fn mix64(mut value: u64) -> u64 {
+    value ^= value >> 30;
+    value = value.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value ^= value >> 27;
+    value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+fn token_from_parts(parts: &[u64]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &part in parts {
+        hash ^= mix64(part);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash ^= hash >> 29;
+    }
+    hash & (A11Y_TOKEN_SLOTS - 1)
+}
+
+fn menu_token(state: &AppState, revision: u64) -> u64 {
+    token_from_parts(&[
+        0x6d65_6e75,
+        revision,
+        state.dir.generation,
+        state.dir.content_revision,
+    ])
+}
+
+fn crumb_token(state: &AppState, layout: &Layout) -> u64 {
+    let mut crumb_hash = 0xcbf2_9ce4_8422_2325u64;
+    for crumb in &layout.crumbs {
+        for &byte in crumb.path.as_os_str().as_bytes() {
+            crumb_hash ^= byte as u64;
+            crumb_hash = crumb_hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        crumb_hash ^= 0xff;
+        crumb_hash = crumb_hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    token_from_parts(&[
+        0x6372_756d_6273,
+        state.dir.generation,
+        layout.crumbs.len() as u64,
+        crumb_hash,
+    ])
+}
+
+pub fn crumb_node(state: &AppState, layout: &Layout, index: usize) -> NodeId {
+    let token = crumb_token(state, layout);
+    NodeId(CRUMB_BASE + token.saturating_mul(CRUMB_SLOTS) + index as u64)
 }
 
 pub fn rail_item_node(index: usize) -> NodeId {
     NodeId(RAIL_ITEM_BASE + index as u64)
 }
 
-pub fn menu_item_node(index: usize) -> NodeId {
-    NodeId(MENU_ITEM_BASE + index as u64)
+pub fn menu_item_node(state: &AppState, index: usize) -> NodeId {
+    let revision = state.menu.as_ref().map(|menu| menu.revision).unwrap_or(0);
+    let token = menu_token(state, revision);
+    NodeId(MENU_ITEM_BASE + token.saturating_mul(MENU_ITEM_SLOTS) + index as u64)
+}
+
+pub fn ops_cancel_node(index: usize) -> NodeId {
+    NodeId(OPS_CANCEL_BASE + index as u64)
+}
+
+pub fn dialog_button_node(index: usize) -> NodeId {
+    NodeId(DIALOG_BUTTON_BASE + index as u64)
 }
 
 /// Generation- and revision-encoded row node for a visible position.
@@ -102,11 +171,36 @@ pub fn resolve_row_action(state: &AppState, id: NodeId) -> Option<usize> {
     (pos < state.dir.visible_len()).then_some(pos)
 }
 
-/// Resolve a context-menu item action against the currently open menu.
+/// Resolve a context-menu item action against the currently open menu,
+/// rejecting stale actions from an earlier menu open or content revision.
 pub fn resolve_menu_action(state: &AppState, id: NodeId) -> Option<usize> {
-    let index = id.0.checked_sub(MENU_ITEM_BASE)? as usize;
+    let offset = id.0.checked_sub(MENU_ITEM_BASE)?;
+    if offset >= A11Y_TOKEN_SLOTS.saturating_mul(MENU_ITEM_SLOTS) {
+        return None;
+    }
+    let token = offset / MENU_ITEM_SLOTS;
+    let index = (offset % MENU_ITEM_SLOTS) as usize;
     let menu = state.menu.as_ref()?;
-    (index < menu.items.len()).then_some(index)
+    if token != menu_token(state, menu.revision) || index >= menu.items.len() {
+        return None;
+    }
+    Some(index)
+}
+
+/// Resolve a breadcrumb action against the current generation, crumb set and
+/// layout; stale breadcrumb nodes from earlier directories/resizes are
+/// rejected instead of navigating to a different location.
+pub fn resolve_crumb_action(state: &AppState, layout: &Layout, id: NodeId) -> Option<usize> {
+    let offset = id.0.checked_sub(CRUMB_BASE)?;
+    if offset >= A11Y_TOKEN_SLOTS.saturating_mul(CRUMB_SLOTS) {
+        return None;
+    }
+    let token = offset / CRUMB_SLOTS;
+    let index = (offset % CRUMB_SLOTS) as usize;
+    if index >= layout.crumbs.len() || token != crumb_token(state, layout) {
+        return None;
+    }
+    Some(index)
 }
 
 pub fn inspector_label_node(index: usize) -> NodeId {
@@ -442,8 +536,8 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
             } else {
                 node.set_selected(true);
             }
-            nodes.push((crumb_node(index), node));
-            top_children.push(crumb_node(index));
+            nodes.push((crumb_node(state, layout, index), node));
+            top_children.push(crumb_node(state, layout, index));
         }
         let mut edit = Node::new(Role::Button);
         edit.set_label("Edit folder path");
@@ -481,18 +575,18 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         for (index, place) in state.places.iter().enumerate() {
             let mut node = Node::new(Role::Button);
             let active = active_place_index(&state.places, &state.dir.path) == Some(index);
-            node.set_label(format!(
-                "{}: {}",
-                place.label,
-                display_path(&place.path, Some(&state.home))
-            ));
-            node.set_description(if active {
-                format!(
-                    "Current folder. {}",
-                    display_path(&place.path, Some(&state.home))
-                )
+            let location = if crate::state::is_trash_path(&place.path) {
+                "Trash".to_string()
             } else {
                 display_path(&place.path, Some(&state.home))
+            };
+            node.set_label(format!("{}: {}", place.label, location));
+            node.set_description(if crate::state::is_trash_path(&place.path) {
+                "Deleted items (restore-only; nothing permanently deleted here)".to_string()
+            } else if active {
+                format!("Current folder. {location}")
+            } else {
+                location
             });
             node.add_action(Action::Click);
             if active {
@@ -516,16 +610,27 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
     let mut list = Node::new(Role::ListBox);
     let visible_n = state.dir.visible_len();
     let hidden_n = state.dir.hidden_count;
-    let mut list_label = format!(
-        "Files in {} — {}",
-        display_path(&state.dir.path, Some(&state.home)),
-        if visible_n == 1 {
-            "1 item".to_string()
-        } else {
-            format!("{visible_n} items")
-        }
-    );
-    if !state.show_hidden && hidden_n > 0 {
+    let mut list_label = if state.is_trash() {
+        format!(
+            "Trash — {}",
+            if visible_n == 1 {
+                "1 item".to_string()
+            } else {
+                format!("{visible_n} items")
+            }
+        )
+    } else {
+        format!(
+            "Files in {} — {}",
+            display_path(&state.dir.path, Some(&state.home)),
+            if visible_n == 1 {
+                "1 item".to_string()
+            } else {
+                format!("{visible_n} items")
+            }
+        )
+    };
+    if !state.is_trash() && !state.show_hidden && hidden_n > 0 {
         list_label.push_str(&format!(
             ", {hidden_n} hidden {}",
             if hidden_n == 1 { "item" } else { "items" }
@@ -553,13 +658,31 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
                 continue;
             };
             let mut item = Node::new(Role::ListItem);
-            item.set_label(entry.display_name());
+            item.set_label(state.display_entry_name(entry));
             let selected = state.dir.is_selected(&entry.name);
             let primary = state.dir.is_primary(&entry.name);
-            item.set_description(if primary && selected {
-                format!("{}; primary selection", entry_summary(entry))
+            let base_desc = if state.is_trash() {
+                if let Some(t) = state.trash_entry(&entry.name) {
+                    format!(
+                        "Trashed {}; original location {}; deleted {}",
+                        match t.kind {
+                            EntryKind::Directory => "folder",
+                            EntryKind::Symlink => "symlink",
+                            _ => "file",
+                        },
+                        display_path(&t.original_path, Some(&state.home)),
+                        t.deletion_date
+                    )
+                } else {
+                    "Trashed item".to_string()
+                }
             } else {
                 entry_summary(entry)
+            };
+            item.set_description(if primary && selected {
+                format!("{base_desc}; primary selection")
+            } else {
+                base_desc
             });
             if selected {
                 item.set_selected(true);
@@ -656,7 +779,7 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
             node.set_label(item.label.clone());
             node.set_bounds(scaled(*rect, scale));
             node.add_action(Action::Click);
-            let id = menu_item_node(index);
+            let id = menu_item_node(state, index);
             nodes.push((id, node));
             menu_children.push(id);
         }
@@ -666,6 +789,152 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         node.set_children(menu_children);
         nodes.push((MENU, node));
         menu_child = Some(MENU);
+    }
+
+    // ---- Operations button + panel ----
+    let mut ops_panel_child = None;
+    {
+        let mut node = Node::new(Role::Button);
+        let label = if state.ops.active.is_empty() {
+            "Operations".to_string()
+        } else {
+            format!("Operations, {} active", state.ops.active.len())
+        };
+        node.set_label(label);
+        node.set_bounds(scaled(layout.ops_button, scale));
+        node.add_action(Action::Click);
+        if state.ops.open {
+            node.set_expanded(true);
+        }
+        nodes.push((OPS_TOGGLE, node));
+    }
+    if state.ops.open
+        && let Some(ops_layout) = &layout.ops
+    {
+        let mut children = vec![OPS_CLOSE];
+        let mut close = Node::new(Role::Button);
+        close.set_label("Close operations center");
+        close.set_bounds(scaled(ops_layout.close, scale));
+        close.add_action(Action::Click);
+        nodes.push((OPS_CLOSE, close));
+        for (index, (job_id, rect)) in ops_layout.cancel_buttons.iter().enumerate() {
+            let mut node = Node::new(Role::Button);
+            let kind = state
+                .ops
+                .active
+                .iter()
+                .find(|p| p.job_id == *job_id)
+                .map(|p| p.kind.label())
+                .unwrap_or("operation");
+            node.set_label(format!("Cancel {kind}"));
+            node.set_bounds(scaled(*rect, scale));
+            node.add_action(Action::Click);
+            let id = ops_cancel_node(index);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        for (index, job) in state.ops.active.iter().enumerate() {
+            let mut node = Node::new(Role::Label);
+            node.set_label(format!(
+                "{} {}: {} of {} items, {} of {}",
+                job.kind.label(),
+                job.state.label(),
+                job.completed_items,
+                job.total_items,
+                format_size_detail(job.done_bytes),
+                format_size_detail(job.total_bytes)
+            ));
+            let id = NodeId(7200 + index as u64);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        for (index, receipt) in state.ops.receipts.iter().take(12).enumerate() {
+            let mut node = Node::new(Role::Label);
+            node.set_label(receipt.summary.clone());
+            let id = NodeId(7300 + index as u64);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        let mut panel = Node::new(Role::Group);
+        panel.set_label("Operations center");
+        panel.set_bounds(scaled(ops_layout.rect, scale));
+        panel.set_children(children);
+        nodes.push((OPS_PANEL, panel));
+        ops_panel_child = Some(OPS_PANEL);
+    }
+
+    // ---- Modal dialog / conflict resolution ----
+    let mut dialog_child = None;
+    if (state.dialog.is_some() || state.conflict.is_some())
+        && let Some(dialog_layout) = &layout.dialog
+    {
+        let mut children = Vec::new();
+        let mut dialog = Node::new(Role::Dialog);
+        if let Some(conflict) = &state.conflict {
+            dialog.set_label("Destination already exists");
+            dialog.set_description(format!(
+                "{} already exists. Source {}.",
+                conflict.prompt.target_label, conflict.prompt.source_label
+            ));
+            if let Some(apply) = dialog_layout.apply_all {
+                let mut node = Node::new(Role::CheckBox);
+                node.set_label("Apply this choice to remaining conflicts");
+                node.set_toggled(if conflict.apply_all {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                });
+                node.set_bounds(scaled(apply, scale));
+                node.add_action(Action::Click);
+                nodes.push((DIALOG_APPLY_ALL, node));
+                children.push(DIALOG_APPLY_ALL);
+            }
+            let labels = ["Replace", "Skip", "Keep Both", "Cancel Job"];
+            for (index, label) in labels.iter().enumerate() {
+                if let Some(rect) = dialog_layout.buttons.get(index) {
+                    let mut node = Node::new(Role::Button);
+                    node.set_label(*label);
+                    node.set_bounds(scaled(*rect, scale));
+                    node.add_action(Action::Click);
+                    let id = dialog_button_node(index);
+                    nodes.push((id, node));
+                    children.push(id);
+                }
+            }
+        } else if let Some(d) = &state.dialog {
+            let (title, confirm_label, edit) = match &d.kind {
+                DialogKind::NewFile { name } => ("New File", "Create File", name),
+                DialogKind::NewFolder { name } => ("New Folder", "Create Folder", name),
+                DialogKind::Rename { name, .. } => ("Rename", "Rename", name),
+            };
+            dialog.set_label(title);
+            if let Some(field) = dialog_layout.field {
+                let mut node = Node::new(Role::TextInput);
+                node.set_label(title);
+                node.set_value(edit.text.clone());
+                if let Some(err) = &d.error {
+                    node.set_description(err.clone());
+                }
+                node.set_bounds(scaled(field, scale));
+                nodes.push((DIALOG_FIELD, node));
+                children.push(DIALOG_FIELD);
+            }
+            for (index, label) in [confirm_label, "Cancel"].iter().enumerate() {
+                if let Some(rect) = dialog_layout.buttons.get(index) {
+                    let mut node = Node::new(Role::Button);
+                    node.set_label(*label);
+                    node.set_bounds(scaled(*rect, scale));
+                    node.add_action(Action::Click);
+                    let id = dialog_button_node(index);
+                    nodes.push((id, node));
+                    children.push(id);
+                }
+            }
+        }
+        dialog.set_bounds(scaled(dialog_layout.rect, scale));
+        dialog.set_children(children);
+        nodes.push((DIALOG, dialog));
+        dialog_child = Some(DIALOG);
     }
 
     // ---- Window root (assembled after children exist) ----
@@ -678,21 +947,48 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         root_children.push(INSPECTOR);
     }
     root_children.push(STATUS);
-    if state.transient.is_some() {
-        root_children.push(TOAST);
-    }
+    root_children.push(OPS_TOGGLE);
     if let Some(menu) = menu_child {
         root_children.push(menu);
     }
+    if let Some(ops) = ops_panel_child {
+        root_children.push(ops);
+    }
+    if let Some(dialog) = dialog_child {
+        root_children.push(dialog);
+    }
+    if state.transient.is_some() {
+        root_children.push(TOAST);
+    }
     let mut root = Node::new(Role::Window);
     root.set_label(format!("ZET Files — {folder}"));
-    root.set_description(display_path(&state.dir.path, Some(&state.home)));
+    root.set_description(if state.is_trash() {
+        "Trash".to_string()
+    } else {
+        display_path(&state.dir.path, Some(&state.home))
+    });
     root.set_bounds(window_bounds);
     root.set_children(root_children);
     nodes.insert(0, (ROOT, root));
 
     // ---- Focus ----
-    let focus = if layout.path_edit_active && state.path_edit.is_some() {
+    let focus = if state.conflict.is_some() {
+        let idx = state
+            .conflict
+            .as_ref()
+            .map(|c| c.selected)
+            .unwrap_or(1)
+            .min(3);
+        dialog_button_node(idx)
+    } else if state.dialog.is_some() {
+        if layout.dialog.as_ref().and_then(|d| d.field).is_some() {
+            DIALOG_FIELD
+        } else {
+            dialog_button_node(0)
+        }
+    } else if state.ops.open {
+        OPS_CLOSE
+    } else if layout.path_edit_active && state.path_edit.is_some() {
         PATH_EDIT
     } else {
         match state.focus {
@@ -722,6 +1018,26 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
 
 fn inspector_a11y_labels(state: &AppState) -> Vec<String> {
     let mut labels = Vec::new();
+    if state.is_trash() {
+        if let Some(entry) = state.dir.selected_entry()
+            && let Some(t) = state.trash_entry(&entry.name)
+        {
+            labels.push(format!("Name: {}", t.display_name()));
+            labels.push("Location: Trash".to_string());
+            labels.push(format!(
+                "Original location: {}",
+                display_path(&t.original_path, Some(&state.home))
+            ));
+            labels.push(format!("Deleted: {}", t.deletion_date));
+            return labels;
+        }
+        labels.push("Trash".to_string());
+        labels.push(format!("Items: {}", state.dir.visible_len()));
+        labels.push(
+            "Deleted items can be restored; nothing is permanently deleted here.".to_string(),
+        );
+        return labels;
+    }
     let summary = state.dir.selection_summary;
     if summary.count > 1 {
         labels.push(format!("{} items selected", summary.count));
@@ -1172,6 +1488,7 @@ mod tests {
             anchor: (300.0, 200.0),
             items,
             hovered: None,
+            revision: 1,
         });
         let mut text = TextEngine::new();
         let frame = build_frame(&state, &mut text, (1440.0, 900.0));
@@ -1179,14 +1496,84 @@ mod tests {
         let find = |id: NodeId| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
         let menu = find(MENU).expect("menu node");
         assert_eq!(menu.role(), Role::Menu);
-        let first = find(menu_item_node(0)).expect("menu item 0");
+        let first = find(menu_item_node(&state, 0)).expect("menu item 0");
         assert_eq!(first.role(), Role::MenuItem);
         assert!(first.supports_action(Action::Click));
-        assert_eq!(resolve_menu_action(&state, menu_item_node(0)), Some(0));
+        assert_eq!(
+            resolve_menu_action(&state, menu_item_node(&state, 0)),
+            Some(0)
+        );
         let count = state.menu.as_ref().unwrap().items.len();
-        assert_eq!(resolve_menu_action(&state, menu_item_node(count)), None);
+        assert_eq!(
+            resolve_menu_action(&state, menu_item_node(&state, count)),
+            None
+        );
+
+        // A stale item node from an earlier menu open is rejected even if the
+        // new menu is at the same index and item count.
+        let old_menu_node = menu_item_node(&state, 0);
+        state.menu.as_mut().unwrap().revision = 2;
+        assert_eq!(resolve_menu_action(&state, old_menu_node), None);
+        assert_eq!(
+            resolve_menu_action(&state, menu_item_node(&state, 0)),
+            Some(0)
+        );
+        // Directory content changes also invalidate queued menu actions.
+        let current_menu_node = menu_item_node(&state, 0);
+        state.dir.content_revision = state.dir.content_revision.wrapping_add(1);
+        assert_eq!(
+            resolve_menu_action(&state, current_menu_node),
+            None,
+            "stale menu action after content revision change"
+        );
         state.menu = None;
-        assert_eq!(resolve_menu_action(&state, menu_item_node(0)), None);
+        assert_eq!(resolve_menu_action(&state, menu_item_node(&state, 0)), None);
+    }
+
+    #[test]
+    fn stale_breadcrumb_actions_are_rejected_by_revision_and_layout() {
+        let mut state = test_state();
+        let mut text = TextEngine::new();
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        assert!(!frame.layout.crumbs.is_empty());
+        let old_crumb = crumb_node(&state, &frame.layout, 0);
+        assert_eq!(
+            resolve_crumb_action(&state, &frame.layout, old_crumb),
+            Some(0)
+        );
+        assert_eq!(
+            resolve_crumb_action(
+                &state,
+                &frame.layout,
+                crumb_node(&state, &frame.layout, frame.layout.crumbs.len())
+            ),
+            None
+        );
+
+        // Navigation generation change invalidates the old breadcrumb node.
+        state.dir.generation = state.dir.generation.wrapping_add(1);
+        let frame_nav = build_frame(&state, &mut text, (1440.0, 900.0));
+        assert_eq!(
+            resolve_crumb_action(&state, &frame_nav.layout, old_crumb),
+            None
+        );
+
+        // A different path/crumb set at the same generation invalidates old
+        // nodes instead of navigating to whichever crumb now sits at index 0.
+        let mut other = test_state();
+        let frame_before = build_frame(&other, &mut text, (1440.0, 900.0));
+        let stale_crumb = crumb_node(&other, &frame_before.layout, 0);
+        other.dir.path = PathBuf::from("/home/t/Documents/deep/nested/project");
+        let frame_after = build_frame(&other, &mut text, (1440.0, 900.0));
+        assert_eq!(
+            resolve_crumb_action(&other, &frame_after.layout, stale_crumb),
+            None
+        );
+        let fresh_crumb = crumb_node(&other, &frame_after.layout, 0);
+        assert_eq!(
+            resolve_crumb_action(&other, &frame_after.layout, fresh_crumb),
+            Some(0)
+        );
     }
 
     #[test]

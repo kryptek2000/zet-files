@@ -14,8 +14,11 @@ DIR="${2:-$ROOT}"
 CAT="${ZET_FILES_THEME_CATPPUCCIN:-/usr/share/omarchy/themes/catppuccin}"
 LATTE="${ZET_FILES_THEME_LATTE:-/usr/share/omarchy/themes/catppuccin-latte}"
 FIX="$(mktemp -d /tmp/zet-capture-fixtures.XXXXXX)"
-trap 'chmod -R u+rwX "$FIX" 2>/dev/null || true; rm -rf "$FIX"' EXIT
 mkdir -p "$OUT"
+CFG="$(mktemp -d /tmp/zet-capture-config.XXXXXX)"
+STATE="$(mktemp -d /tmp/zet-capture-state.XXXXXX)"
+TRASH="$(mktemp -d /tmp/zet-capture-trash.XXXXXX)"
+trap 'chmod -R u+rwX "$FIX" 2>/dev/null || true; rm -rf "$FIX" "$CFG" "$STATE" "$TRASH"' EXIT
 
 if [[ ! -x "$BIN" ]]; then
   echo "missing release binary: $BIN (run cargo build --release)" >&2
@@ -60,7 +63,7 @@ SEL="${ZET_FILES_CAPTURE_INDEX:-$README_INDEX}"
 cap() {
   local name="$1"; shift
   echo "--- capture $name"
-  "$BIN" --capture "$OUT/$name.png" "$@" 2>&1 | grep -E "CAPTURE|error" || true
+  ZET_FILES_CONFIG_DIR="$CFG" ZET_FILES_STATE_DIR="$STATE" ZET_FILES_TRASH_DIR="$TRASH" "$BIN" --capture "$OUT/$name.png" "$@" 2>&1 | grep -E "CAPTURE|error" || true
 }
 
 # Wide Signature layout on installed blue/violet Omarchy palette.

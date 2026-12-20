@@ -20,14 +20,22 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::WindowId;
 
-use crate::fs::places::discover_places;
+use crate::fs::places::{Place, PlaceId, discover_places};
 use crate::fs::scan::{ScanClient, ScanMessage};
 use crate::fs::{EntryKind, ScanErrorKind, SortSpec, display_path};
 use crate::icons::IconAtlas;
+use crate::ops::engine::{ConflictChoice, ConflictDecision};
+use crate::ops::fsops::validate_new_name;
+use crate::ops::{
+    ConflictPolicy, JobState, OpEvent, OperationEngine, OperationKind, OperationReceipt,
+    OperationRequest,
+};
 use crate::platform::a11y::{
-    A11yBridge, A11yEvent, BACK, CRUMB_BASE, CRUMB_SLOTS, EDIT_PATH, FORWARD, HIDDEN_TOGGLE,
-    INSPECTOR_COLLAPSE, INSPECTOR_TOGGLE, MENU_ITEM_BASE, MENU_ITEM_SLOTS, RAIL_COLLAPSE,
-    RAIL_ITEM_BASE, RAIL_ITEM_SLOTS, RAIL_TOGGLE, REFRESH, UP, VIEW_GRID, VIEW_LIST,
+    A11Y_TOKEN_SLOTS, A11yBridge, A11yEvent, BACK, CRUMB_BASE, CRUMB_SLOTS, DIALOG_APPLY_ALL,
+    DIALOG_BUTTON_BASE, DIALOG_BUTTON_SLOTS, DIALOG_FIELD, EDIT_PATH, FORWARD, HIDDEN_TOGGLE,
+    INSPECTOR_COLLAPSE, INSPECTOR_TOGGLE, MENU_ITEM_BASE, MENU_ITEM_SLOTS, OPS_CANCEL_BASE,
+    OPS_CANCEL_SLOTS, OPS_CLOSE, OPS_TOGGLE, RAIL_COLLAPSE, RAIL_ITEM_BASE, RAIL_ITEM_SLOTS,
+    RAIL_TOGGLE, REFRESH, UP, VIEW_GRID, VIEW_LIST,
 };
 use crate::platform::data::{
     MAX_PATH_PASTE_BYTES, MAX_PAYLOAD_BYTES, parse_plain_paths_bytes, parse_uri_list_bytes,
@@ -37,9 +45,10 @@ use crate::prefs::{self, Preferences};
 use crate::render::{RenderOutcome, RenderTiming, Renderer, WindowShell};
 use crate::scene::Scene;
 use crate::state::{
-    AppState, ContextMenuState, DirState, DirStatus, FocusRegion, MIN_WINDOW_H, MIN_WINDOW_W,
-    MenuAction, MenuTarget, PathEdit, PendingDrag, Target, ViewMode, build_menu_items,
-    move_primary, scroll_units,
+    AppState, ConflictUi, ContextMenuState, DialogKind, DialogState, DirState, DirStatus,
+    FileClipboard, FocusRegion, MIN_WINDOW_H, MIN_WINDOW_W, MenuAction, MenuTarget, PathEdit,
+    PendingDrag, Target, ViewMode, build_menu_items, is_trash_path, move_primary, scroll_units,
+    trash_view_path,
 };
 use crate::text::TextEngine;
 use crate::theme::load_current_theme;
@@ -264,6 +273,7 @@ pub struct App {
     options: AppOptions,
     started: Instant,
     scans: ScanClient,
+    ops: OperationEngine,
     a11y: A11yBridge,
     window: Option<Arc<WindowShell>>,
     renderer: Option<Renderer>,
@@ -284,6 +294,7 @@ pub struct App {
     clipboard_probe_started: bool,
     clipboard_probe_serial: Option<AsyncRequestSerial>,
     paste_fetch_serial: Option<AsyncRequestSerial>,
+    file_paste_fetch_serial: Option<AsyncRequestSerial>,
     /// Monotonic id included in worker sort requests for diagnostics.
     next_sort_request_id: u64,
     /// Reveal the primary selection on the next rebuilt frame (after a view,
@@ -310,7 +321,12 @@ pub struct App {
 impl App {
     pub fn new(options: AppOptions, proxy: EventLoopProxy, started: Instant) -> Self {
         let home = crate::theme::home_dir();
-        let places = discover_places();
+        let mut places = discover_places();
+        places.push(Place {
+            id: PlaceId::Trash,
+            label: "Trash".to_string(),
+            path: trash_view_path(),
+        });
         let theme = load_current_theme();
         let start_dir = match &options.start_dir {
             Some(path) => absolutize(path),
@@ -336,6 +352,10 @@ impl App {
             let proxy = proxy.clone();
             move || proxy.wake_up()
         });
+        let ops = OperationEngine::spawn({
+            let proxy = proxy.clone();
+            move || proxy.wake_up()
+        });
         state.dir.generation = 1;
         let now = Instant::now();
         scans.request(state.dir.generation, start_dir.clone(), state.dir.sort);
@@ -352,6 +372,7 @@ impl App {
             options,
             started,
             scans,
+            ops,
             a11y,
             window: None,
             renderer: None,
@@ -371,6 +392,7 @@ impl App {
             clipboard_probe_started: false,
             clipboard_probe_serial: None,
             paste_fetch_serial: None,
+            file_paste_fetch_serial: None,
             next_sort_request_id: 0,
             reveal_primary_next: false,
             window_created_at: None,
@@ -496,7 +518,17 @@ impl App {
     }
 
     fn begin_path_edit(&mut self) {
-        let path = self.state.dir.path.clone();
+        let path = if self.state.is_trash() {
+            self.state
+                .back
+                .iter()
+                .rev()
+                .find(|p| !is_trash_path(p))
+                .cloned()
+                .unwrap_or_else(|| self.state.home.clone())
+        } else {
+            self.state.dir.path.clone()
+        };
         self.state.path_edit = Some(PathEdit::for_path(&path));
         self.state.menu = None;
         self.mark_dirty();
@@ -562,6 +594,10 @@ impl App {
     // -----------------------------------------------------------------
 
     fn navigate_to(&mut self, path: PathBuf, push_history: bool, close_drawers: bool) {
+        if is_trash_path(&path) {
+            self.enter_trash(push_history, close_drawers);
+            return;
+        }
         let path = absolutize(&path);
         if path == self.state.dir.path {
             self.refresh_dir_only();
@@ -604,6 +640,55 @@ impl App {
         self.mark_dirty();
     }
 
+    fn enter_trash(&mut self, push_history: bool, close_drawers: bool) {
+        if !self.state.is_trash() && push_history {
+            if self.state.back.len() >= 256 {
+                self.state.back.remove(0);
+            }
+            self.state.back.push(self.state.dir.path.clone());
+            self.state.forward.clear();
+        }
+        let generation = self.state.dir.generation.wrapping_add(1);
+        let sort = self.state.dir.sort;
+        let mut dir = DirState::new(trash_view_path());
+        dir.generation = generation;
+        dir.sort = sort;
+        dir.show_hidden = true;
+        dir.status = DirStatus::Loading;
+        self.state.dir = dir;
+        self.state.menu = None;
+        self.state.path_edit = None;
+        self.state.last_click = None;
+        self.state.drag_pending = None;
+        self.state.dnd_hover = false;
+        if close_drawers {
+            self.state.rail_overlay = false;
+            self.state.inspector_overlay = false;
+            if self.state.focus == FocusRegion::Rail {
+                self.state.focus = FocusRegion::List;
+            }
+        }
+        self.request_trash_list();
+    }
+
+    fn request_trash_list(&mut self) {
+        self.state.ops_request_seq = self.state.ops_request_seq.wrapping_add(1);
+        let req_id = self.state.ops_request_seq;
+        self.state.trash.loading = true;
+        self.state.trash.error = None;
+        self.state.trash.request_id = req_id;
+        if let Err(err) = self.ops.list_trash(req_id) {
+            self.state.trash.loading = false;
+            self.state.trash.error = Some(err.clone());
+            self.state.set_transient(
+                format!("Trash listing failed: {err}"),
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+        }
+        self.mark_dirty();
+    }
+
     fn go_back(&mut self) {
         let Some(previous) = self.state.back.pop() else {
             return;
@@ -629,6 +714,9 @@ impl App {
     }
 
     fn go_up(&mut self) {
+        if self.state.is_trash() {
+            return;
+        }
         let Some(parent) = self.state.dir.path.parent() else {
             return;
         };
@@ -640,6 +728,10 @@ impl App {
     }
 
     fn refresh_dir_only(&mut self) {
+        if self.state.is_trash() {
+            self.request_trash_list();
+            return;
+        }
         let generation = self.state.dir.generation + 1;
         self.state.dir.generation = generation;
         self.state.dir.begin_refresh();
@@ -685,12 +777,21 @@ impl App {
         };
         let name = entry.name.clone();
         let kind = entry.kind;
+        if self.state.is_trash() {
+            self.state.set_transient(
+                "Trash items can be restored from the context menu (Shift+F10)",
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
         if kind == EntryKind::Directory {
             let path = self.state.dir.path.join(&name);
             self.navigate_to(path, true, true);
         } else {
             self.state.set_transient(
-                "Only folders open in this read-only foundation",
+                "Files are not opened in this build — folders open only",
                 Duration::from_secs(3),
                 Instant::now(),
             );
@@ -708,6 +809,8 @@ impl App {
             self.navigate_to(place.path, true, true);
         } else if overlay {
             self.state.rail_overlay = false;
+        } else if is_trash_path(&place.path) {
+            self.refresh_dir_only();
         }
         if focus_list || overlay {
             self.state.focus = FocusRegion::List;
@@ -918,6 +1021,693 @@ impl App {
     }
 
     // -----------------------------------------------------------------
+    // Safe file operations, dialogs, Trash and progress center
+    // -----------------------------------------------------------------
+
+    fn submit_op(&mut self, request: OperationRequest) {
+        self.state.menu = None;
+        match self.ops.submit(request) {
+            Ok(_job_id) => {
+                self.state.ops.open = true;
+                self.state.dialog = None;
+                self.mark_dirty();
+            }
+            Err(err) => {
+                self.state.set_transient(
+                    format!("Operation not started: {err}"),
+                    Duration::from_secs(3),
+                    Instant::now(),
+                );
+                self.mark_dirty();
+            }
+        }
+    }
+
+    fn open_new_dialog(&mut self, folder: bool) {
+        if self.state.is_trash() {
+            self.state.set_transient(
+                "Cannot create items in Trash",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        if self.state.conflict.is_some() {
+            return;
+        }
+        let kind = if folder {
+            DialogKind::NewFolder {
+                name: PathEdit::new(String::new()),
+            }
+        } else {
+            DialogKind::NewFile {
+                name: PathEdit::new(String::new()),
+            }
+        };
+        self.state.dialog = Some(DialogState {
+            kind,
+            error: None,
+            focus_button: 0,
+        });
+        self.state.menu = None;
+        self.state.path_edit = None;
+        self.state.ops.open = false;
+        self.mark_dirty();
+    }
+
+    fn open_rename_dialog(&mut self) {
+        if self.state.is_trash() {
+            self.state.set_transient(
+                "Restore a trashed item before renaming it",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let Some(entry) = self.state.dir.selected_entry() else {
+            self.state.set_transient(
+                "Select one item to rename",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        };
+        if self.state.dir.selected_count() != 1 {
+            self.state.set_transient(
+                "Rename one item at a time",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let name = entry.name.clone();
+        let source = self.state.dir.path.join(&name);
+        let (initial, non_utf8) = match name.to_str() {
+            Some(text) => (text.to_string(), false),
+            None => (String::new(), true),
+        };
+        self.state.dialog = Some(DialogState {
+            kind: DialogKind::Rename {
+                source,
+                original: name,
+                name: PathEdit::new(initial),
+                non_utf8,
+            },
+            error: None,
+            focus_button: 0,
+        });
+        self.state.menu = None;
+        self.state.ops.open = false;
+        self.mark_dirty();
+    }
+
+    fn submit_dialog(&mut self) {
+        let Some(dialog) = self.state.dialog.clone() else {
+            return;
+        };
+        let set_error = |this: &mut Self, error: String| {
+            if let Some(d) = this.state.dialog.as_mut() {
+                d.error = Some(error);
+            }
+            this.mark_dirty();
+        };
+        match &dialog.kind {
+            DialogKind::NewFile { name } | DialogKind::NewFolder { name } => {
+                let os_name = OsString::from(name.text.clone());
+                if let Err(err) = validate_new_name(&os_name) {
+                    set_error(self, err);
+                    return;
+                }
+                let dest = self.state.dir.path.clone();
+                let req = if matches!(dialog.kind, DialogKind::NewFolder { .. }) {
+                    OperationRequest::create_folder(dest, os_name)
+                } else {
+                    OperationRequest::create_file(dest, os_name)
+                };
+                self.state.dialog = None;
+                self.submit_op(req);
+            }
+            DialogKind::Rename {
+                source,
+                original,
+                name,
+                non_utf8,
+            } => {
+                if *non_utf8 && name.text.is_empty() {
+                    set_error(
+                        self,
+                        "Enter a new UTF-8 name (the current name is not UTF-8)".to_string(),
+                    );
+                    return;
+                }
+                let os_name = OsString::from(name.text.clone());
+                if let Err(err) = validate_new_name(&os_name) {
+                    set_error(self, err);
+                    return;
+                }
+                if &os_name == original {
+                    set_error(self, "New name is the same as the current name".to_string());
+                    return;
+                }
+                let req = OperationRequest::rename(source.clone(), os_name);
+                self.state.dialog = None;
+                self.submit_op(req);
+            }
+        }
+    }
+
+    fn cancel_dialog(&mut self) {
+        if self.state.dialog.take().is_some() {
+            self.mark_dirty();
+        }
+    }
+
+    fn copy_or_cut_selection(&mut self, copy: bool, event_loop: &dyn ActiveEventLoop) {
+        if self.state.is_trash() {
+            self.state.set_transient(
+                "Trash items can only be restored, not cut or copied out through the clipboard",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            self.state.set_transient(
+                "Select an item first",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let count = paths.len();
+        self.state.clipboard = Some(FileClipboard {
+            paths: paths.clone(),
+            cut: !copy,
+        });
+        let system_message = if copy {
+            format!("Copied path of {count} item(s) to clipboard")
+        } else {
+            format!("Cut {count} item(s) — paste to move")
+        };
+        match event_loop.set_clipboard(send_data_for_paths(paths)) {
+            Ok(()) => {
+                self.state
+                    .set_transient(system_message, Duration::from_secs(2), Instant::now())
+            }
+            Err(err) => self.state.set_transient(
+                format!("File clipboard ready; system clipboard unavailable: {err}"),
+                Duration::from_secs(3),
+                Instant::now(),
+            ),
+        }
+        self.state.menu = None;
+        self.mark_dirty();
+    }
+
+    fn paste_internal_or_system(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if self.state.is_trash() {
+            self.state.set_transient(
+                "Cannot paste into Trash — navigate to a folder first",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        if let Some(clip) = self.state.clipboard.clone()
+            && !clip.paths.is_empty()
+        {
+            let req = if clip.cut {
+                OperationRequest::move_items(
+                    clip.paths.clone(),
+                    self.state.dir.path.clone(),
+                    ConflictPolicy::Ask,
+                )
+            } else {
+                OperationRequest::copy(
+                    clip.paths.clone(),
+                    self.state.dir.path.clone(),
+                    ConflictPolicy::Ask,
+                )
+            };
+            self.submit_op(req);
+            return;
+        }
+        self.start_file_paste_fetch(event_loop);
+    }
+
+    fn start_file_paste_fetch(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if self.file_paste_fetch_serial.is_some() {
+            return;
+        }
+        let toast = |this: &mut Self, message: String| {
+            this.state
+                .set_transient(message, Duration::from_secs(3), Instant::now());
+            this.mark_dirty();
+        };
+        match event_loop.clipboard() {
+            Ok(Some(id)) => {
+                let (has_uri, has_plain) = match event_loop.data_transfer(id) {
+                    Ok(dt) => (
+                        dt.has_type(&TypeHint::UriList),
+                        dt.has_type(&TypeHint::Plaintext),
+                    ),
+                    Err(err) => {
+                        toast(self, format!("Clipboard unavailable: {err}"));
+                        return;
+                    }
+                };
+                let hint = if has_uri {
+                    TypeHint::UriList
+                } else if has_plain {
+                    TypeHint::Plaintext
+                } else {
+                    toast(self, "Clipboard has no files to paste".to_string());
+                    return;
+                };
+                match event_loop.fetch_data_transfer(id, &hint) {
+                    Ok(serial) => self.file_paste_fetch_serial = Some(serial),
+                    Err(err) => toast(self, format!("Clipboard unavailable: {err}")),
+                }
+            }
+            Ok(None) => toast(self, "Clipboard is empty — nothing to paste".to_string()),
+            Err(err) => toast(self, format!("Clipboard unavailable: {err}")),
+        }
+    }
+
+    fn move_selection_to_trash(&mut self) {
+        if self.state.is_trash() {
+            return;
+        }
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            self.state.set_transient(
+                "Select an item first",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let req = OperationRequest::trash(paths, ConflictPolicy::Ask);
+        self.submit_op(req);
+    }
+
+    fn restore_trash_selection(&mut self) {
+        if !self.state.is_trash() {
+            return;
+        }
+        let mut entries = self.state.selected_trash_entries();
+        if entries.is_empty()
+            && let Some(entry) = self.state.dir.selected_entry()
+            && let Some(t) = self.state.trash_entry(&entry.name)
+        {
+            entries.push(t.clone());
+        }
+        if entries.is_empty() {
+            self.state.set_transient(
+                "Select a trashed item to restore",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        self.state.menu = None;
+        for entry in entries {
+            let req = OperationRequest::restore(entry.files_path(), None, ConflictPolicy::Ask);
+            match self.ops.submit(req) {
+                Ok(_) => self.state.ops.open = true,
+                Err(err) => {
+                    self.state.set_transient(
+                        format!("Restore not started: {err}"),
+                        Duration::from_secs(3),
+                        Instant::now(),
+                    );
+                    break;
+                }
+            }
+        }
+        self.mark_dirty();
+    }
+
+    fn resolve_conflict_button(&mut self, index: usize) {
+        let Some(conflict) = self.state.conflict.clone() else {
+            return;
+        };
+        match index {
+            0 => {
+                let decision = ConflictDecision {
+                    choice: ConflictChoice::Replace,
+                    apply_to_remaining: conflict.apply_all,
+                };
+                self.ops.resolve_conflict(
+                    conflict.prompt.job_id,
+                    conflict.prompt.conflict_id,
+                    decision,
+                );
+            }
+            1 => {
+                let decision = ConflictDecision {
+                    choice: ConflictChoice::Skip,
+                    apply_to_remaining: conflict.apply_all,
+                };
+                self.ops.resolve_conflict(
+                    conflict.prompt.job_id,
+                    conflict.prompt.conflict_id,
+                    decision,
+                );
+            }
+            2 => {
+                let decision = ConflictDecision {
+                    choice: ConflictChoice::KeepBoth,
+                    apply_to_remaining: conflict.apply_all,
+                };
+                self.ops.resolve_conflict(
+                    conflict.prompt.job_id,
+                    conflict.prompt.conflict_id,
+                    decision,
+                );
+            }
+            _ => {
+                self.ops.cancel(conflict.prompt.job_id);
+            }
+        }
+        self.state.conflict = None;
+        self.mark_dirty();
+    }
+
+    fn process_op_events(&mut self) -> bool {
+        self.ops.begin_drain();
+        let mut changed = false;
+        while let Some(event) = self.ops.try_recv() {
+            changed = true;
+            match event {
+                OpEvent::JobUpdate(progress) => {
+                    if let Some(existing) = self
+                        .state
+                        .ops
+                        .active
+                        .iter_mut()
+                        .find(|p| p.job_id == progress.job_id)
+                    {
+                        *existing = progress;
+                    } else {
+                        self.state.ops.active.push(progress);
+                    }
+                }
+                OpEvent::Conflict(prompt) => {
+                    self.state.conflict = Some(ConflictUi {
+                        prompt,
+                        selected: 1,
+                        apply_all: false,
+                    });
+                    self.state.ops.open = true;
+                    self.state.menu = None;
+                }
+                OpEvent::JobFinished(receipt) => {
+                    self.state.ops.active.retain(|p| p.job_id != receipt.job_id);
+                    self.state.ops.receipts.insert(0, receipt.clone());
+                    self.state.ops.receipts.truncate(100);
+                    if self
+                        .state
+                        .conflict
+                        .as_ref()
+                        .is_some_and(|c| c.prompt.job_id == receipt.job_id)
+                    {
+                        self.state.conflict = None;
+                    }
+                    if receipt.kind == OperationKind::Move
+                        && receipt.items.iter().any(|i| i.outcome.is_success())
+                        && let Some(clip) = &self.state.clipboard
+                        && clip.cut
+                    {
+                        self.state.clipboard = None;
+                    }
+                    self.reconcile_after_receipt(&receipt);
+                    let summary = receipt.summary.clone();
+                    self.state
+                        .set_transient(summary, Duration::from_secs(4), Instant::now());
+                }
+                OpEvent::TrashList { request_id, result } => {
+                    if request_id != self.state.trash.request_id {
+                        continue;
+                    }
+                    self.state.trash.loading = false;
+                    match result {
+                        Ok(entries) => {
+                            self.state.trash.entries = entries;
+                            self.state.trash.error = None;
+                        }
+                        Err(err) => {
+                            self.state.trash.entries.clear();
+                            self.state.trash.error = Some(err);
+                        }
+                    }
+                    if self.state.is_trash() {
+                        self.state.populate_trash_dir();
+                    }
+                }
+                OpEvent::Recovered(receipts) => {
+                    self.state.ops.receipts = receipts.into_iter().rev().collect();
+                    let interrupted = self
+                        .state
+                        .ops
+                        .receipts
+                        .iter()
+                        .filter(|r| r.state == JobState::Interrupted)
+                        .count();
+                    if interrupted > 0 {
+                        self.state.set_transient(
+                            format!(
+                                "Recovered {interrupted} interrupted operation(s); review Operations"
+                            ),
+                            Duration::from_secs(5),
+                            Instant::now(),
+                        );
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn reconcile_after_receipt(&mut self, receipt: &OperationReceipt) {
+        let in_trash = self.state.is_trash();
+        if in_trash {
+            if matches!(
+                receipt.kind,
+                OperationKind::Trash
+                    | OperationKind::Restore
+                    | OperationKind::Copy
+                    | OperationKind::Move
+            ) {
+                self.request_trash_list();
+            }
+            return;
+        }
+        let current = self.state.dir.path.clone();
+        let mut affected = false;
+        let mut select_name: Option<OsString> = None;
+        for item in &receipt.items {
+            let src_parent = item.source.parent();
+            let tgt_parent = item.target.as_ref().and_then(|p| p.parent());
+            if src_parent == Some(current.as_path()) || tgt_parent == Some(current.as_path()) {
+                affected = true;
+            }
+            if item.outcome.is_success()
+                && select_name.is_none()
+                && matches!(
+                    receipt.kind,
+                    OperationKind::CreateFile
+                        | OperationKind::CreateFolder
+                        | OperationKind::Rename
+                        | OperationKind::Copy
+                        | OperationKind::Move
+                        | OperationKind::Restore
+                )
+                && let Some(target) = &item.target
+                && target.parent() == Some(current.as_path())
+                && receipt.kind != OperationKind::Trash
+            {
+                select_name = target.file_name().map(OsString::from);
+            }
+        }
+        if affected {
+            if let Some(name) = select_name {
+                self.state.dir.pending_select = Some(name);
+            }
+            self.refresh_dir_only();
+        }
+        // Deleting into Trash from another folder still changes Trash contents;
+        // the Trash view re-lists when entered/refreshed.
+    }
+
+    fn handle_modal_key(&mut self, event_loop: &dyn ActiveEventLoop, event: &KeyEvent) -> bool {
+        if self.state.conflict.is_some() {
+            let ctrl = self.modifiers.control_key();
+            let _ = ctrl;
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) if !event.repeat => {
+                    if let Some(c) = self.state.conflict.as_ref() {
+                        self.ops.cancel(c.prompt.job_id);
+                    }
+                    self.state.conflict = None;
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::ArrowLeft) | Key::Named(NamedKey::ArrowRight) => {
+                    if let Some(c) = self.state.conflict.as_mut() {
+                        let delta: isize =
+                            if matches!(event.logical_key, Key::Named(NamedKey::ArrowLeft)) {
+                                -1
+                            } else {
+                                1
+                            };
+                        c.selected = ((c.selected as isize + delta).rem_euclid(4)) as usize;
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Tab) => {
+                    if let Some(c) = self.state.conflict.as_mut() {
+                        let delta = if self.modifiers.shift_key() { -1 } else { 1 };
+                        c.selected = ((c.selected as isize + delta).rem_euclid(4)) as usize;
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Enter) if !event.repeat => {
+                    let idx = self
+                        .state
+                        .conflict
+                        .as_ref()
+                        .map(|c| c.selected)
+                        .unwrap_or(1);
+                    self.resolve_conflict_button(idx);
+                }
+                Key::Character(text) if text.eq_ignore_ascii_case("a") && !event.repeat => {
+                    if let Some(c) = self.state.conflict.as_mut() {
+                        c.apply_all = !c.apply_all;
+                    }
+                    self.mark_dirty();
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if self.state.dialog.is_some() {
+            let ctrl = self.modifiers.control_key();
+            let alt = self.modifiers.alt_key();
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) if !event.repeat => {
+                    self.cancel_dialog();
+                    return true;
+                }
+                Key::Named(NamedKey::Enter) if !event.repeat => {
+                    let focus = self
+                        .state
+                        .dialog
+                        .as_ref()
+                        .map(|d| d.focus_button)
+                        .unwrap_or(0);
+                    if focus == 1 {
+                        self.cancel_dialog();
+                    } else {
+                        self.submit_dialog();
+                    }
+                    return true;
+                }
+                Key::Named(NamedKey::Tab) => {
+                    if let Some(d) = self.state.dialog.as_mut() {
+                        d.focus_button = 1 - d.focus_button.min(1);
+                        d.error = None;
+                    }
+                    self.mark_dirty();
+                    return true;
+                }
+                _ => {}
+            }
+            let mut handled = true;
+            match &event.logical_key {
+                Key::Named(NamedKey::Backspace) => {
+                    if let Some(edit) = dialog_edit_mut(&mut self.state.dialog) {
+                        edit.backspace();
+                    }
+                }
+                Key::Named(NamedKey::Delete) => {
+                    if let Some(edit) = dialog_edit_mut(&mut self.state.dialog) {
+                        edit.delete();
+                    }
+                }
+                Key::Named(NamedKey::ArrowLeft) if !alt => {
+                    if let Some(edit) = dialog_edit_mut(&mut self.state.dialog) {
+                        edit.left();
+                    }
+                }
+                Key::Named(NamedKey::ArrowRight) if !alt => {
+                    if let Some(edit) = dialog_edit_mut(&mut self.state.dialog) {
+                        edit.right();
+                    }
+                }
+                Key::Named(NamedKey::Home) => {
+                    if let Some(edit) = dialog_edit_mut(&mut self.state.dialog) {
+                        edit.home();
+                    }
+                }
+                Key::Named(NamedKey::End) => {
+                    if let Some(edit) = dialog_edit_mut(&mut self.state.dialog) {
+                        edit.end();
+                    }
+                }
+                Key::Character(text) if ctrl => {
+                    for ch in text.chars() {
+                        if ch.eq_ignore_ascii_case(&'a')
+                            && let Some(edit) = dialog_edit_mut(&mut self.state.dialog)
+                        {
+                            edit.select_all();
+                        }
+                    }
+                }
+                Key::Character(_) | Key::Named(_) => {
+                    if !ctrl
+                        && !alt
+                        && let Some(text) = &event.text
+                        && let Some(edit) = dialog_edit_mut(&mut self.state.dialog)
+                    {
+                        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                        if !clean.is_empty() {
+                            if edit.select_all {
+                                edit.text.clear();
+                                edit.cursor = 0;
+                                edit.select_all = false;
+                            }
+                            edit.insert(&clean);
+                            if let Some(d) = self.state.dialog.as_mut() {
+                                d.error = None;
+                                d.focus_button = 0;
+                            }
+                        }
+                    } else {
+                        handled = false;
+                    }
+                }
+                _ => handled = false,
+            }
+            let _ = event_loop;
+            if handled {
+                self.mark_dirty();
+            }
+            return true;
+        }
+        false
+    }
+
+    // -----------------------------------------------------------------
     // Scan messages
     // -----------------------------------------------------------------
 
@@ -943,6 +1733,9 @@ impl App {
         while let Some(message) = self.scans.try_recv() {
             received += 1;
             self.handle_scan_message(event_loop, message);
+        }
+        if self.process_op_events() {
+            received += 1;
         }
         if received > 0 {
             self.mark_dirty();
@@ -1209,11 +2002,13 @@ impl App {
         if items.is_empty() {
             self.state.menu = None;
         } else {
+            let revision = self.state.next_menu_revision();
             self.state.menu = Some(ContextMenuState {
                 target,
                 anchor: (x, y),
                 items,
                 hovered: None,
+                revision,
             });
             self.state.hover = None;
         }
@@ -1228,6 +2023,9 @@ impl App {
     ) {
         match action {
             MenuAction::OpenFolder => {
+                if self.state.is_trash() {
+                    return;
+                }
                 if let MenuTarget::Entry(name) = target
                     && let Some(entry) = self
                         .state
@@ -1257,9 +2055,25 @@ impl App {
                     && let Some(pos) = self.state.dir.visible_pos_of_name(name)
                     && let Some(entry) = self.state.dir.visible_entry(pos)
                 {
-                    let path = entry.path_in(&self.state.dir.path);
-                    let display = entry.display_name();
-                    self.copy_paths(event_loop, vec![path], format!("Copied path of {display}"));
+                    if self.state.is_trash() {
+                        if let Some(t) = self.state.trash_entry(name) {
+                            let original = t.original_path.clone();
+                            let display = t.display_name();
+                            self.copy_paths(
+                                event_loop,
+                                vec![original],
+                                format!("Copied original path of {display}"),
+                            );
+                        }
+                    } else {
+                        let path = entry.path_in(&self.state.dir.path);
+                        let display = self.state.display_entry_name(entry);
+                        self.copy_paths(
+                            event_loop,
+                            vec![path],
+                            format!("Copied path of {display}"),
+                        );
+                    }
                 }
             }
             MenuAction::CopyPaths => {
@@ -1278,6 +2092,9 @@ impl App {
                 }
             }
             MenuAction::CopyFolderPath => {
+                if self.state.is_trash() {
+                    return;
+                }
                 let path = self.state.dir.path.clone();
                 let display = display_path(&path, Some(&self.state.home));
                 self.copy_paths(
@@ -1295,6 +2112,17 @@ impl App {
             }
             MenuAction::ViewList => self.set_view(ViewMode::List),
             MenuAction::ViewGrid => self.set_view(ViewMode::Grid),
+            MenuAction::NewFile => self.open_new_dialog(false),
+            MenuAction::NewFolder => self.open_new_dialog(true),
+            MenuAction::Cut => self.copy_or_cut_selection(false, event_loop),
+            MenuAction::Copy => self.copy_or_cut_selection(true, event_loop),
+            MenuAction::Paste => self.paste_internal_or_system(event_loop),
+            MenuAction::Rename => self.open_rename_dialog(),
+            MenuAction::MoveToTrash => self.move_selection_to_trash(),
+            MenuAction::Restore => {
+                self.state.menu = None;
+                self.restore_trash_selection();
+            }
         }
     }
 
@@ -1385,13 +2213,20 @@ impl App {
                     self.state.dir.select_single(Some(pos));
                     self.state.drag_pending = None;
                     self.state.last_click = None;
-                    if kind == EntryKind::Directory {
+                    if self.state.is_trash() {
+                        self.state.set_transient(
+                            "Trash items can be restored from the context menu (Shift+F10)",
+                            Duration::from_secs(3),
+                            now,
+                        );
+                        self.mark_dirty();
+                    } else if kind == EntryKind::Directory {
                         let path = self.state.dir.path.join(&name);
                         self.navigate_to(path, true, true);
                     } else if let Some(entry) = self.state.dir.selected_entry() {
-                        let display = entry.display_name();
+                        let display = self.state.display_entry_name(entry);
                         self.state.set_transient(
-                            format!("{display} is read-only — this build opens folders only"),
+                            format!("{display} — files are not opened in this build"),
                             Duration::from_secs(3),
                             now,
                         );
@@ -1407,10 +2242,12 @@ impl App {
                     self.state.drag_pending = None;
                 } else {
                     self.state.dir.select_single(Some(pos));
-                    self.state.drag_pending = Some(PendingDrag {
-                        name,
-                        start: (x, y),
-                    });
+                    if !self.state.is_trash() {
+                        self.state.drag_pending = Some(PendingDrag {
+                            name,
+                            start: (x, y),
+                        });
+                    }
                 }
                 self.mark_dirty();
             }
@@ -1434,8 +2271,53 @@ impl App {
                 self.mark_dirty();
             }
             Some(Target::CloseOverlays) => self.close_overlays(),
+            Some(Target::OpsToggle) => {
+                self.state.ops.open = !self.state.ops.open;
+                self.state.menu = None;
+                self.mark_dirty();
+            }
+            Some(Target::OpsClose) => {
+                self.state.ops.open = false;
+                self.mark_dirty();
+            }
+            Some(Target::OpsCancel(job_id)) => {
+                self.ops.cancel(job_id);
+                self.state.set_transient(
+                    "Cancelling operation…",
+                    Duration::from_secs(2),
+                    Instant::now(),
+                );
+                self.mark_dirty();
+            }
+            Some(Target::DialogButton(index)) => {
+                if self.state.conflict.is_some() {
+                    self.resolve_conflict_button(index);
+                } else if let Some(dialog) = self.state.dialog.as_ref() {
+                    let _ = dialog;
+                    if index == 0 {
+                        self.submit_dialog();
+                    } else {
+                        self.cancel_dialog();
+                    }
+                }
+            }
+            Some(Target::DialogApplyAll) => {
+                if let Some(c) = self.state.conflict.as_mut() {
+                    c.apply_all = !c.apply_all;
+                }
+                self.mark_dirty();
+            }
+            Some(Target::DialogField) => {
+                self.state.menu = None;
+                self.mark_dirty();
+            }
             None => {
-                if self.layout.rail_overlay || self.layout.inspector_overlay {
+                if self.state.ops.open
+                    || self.state.dialog.is_some()
+                    || self.state.conflict.is_some()
+                    || self.layout.rail_overlay
+                    || self.layout.inspector_overlay
+                {
                     return;
                 }
                 if self.layout.list_area.contains(x, y) && self.layout.content.contains(x, y) {
@@ -1727,6 +2609,22 @@ impl App {
         if event.state != ElementState::Pressed {
             return;
         }
+        if self.handle_modal_key(event_loop, &event) {
+            return;
+        }
+        if self.state.ops.open {
+            let ctrl = self.modifiers.control_key();
+            let close = matches!(&event.logical_key, Key::Named(NamedKey::Escape))
+                || (ctrl
+                    && matches!(&event.logical_key, Key::Character(t) if t.eq_ignore_ascii_case("j")));
+            if close {
+                self.state.ops.open = false;
+                self.mark_dirty();
+                return;
+            }
+            // Non-modal overlay: other keys continue to drive navigation,
+            // selection and scrolling while jobs run in the background.
+        }
         if self.state.menu.is_some() {
             if self.handle_menu_key(event_loop, &event.logical_key) {
                 return;
@@ -1859,6 +2757,10 @@ impl App {
                 }
             }
             Key::Named(NamedKey::Backspace) if !ctrl && !alt && !repeat => self.go_up(),
+            Key::Named(NamedKey::Delete) if !ctrl && !alt && !repeat => {
+                self.move_selection_to_trash();
+            }
+            Key::Named(NamedKey::F2) if !repeat => self.open_rename_dialog(),
             Key::Named(NamedKey::ContextMenu) if !repeat => {
                 self.open_context_menu_for_keyboard();
             }
@@ -1886,12 +2788,20 @@ impl App {
             Key::Character(text) if ctrl && !repeat => {
                 for ch in text.chars() {
                     match ch.to_ascii_lowercase() {
-                        'c' => self.copy_selected(event_loop),
+                        'c' => self.copy_or_cut_selection(true, event_loop),
+                        'x' => self.copy_or_cut_selection(false, event_loop),
+                        'v' => self.paste_internal_or_system(event_loop),
                         'i' => self.toggle_inspector(),
                         'b' => self.toggle_rail(),
                         'h' => self.toggle_hidden(),
                         'l' => self.begin_path_edit(),
                         'r' => self.refresh_all(),
+                        'j' => {
+                            self.state.ops.open = true;
+                            self.mark_dirty();
+                        }
+                        'n' if shift => self.open_new_dialog(true),
+                        'n' if alt => self.open_new_dialog(false),
                         'a' => {
                             self.state.focus = FocusRegion::List;
                             self.state.dir.select_all_visible();
@@ -1908,23 +2818,6 @@ impl App {
     // -----------------------------------------------------------------
     // Clipboard / drag-and-drop
     // -----------------------------------------------------------------
-
-    fn copy_selected(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let paths = self.selected_paths();
-        let count = paths.len();
-        if count == 0 {
-            return;
-        }
-        let message = if count == 1 {
-            match self.state.dir.selected_entry() {
-                Some(entry) => format!("Copied path of {}", entry.display_name()),
-                None => "Copied path".to_string(),
-            }
-        } else {
-            format!("Copied {count} paths")
-        };
-        self.copy_paths(event_loop, paths, message);
-    }
 
     fn start_outgoing_drag(&mut self, event_loop: &dyn ActiveEventLoop, name: &OsStr) {
         let Some(window) = &self.window else {
@@ -2004,6 +2897,63 @@ impl App {
         serial: AsyncRequestSerial,
         value: Arc<dyn winit::data_transfer::TypedData>,
     ) {
+        // File paste from the system clipboard (external clients): bounded
+        // URI-list/plain-text read, then Copy through the shared engine.
+        if self.file_paste_fetch_serial == Some(serial) {
+            self.file_paste_fetch_serial = None;
+            if self.state.is_trash() {
+                self.state.set_transient(
+                    "Cannot paste into Trash",
+                    Duration::from_secs(2),
+                    Instant::now(),
+                );
+                self.mark_dirty();
+                return;
+            }
+            let hint = value.type_().hint();
+            let result: Result<Vec<PathBuf>, String> = match value.try_read() {
+                Some(reader) => match read_bounded_io(reader, MAX_PAYLOAD_BYTES) {
+                    Ok(bytes) => match hint {
+                        Some(TypeHint::UriList) => {
+                            parse_uri_list_bytes(&bytes).map_err(|e| e.to_string())
+                        }
+                        Some(TypeHint::Plaintext) => {
+                            parse_plain_paths_bytes(&bytes).map_err(|e| e.to_string())
+                        }
+                        _ => Err("unsupported clipboard payload".to_string()),
+                    },
+                    Err(err) => Err(err.to_string()),
+                },
+                None => Err("clipboard data is not readable".to_string()),
+            };
+            match result {
+                Ok(paths) if !paths.is_empty() => {
+                    let req = OperationRequest::copy(
+                        paths,
+                        self.state.dir.path.clone(),
+                        ConflictPolicy::Ask,
+                    );
+                    self.submit_op(req);
+                }
+                Ok(_) => {
+                    self.state.set_transient(
+                        "Clipboard has no local file paths to paste",
+                        Duration::from_secs(3),
+                        Instant::now(),
+                    );
+                    self.mark_dirty();
+                }
+                Err(err) => {
+                    self.state.set_transient(
+                        format!("Paste ignored: {err}"),
+                        Duration::from_secs(3),
+                        Instant::now(),
+                    );
+                    self.mark_dirty();
+                }
+            }
+            return;
+        }
         // Path-bar paste: read a bounded plaintext/URI-list payload and insert
         // it into the editable path field.
         if self.paste_fetch_serial == Some(serial) {
@@ -2149,7 +3099,7 @@ impl App {
         self.dnd_active_id = None;
         self.dnd_fetch = None;
         self.state.dnd_hover = false;
-        let Some(path) = paths.into_iter().next() else {
+        if paths.is_empty() {
             let message = match error {
                 Some(reason) => format!("Drop ignored: {reason}"),
                 None => "Drop ignored: no local file path in the dragged data".to_string(),
@@ -2158,18 +3108,34 @@ impl App {
                 .set_transient(message, Duration::from_secs(3), Instant::now());
             self.mark_dirty();
             return;
-        };
-        if !path.is_absolute() {
+        }
+        if self.state.is_trash() {
+            self.state.set_transient(
+                "Cannot copy dropped items into Trash — navigate to a folder first",
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+            self.mark_dirty();
             return;
         }
-        let display = crate::fs::sanitize_os_str(path.as_os_str());
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_absolute()).collect();
+        if paths.is_empty() {
+            self.state.set_transient(
+                "Drop ignored: no absolute local file path in the dragged data",
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let count = paths.len();
+        let req = OperationRequest::copy(paths, self.state.dir.path.clone(), ConflictPolicy::Ask);
+        self.submit_op(req);
         self.state.set_transient(
-            format!("Opened dropped location {display} (read-only)"),
+            format!("Copying {count} dropped item(s) here (conflict-safe)…"),
             Duration::from_secs(3),
             Instant::now(),
         );
-        self.navigate_to(path.clone(), true, true);
-        self.pending_drop_path = Some(path);
         self.mark_dirty();
     }
 
@@ -2257,6 +3223,46 @@ impl App {
             VIEW_GRID => self.set_view(ViewMode::Grid),
             HIDDEN_TOGGLE => self.toggle_hidden(),
             EDIT_PATH => self.begin_path_edit(),
+            OPS_TOGGLE => {
+                self.state.ops.open = !self.state.ops.open;
+                self.state.menu = None;
+                self.mark_dirty();
+            }
+            OPS_CLOSE => {
+                self.state.ops.open = false;
+                self.mark_dirty();
+            }
+            DIALOG_FIELD => {
+                self.mark_dirty();
+            }
+            DIALOG_APPLY_ALL => {
+                if let Some(c) = self.state.conflict.as_mut() {
+                    c.apply_all = !c.apply_all;
+                }
+                self.mark_dirty();
+            }
+            _ if (DIALOG_BUTTON_BASE..DIALOG_BUTTON_BASE + DIALOG_BUTTON_SLOTS).contains(&id) => {
+                let index = (id - DIALOG_BUTTON_BASE) as usize;
+                if self.state.conflict.is_some() {
+                    self.resolve_conflict_button(index);
+                } else if index == 0 {
+                    self.submit_dialog();
+                } else {
+                    self.cancel_dialog();
+                }
+            }
+            _ if (OPS_CANCEL_BASE..OPS_CANCEL_BASE + OPS_CANCEL_SLOTS).contains(&id) => {
+                let index = (id - OPS_CANCEL_BASE) as usize;
+                if let Some((job_id, _)) = self
+                    .layout
+                    .ops
+                    .as_ref()
+                    .and_then(|ops| ops.cancel_buttons.get(index))
+                {
+                    self.ops.cancel(*job_id);
+                    self.mark_dirty();
+                }
+            }
             crate::platform::a11y::LIST => {
                 self.state.focus = FocusRegion::List;
                 self.mark_dirty();
@@ -2265,20 +3271,30 @@ impl App {
                 self.state.focus = FocusRegion::Rail;
                 self.mark_dirty();
             }
-            _ if (CRUMB_BASE..CRUMB_BASE + CRUMB_SLOTS).contains(&id) => {
-                let index = (id - CRUMB_BASE) as usize;
-                if let Some(crumb) = self.layout.crumbs.get(index) {
+            _ if id >= CRUMB_BASE
+                && id < CRUMB_BASE + CRUMB_SLOTS.saturating_mul(A11Y_TOKEN_SLOTS) =>
+            {
+                if let Some(index) = crate::platform::a11y::resolve_crumb_action(
+                    &self.state,
+                    &self.layout,
+                    request.target_node,
+                ) && let Some(crumb) = self.layout.crumbs.get(index)
+                {
                     let path = crumb.path.clone();
                     if path != self.state.dir.path {
                         self.navigate_to(path, true, true);
                     }
+                } else {
+                    self.mark_dirty();
                 }
             }
             _ if (RAIL_ITEM_BASE..RAIL_ITEM_BASE + RAIL_ITEM_SLOTS).contains(&id) => {
                 let index = (id - RAIL_ITEM_BASE) as usize;
                 self.activate_place(index, false);
             }
-            _ if (MENU_ITEM_BASE..MENU_ITEM_BASE + MENU_ITEM_SLOTS).contains(&id) => {
+            _ if id >= MENU_ITEM_BASE
+                && id < MENU_ITEM_BASE + MENU_ITEM_SLOTS.saturating_mul(A11Y_TOKEN_SLOTS) =>
+            {
                 if let Some(index) =
                     crate::platform::a11y::resolve_menu_action(&self.state, request.target_node)
                     && let Some(menu) = self.state.menu.take()
@@ -2405,11 +3421,13 @@ impl App {
             };
             let items = build_menu_items(&self.state, &target);
             if !items.is_empty() {
+                let revision = self.state.next_menu_revision();
                 self.state.menu = Some(ContextMenuState {
                     target,
                     anchor,
                     items,
                     hovered: None,
+                    revision,
                 });
                 frame = build_frame(&self.state, &mut self.text, viewport);
             }
@@ -3189,6 +4207,14 @@ impl ApplicationHandler for App {
             }
             _ => event_loop.set_control_flow(ControlFlow::Wait),
         }
+    }
+}
+
+fn dialog_edit_mut(dialog: &mut Option<DialogState>) -> Option<&mut PathEdit> {
+    match &mut dialog.as_mut()?.kind {
+        DialogKind::NewFile { name }
+        | DialogKind::NewFolder { name }
+        | DialogKind::Rename { name, .. } => Some(name),
     }
 }
 

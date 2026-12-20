@@ -1,0 +1,75 @@
+{
+  "schema": "zet-files-copy-benchmark-v1",
+  "hardware": {
+    "date_utc": "2026-12-20T18:23:11Z",
+    "platform": "Linux-7.3.6-17-omarchy-x86_64-with-glibc2.44",
+    "kernel": "7.3.6-17-omarchy",
+    "cpu_model": "Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz",
+    "filesystem": "btrfs",
+    "mount": "/dev/mapper/root btrfs 247943168 149789376  94728544  62% /home",
+    "binary": "/home/bandit/Projects/zet-files/target/release/zet-files",
+    "binary_sha256": "4e788b6a6caeea181cd1b2a34a348214cd18049d081dfc97a47e21f2354ab343",
+    "size_mb": 1024,
+    "source_bytes": 1073741824,
+    "source_sha256": "bc14585257c2c88a2b05dae557c4cc2ebcb5d495811f1c764d87180b693021f0",
+    "page_cache": "not dropped; source + previous runs may be in page cache (warm comparison)"
+  },
+  "method": "Reproducible 1 GiB copy benchmark: ZF-02 engine vs native `cp`.\n\nCreates an isolated pseudo-random 1 GiB file on the project filesystem, runs\nthe release binary's headless engine copy (`--copy-benchmark`) and coreutils\n`cp --reflink=never --preserve=mode,timestamps` into fresh directories,\nverifies SHA-256 equality after every copy, removes destination files between\nruns, and records per-run timings plus warm medians. Owner files, config,\nstate and Trash are never touched (isolated ZET_FILES_* temp dirs).\n",
+  "engine_runs": [
+    {
+      "run": 1,
+      "wall_ms": 10609.721,
+      "engine_ms": 10603.536,
+      "bytes": 1073741824,
+      "state": "Succeeded",
+      "mib_per_s": 96.52,
+      "sha256_match": true
+    },
+    {
+      "run": 2,
+      "wall_ms": 11481.72,
+      "engine_ms": 11477.192,
+      "bytes": 1073741824,
+      "state": "Succeeded",
+      "mib_per_s": 89.19,
+      "sha256_match": true
+    },
+    {
+      "run": 3,
+      "wall_ms": 8052.694,
+      "engine_ms": 8050.474,
+      "bytes": 1073741824,
+      "state": "Succeeded",
+      "mib_per_s": 127.16,
+      "sha256_match": true
+    }
+  ],
+  "cp_runs": [
+    {
+      "run": 1,
+      "wall_ms": 12247.53,
+      "bytes": 1073741824,
+      "mib_per_s": 83.61,
+      "sha256_match": true
+    },
+    {
+      "run": 2,
+      "wall_ms": 9586.478,
+      "bytes": 1073741824,
+      "mib_per_s": 106.82,
+      "sha256_match": true
+    },
+    {
+      "run": 3,
+      "wall_ms": 11513.939,
+      "bytes": 1073741824,
+      "mib_per_s": 88.94,
+      "sha256_match": true
+    }
+  ],
+  "engine_wall_ms_median": 10609.721,
+  "cp_wall_ms_median": 11513.939,
+  "engine_mib_per_s_median": 96.52,
+  "cp_mib_per_s_median": 88.94,
+  "engine_vs_cp_ratio": 0.921
+}

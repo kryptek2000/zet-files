@@ -284,6 +284,18 @@ fn view_switch_grid_virtualization_and_context_menu_actions() {
         .into_iter()
         .map(|item| item.action)
         .collect();
+    assert!(
+        !folder_actions.contains(&MenuAction::OpenFolder),
+        "multi-selection omits open"
+    );
+    assert!(folder_actions.contains(&MenuAction::Cut));
+    assert!(folder_actions.contains(&MenuAction::Copy));
+    assert!(folder_actions.contains(&MenuAction::MoveToTrash));
+    state.dir.clear_selection();
+    let folder_actions: Vec<MenuAction> = build_menu_items(&state, &folder_target)
+        .into_iter()
+        .map(|item| item.action)
+        .collect();
     assert!(folder_actions.contains(&MenuAction::OpenFolder));
     let file_target = MenuTarget::Entry(OsString::from("f-0000.txt"));
     let file_actions: Vec<MenuAction> = build_menu_items(&state, &file_target)
@@ -292,10 +304,15 @@ fn view_switch_grid_virtualization_and_context_menu_actions() {
         .collect();
     assert!(!file_actions.contains(&MenuAction::OpenFolder));
     assert!(file_actions.contains(&MenuAction::Inspect));
+    assert!(file_actions.contains(&MenuAction::Rename));
+    assert!(file_actions.contains(&MenuAction::MoveToTrash));
     let empty_actions: Vec<MenuAction> = build_menu_items(&state, &MenuTarget::Empty)
         .into_iter()
         .map(|item| item.action)
         .collect();
+    assert!(empty_actions.contains(&MenuAction::NewFile));
+    assert!(empty_actions.contains(&MenuAction::NewFolder));
+    assert!(empty_actions.contains(&MenuAction::Paste));
     assert!(empty_actions.contains(&MenuAction::CopyFolderPath));
     assert!(empty_actions.contains(&MenuAction::ToggleHidden));
     assert!(empty_actions.contains(&MenuAction::ViewGrid));
@@ -311,6 +328,7 @@ fn view_switch_grid_virtualization_and_context_menu_actions() {
         anchor: (400.0, 300.0),
         items: build_menu_items(&state, &MenuTarget::Empty),
         hovered: Some(0),
+        revision: 1,
     });
     let frame = build_frame(&state, &mut text, (1440.0, 900.0));
     let menu = frame.layout.menu.expect("menu layout");

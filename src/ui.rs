@@ -13,8 +13,8 @@ use crate::fs::{
 use crate::icons::IconId;
 use crate::scene::{Fill, Layer, Rect, RectPrim, Rgba, Scene};
 use crate::state::{
-    AppState, DirStatus, FocusRegion, GRID_CARD_H, GRID_GAP, GRID_ROW_HEIGHT, PathEdit, ROW_HEIGHT,
-    SelectionSummary, Target, ViewMode, active_place_index,
+    AppState, DialogKind, DirStatus, FocusRegion, GRID_CARD_H, GRID_GAP, GRID_ROW_HEIGHT, PathEdit,
+    ROW_HEIGHT, SelectionSummary, Target, ViewMode, active_place_index, is_trash_path,
 };
 use crate::text::{ShapedText, TextAlign, TextEngine, TextStyle};
 use crate::theme::{Palette, Rgb};
@@ -51,6 +51,21 @@ pub struct Crumb {
 pub struct MenuLayout {
     pub rect: Rect,
     pub items: Vec<Rect>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DialogLayout {
+    pub rect: Rect,
+    pub field: Option<Rect>,
+    pub buttons: Vec<Rect>,
+    pub apply_all: Option<Rect>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpsLayout {
+    pub rect: Rect,
+    pub close: Rect,
+    pub cancel_buttons: Vec<(u64, Rect)>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +112,9 @@ pub struct Layout {
     pub rail_docked: bool,
     pub inspector_docked: bool,
     pub menu: Option<MenuLayout>,
+    pub dialog: Option<DialogLayout>,
+    pub ops: Option<OpsLayout>,
+    pub ops_button: Rect,
 }
 
 pub struct Frame {
@@ -146,6 +164,9 @@ impl Layout {
             rail_docked: false,
             inspector_docked: false,
             menu: None,
+            dialog: None,
+            ops: None,
+            ops_button: Rect::new(0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -256,6 +277,14 @@ struct CrumbDef {
 
 fn build_crumb_defs(home: &Path, current: &Path) -> Vec<CrumbDef> {
     let mut defs = Vec::new();
+    if is_trash_path(current) {
+        defs.push(CrumbDef {
+            label: "Trash".to_string(),
+            path: current.to_path_buf(),
+            is_home: false,
+        });
+        return defs;
+    }
     if current == home {
         defs.push(CrumbDef {
             label: "Home".to_string(),
@@ -329,6 +358,44 @@ fn hit_test_inner(
     y: f32,
     include_menu: bool,
 ) -> Option<Target> {
+    // Modal dialogs (including conflict resolution) capture all pointer input.
+    if state.dialog.is_some() || state.conflict.is_some() {
+        if let Some(dialog) = &layout.dialog {
+            for (index, rect) in dialog.buttons.iter().enumerate() {
+                if rect.contains(x, y) {
+                    return Some(Target::DialogButton(index));
+                }
+            }
+            if let Some(apply) = dialog.apply_all
+                && apply.contains(x, y)
+            {
+                return Some(Target::DialogApplyAll);
+            }
+            if let Some(field) = dialog.field
+                && field.contains(x, y)
+            {
+                return Some(Target::DialogField);
+            }
+        }
+        return Some(Target::CloseMenu);
+    }
+    if state.ops.open
+        && let Some(ops) = &layout.ops
+    {
+        if ops.close.contains(x, y) {
+            return Some(Target::OpsClose);
+        }
+        for (job_id, rect) in &ops.cancel_buttons {
+            if rect.contains(x, y) {
+                return Some(Target::OpsCancel(*job_id));
+            }
+        }
+        if ops.rect.contains(x, y) {
+            return Some(Target::CloseMenu);
+        }
+        // Non-modal progress center: clicks outside the panel reach the
+        // explorer underneath so navigation/selection continue during jobs.
+    }
     if include_menu && let Some(menu) = &layout.menu {
         for (index, rect) in menu.items.iter().enumerate() {
             if rect.contains(x, y) {
@@ -369,6 +436,9 @@ fn hit_test_inner(
     }
     if layout.up.contains(x, y) && state.dir.path.parent().is_some() {
         return Some(Target::Up);
+    }
+    if layout.ops_button.contains(x, y) {
+        return Some(Target::OpsToggle);
     }
     for (index, crumb) in layout.crumbs.iter().enumerate() {
         if crumb.rect.contains(x, y) {
@@ -1026,6 +1096,7 @@ impl<'a> Builder<'a> {
             StatusTone::Error => p.error,
         };
         let icon = match tone {
+            StatusTone::Normal if s.is_trash() => IconId::Trash,
             StatusTone::Normal => IconId::FolderLine,
             _ => IconId::Alert,
         };
@@ -1041,17 +1112,67 @@ impl<'a> Builder<'a> {
             Rgba::opaque(color),
         );
         let right_text = if layout.viewport.0 >= 700.0 {
-            format!("Read-only · theme: {}", s.theme.label())
+            format!("Safe file ops · theme: {}", s.theme.label())
         } else {
-            "Read-only".to_string()
+            "Safe file ops".to_string()
         };
         let right_style = TextStyle::mono(11.5, 500);
         let right_shaped = self.shape(&right_text, right_style);
         let rx = rect.right() - 16.0 - right_shaped.width;
         let rty = rect.center_y() - right_shaped.height * 0.5;
         layer.text(right_shaped, rx, rty, Rgba::opaque(p.text_muted));
+
+        // Operations / transfer center button lives in the status bar so the
+        // compact top bar stays uncluttered even at minimum width.
+        let active = s.ops.active.len();
+        let label = if active > 0 {
+            format!("Operations ({active})")
+        } else {
+            "Operations".to_string()
+        };
+        let style = TextStyle::sans(12.0, 500);
+        let shaped = self.shape(&label, style);
+        let ops_w = (shaped.width + 42.0).clamp(96.0, 152.0);
+        let ops_rect = Rect::new(rx - 12.0 - ops_w, rect.y + 6.0, ops_w, 28.0);
+        layout.ops_button = ops_rect;
+        let hovered = s.hover == Some(Target::OpsToggle) || s.ops.open;
+        let ops_fill = if active > 0 || s.ops.open {
+            p.panel.mix(p.accent, 0.24)
+        } else {
+            p.button
+        };
+        let ops_border = if active > 0 || s.ops.open {
+            p.accent_bright
+        } else {
+            p.panel_border
+        };
+        layer.rect(
+            RectPrim::solid(ops_rect, 8.0, ops_fill)
+                .border(1.0, ops_border)
+                .fill_alpha(if hovered { 0.98 } else { 0.8 }),
+        );
+        layer.icon(
+            Rect::new(ops_rect.x + 8.0, ops_rect.center_y() - 8.0, 16.0, 16.0),
+            IconId::Activity,
+            Rgba::opaque(if active > 0 || s.ops.open {
+                p.accent_bright
+            } else {
+                p.text_secondary
+            }),
+        );
+        let text_x = ops_rect.x + 30.0;
+        let fitted = self
+            .text
+            .fit_line(&label, style, (ops_rect.right() - 8.0 - text_x).max(10.0));
+        layer.text(
+            fitted,
+            text_x,
+            ops_rect.center_y() - shaped.height * 0.5,
+            Rgba::opaque(if hovered { p.text } else { p.text_secondary }),
+        );
+
         let left_style = TextStyle::sans(13.0, 500);
-        let max_left = (rx - 20.0) - (rect.x + 42.0);
+        let max_left = (ops_rect.x - 12.0) - (rect.x + 42.0);
         let shaped = self.text.fit_line(&text, left_style, max_left.max(20.0));
         let lty = rect.center_y() - shaped.height * 0.5;
         layer.text(shaped, rect.x + 42.0, lty, Rgba::opaque(color));
@@ -1266,6 +1387,10 @@ impl<'a> Builder<'a> {
 
         let px = rect.x + 16.0;
         let content_w = rect.w - 32.0;
+        if s.is_trash() {
+            self.draw_inspector_trash(layer, rect, px, content_w);
+            return;
+        }
         let summary = s.dir.selection_summary;
         let selected = s.dir.selected_entry();
 
@@ -1379,6 +1504,221 @@ impl<'a> Builder<'a> {
             if y + shaped.height + 8.0 < rect.bottom() - 10.0 {
                 layer.text(shaped, px, y + 8.0, Rgba::opaque(p.text_muted));
             }
+        }
+    }
+
+    fn draw_inspector_trash(&mut self, layer: &mut Layer, rect: Rect, px: f32, content_w: f32) {
+        let s = self.state;
+        let p = self.p;
+        let selected_name = s.dir.selected_entry().map(|e| e.name.clone());
+        if let Some(entry) = s.dir.selected_entry()
+            && let Some(t) = s.trash_entry(&entry.name)
+        {
+            let icon_size = 78.0;
+            let icon_rect = Rect::new(
+                rect.center_x() - icon_size * 0.5,
+                rect.y + 42.0,
+                icon_size,
+                icon_size,
+            );
+            layer.icon(
+                icon_rect,
+                IconId::Trash,
+                Rgba::opaque(if t.kind == EntryKind::Directory {
+                    p.accent_bright
+                } else {
+                    p.text_secondary
+                }),
+            );
+            let title = t.display_name();
+            let title_style = TextStyle::sans(17.0, 700);
+            let title_shaped =
+                self.text
+                    .shape_in_width(&title, title_style, content_w, TextAlign::Center, 2);
+            let mut y = icon_rect.bottom() + 12.0;
+            let title_h = title_shaped.height;
+            layer.text(title_shaped, px, y, Rgba::opaque(p.text));
+            y += title_h + 3.0;
+            let sub_style = TextStyle::sans(13.0, 500);
+            let (_sw, sub_h) = self.draw_text_centered(
+                layer,
+                "In Trash",
+                sub_style,
+                Rgba::opaque(p.accent_bright),
+                rect.center_x(),
+                y,
+            );
+            y += sub_h + 14.0;
+            layer.rect(
+                RectPrim::solid(Rect::new(px, y, content_w, 1.0), 0.5, p.row_separator)
+                    .fill_alpha(0.95),
+            );
+            y += 11.0;
+            let kind = match t.kind {
+                EntryKind::Directory => "Folder (in Trash)",
+                EntryKind::Symlink => "Symlink (in Trash)",
+                _ => "File (in Trash)",
+            };
+            let size = if t.kind == EntryKind::File {
+                format_size_detail(t.size)
+            } else {
+                "—".to_string()
+            };
+            let parent = t
+                .original_path
+                .parent()
+                .map(|p| display_path(p, Some(&s.home)))
+                .unwrap_or_else(|| "Unknown".to_string());
+            let rows = vec![
+                (
+                    "Original name".to_string(),
+                    t.display_name(),
+                    Rgba::opaque(p.text),
+                ),
+                (
+                    "Original location".to_string(),
+                    parent,
+                    Rgba::opaque(p.text),
+                ),
+                (
+                    "Deleted".to_string(),
+                    t.deletion_date.clone(),
+                    Rgba::opaque(p.text_secondary),
+                ),
+                ("Kind".to_string(), kind.to_string(), Rgba::opaque(p.text)),
+                ("Size".to_string(), size, Rgba::opaque(p.text_secondary)),
+            ];
+            let label_style = TextStyle::sans(12.5, 500);
+            let value_style = TextStyle::mono(12.0, 500);
+            let value_x = px + 122.0;
+            let value_w = (px + content_w - value_x).max(40.0);
+            for (label, value, color) in rows {
+                if y + 26.0 > rect.bottom() - 8.0 {
+                    break;
+                }
+                let lshaped = self.shape(&label, label_style);
+                let vshaped =
+                    self.text
+                        .shape_in_width(&value, value_style, value_w, TextAlign::Left, 2);
+                let row_h = lshaped.height.max(vshaped.height) + 12.0;
+                if y + row_h > rect.bottom() - 8.0 {
+                    break;
+                }
+                layer.text(lshaped, px, y + 1.0, Rgba::opaque(p.text_muted));
+                layer.text(vshaped, value_x, y, color);
+                layer.rect(
+                    RectPrim::solid(
+                        Rect::new(px, y + row_h - 4.0, content_w, 1.0),
+                        0.5,
+                        p.row_separator,
+                    )
+                    .fill_alpha(0.4),
+                );
+                y += row_h;
+            }
+            let hint = "Right-click or use the menu to Restore.";
+            let hint_shaped = self
+                .text
+                .fit_line(hint, TextStyle::sans(12.0, 400), content_w);
+            if y + hint_shaped.height + 6.0 < rect.bottom() - 10.0 {
+                layer.text(hint_shaped, px, y + 8.0, Rgba::opaque(p.text_muted));
+            }
+            let _ = selected_name;
+            return;
+        }
+        let icon_size = 76.0;
+        let icon_rect = Rect::new(
+            rect.center_x() - icon_size * 0.5,
+            rect.y + 44.0,
+            icon_size,
+            icon_size,
+        );
+        layer.icon(icon_rect, IconId::Trash, Rgba::new(p.accent_bright, 0.9));
+        let title_style = TextStyle::sans(18.0, 700);
+        let title_shaped =
+            self.text
+                .shape_in_width("Trash", title_style, content_w, TextAlign::Center, 1);
+        let mut y = icon_rect.bottom() + 12.0;
+        layer.text(title_shaped.clone(), px, y, Rgba::opaque(p.text));
+        y += title_shaped.height + 4.0;
+        let sub = if s.trash.loading {
+            "Loading deleted items…"
+        } else {
+            "Deleted items"
+        };
+        let (_sw, sub_h) = self.draw_text_centered(
+            layer,
+            sub,
+            TextStyle::sans(13.0, 500),
+            Rgba::opaque(p.text_secondary),
+            rect.center_x(),
+            y,
+        );
+        y += sub_h + 14.0;
+        layer.rect(
+            RectPrim::solid(Rect::new(px, y, content_w, 1.0), 0.5, p.row_separator)
+                .fill_alpha(0.95),
+        );
+        y += 11.0;
+        let n = s.dir.visible_len();
+        let rows = vec![
+            ("Location", "Trash".to_string()),
+            (
+                "Items",
+                if n == 1 {
+                    "1 item".to_string()
+                } else {
+                    format!("{n} items")
+                },
+            ),
+            (
+                "Selection",
+                if s.dir.selected_count() > 0 {
+                    format!("{} selected", s.dir.selected_count())
+                } else {
+                    "None".to_string()
+                },
+            ),
+        ];
+        let label_style = TextStyle::sans(12.5, 500);
+        let value_style = TextStyle::mono(12.0, 500);
+        let value_x = px + 98.0;
+        let value_w = (px + content_w - value_x).max(40.0);
+        for (label, value) in rows {
+            if y + 26.0 > rect.bottom() - 8.0 {
+                break;
+            }
+            let lshaped = self.shape(label, label_style);
+            let vshaped =
+                self.text
+                    .shape_in_width(&value, value_style, value_w, TextAlign::Left, 2);
+            let row_h = lshaped.height.max(vshaped.height) + 12.0;
+            if y + row_h > rect.bottom() - 8.0 {
+                break;
+            }
+            layer.text(lshaped, px, y + 1.0, Rgba::opaque(p.text_muted));
+            layer.text(vshaped, value_x, y, Rgba::opaque(p.text));
+            layer.rect(
+                RectPrim::solid(
+                    Rect::new(px, y + row_h - 4.0, content_w, 1.0),
+                    0.5,
+                    p.row_separator,
+                )
+                .fill_alpha(0.4),
+            );
+            y += row_h;
+        }
+        let hint =
+            "Select a trashed item to inspect or restore it. Nothing is permanently deleted here.";
+        let hint_shaped = self.text.shape_in_width(
+            hint,
+            TextStyle::sans(12.0, 400),
+            content_w,
+            TextAlign::Left,
+            3,
+        );
+        if y + hint_shaped.height + 6.0 < rect.bottom() - 10.0 {
+            layer.text(hint_shaped, px, y + 8.0, Rgba::opaque(p.text_muted));
         }
     }
 
@@ -2007,12 +2347,16 @@ impl<'a> Builder<'a> {
             icon_size,
             icon_size,
         );
-        let icon = if entry.kind == EntryKind::Directory {
+        let icon = if s.is_trash() {
+            IconId::Trash
+        } else if entry.kind == EntryKind::Directory {
             IconId::Folder
         } else {
             IconId::File
         };
-        let tint = if entry.kind == EntryKind::Other {
+        let tint = if s.is_trash() {
+            Rgba::opaque(p.accent_bright)
+        } else if entry.kind == EntryKind::Other {
             Rgba::new(p.text_muted, 1.0)
         } else if entry.meta.is_none() && entry.kind != EntryKind::Directory {
             Rgba::new(WHITE, 0.58)
@@ -2040,7 +2384,7 @@ impl<'a> Builder<'a> {
         }
 
         let name_style = TextStyle::sans(13.5, if primary { 500 } else { 400 });
-        let name = entry.display_name();
+        let name = s.display_entry_name(entry);
         let max_w = (slot.w - 20.0).max(24.0);
         let shaped = self
             .text
@@ -2102,7 +2446,9 @@ impl<'a> Builder<'a> {
             layer.rect(RectPrim::solid(row, 8.0, p.row_hover));
         }
 
-        let icon = if entry.kind == EntryKind::Directory {
+        let icon = if s.is_trash() {
+            IconId::Trash
+        } else if entry.kind == EntryKind::Directory {
             IconId::Folder
         } else {
             IconId::File
@@ -2114,7 +2460,9 @@ impl<'a> Builder<'a> {
             icon_size,
             icon_size,
         );
-        let tint = if entry.kind == EntryKind::Other {
+        let tint = if s.is_trash() {
+            Rgba::opaque(p.accent_bright)
+        } else if entry.kind == EntryKind::Other {
             Rgba::new(p.text_muted, 1.0)
         } else if entry.meta.is_none() && entry.kind != EntryKind::Directory {
             Rgba::new(WHITE, 0.58)
@@ -2142,7 +2490,7 @@ impl<'a> Builder<'a> {
 
         // Name.
         let name_style = TextStyle::sans(14.5, if primary { 500 } else { 400 });
-        let name = entry.display_name();
+        let name = s.display_entry_name(entry);
         let name_x = row.x + 40.0;
         let name_max = (columns.name_end - 10.0) - name_x;
         let shaped = self.text.fit_line(&name, name_style, name_max.max(12.0));
@@ -2423,7 +2771,7 @@ impl<'a> Builder<'a> {
         let s = self.state;
         let p = self.p;
         if s.dnd_hover {
-            let text = "Drop to open location (read-only, no files copied)";
+            let text = "Drop to copy here (conflict-safe, no silent overwrite)";
             let style = TextStyle::sans(13.5, 500);
             let shaped = self.shape(text, style);
             let w = (shaped.width + 44.0).min(layout.content.w - 24.0);
@@ -2532,6 +2880,601 @@ impl<'a> Builder<'a> {
             items: item_rects,
         });
     }
+
+    fn draw_ops(&mut self, layer: &mut Layer, layout: &mut Layout) {
+        let s = self.state;
+        let p = self.p;
+        let vw = layout.viewport.0;
+        let vh = layout.viewport.1;
+        layer.rect(
+            RectPrim::solid(Rect::new(0.0, 0.0, vw, vh), 0.0, p.overlay_scrim)
+                .fill_alpha(if p.is_light { 0.30 } else { 0.50 }),
+        );
+        let width = (vw - 48.0).clamp(280.0, 700.0);
+        let height = (vh - 80.0).clamp(240.0, 580.0);
+        let rect = Rect::new((vw - width) * 0.5, (vh - height) * 0.5, width, height);
+        layer.rect(
+            RectPrim::vertical(rect, 14.0, p.panel, p.panel_bottom)
+                .border(1.0, p.panel_border_strong)
+                .glow(26.0, p.shadow, 0.60),
+        );
+        let close = Rect::new(rect.right() - 42.0, rect.y + 12.0, 28.0, 28.0);
+        let close_hover = s.hover == Some(Target::OpsClose);
+        if close_hover {
+            layer.rect(RectPrim::solid(close, 8.0, p.button_hover));
+        }
+        layer.icon(
+            Rect::new(close.center_x() - 8.0, close.center_y() - 8.0, 16.0, 16.0),
+            IconId::X,
+            Rgba::opaque(if close_hover {
+                p.text
+            } else {
+                p.text_secondary
+            }),
+        );
+        layer.icon(
+            Rect::new(
+                rect.x + 20.0,
+                rect.center_y() - rect.h * 0.5 + 12.0,
+                20.0,
+                20.0,
+            ),
+            IconId::Activity,
+            Rgba::opaque(p.accent_bright),
+        );
+        let title = "Operations";
+        let title_style = TextStyle::sans(18.0, 700);
+        let title_shaped = self.shape(title, title_style);
+        layer.text(
+            title_shaped,
+            rect.x + 48.0,
+            rect.y + 14.0,
+            Rgba::opaque(p.text),
+        );
+        let sub_style = TextStyle::mono(11.5, 500);
+        let sub = "Journaled · local filesystem";
+        let sub_shaped = self.text.fit_line(sub, sub_style, width - 110.0);
+        layer.text(
+            sub_shaped,
+            rect.x + 48.0 + self.shape(title, title_style).width + 12.0,
+            rect.y + 20.0,
+            Rgba::opaque(p.text_muted),
+        );
+        layer.rect(
+            RectPrim::solid(
+                Rect::new(rect.x + 16.0, rect.y + 52.0, rect.w - 32.0, 1.0),
+                0.5,
+                p.row_separator,
+            )
+            .fill_alpha(0.9),
+        );
+        let mut y = rect.y + 64.0;
+        let bottom = rect.bottom() - 14.0;
+        let mut cancel_buttons = Vec::new();
+        let active: Vec<crate::ops::JobProgress> = s.ops.active.clone();
+        let mut shown_active = 0usize;
+        for job in &active {
+            if y + 84.0 > bottom {
+                break;
+            }
+            shown_active += 1;
+            let block = Rect::new(rect.x + 16.0, y, rect.w - 32.0, 78.0);
+            layer.rect(
+                RectPrim::solid(block, 10.0, p.panel.mix(p.accent, 0.08))
+                    .border(1.0, p.panel_border),
+            );
+            let kind_style = TextStyle::sans(13.5, 700);
+            let kind_shaped = self
+                .text
+                .fit_line(job.kind.verb(), kind_style, block.w - 150.0);
+            let kind_w = kind_shaped.width;
+            layer.text(
+                kind_shaped,
+                block.x + 12.0,
+                block.y + 9.0,
+                Rgba::opaque(p.text),
+            );
+            let state_text = job.state.label();
+            let state_style = TextStyle::mono(11.0, 500);
+            let state_shaped = self.shape(state_text, state_style);
+            layer.text(
+                state_shaped,
+                block.x + 12.0 + kind_w + 10.0,
+                block.y + 11.0,
+                Rgba::opaque(if job.state == crate::ops::JobState::WaitingConflict {
+                    p.warning
+                } else {
+                    p.accent_bright
+                }),
+            );
+            let cancel = Rect::new(block.right() - 88.0, block.y + 10.0, 76.0, 26.0);
+            let hovered = s.hover == Some(Target::OpsCancel(job.job_id));
+            layer.rect(
+                RectPrim::solid(cancel, 7.0, if hovered { p.button_hover } else { p.button })
+                    .border(
+                        1.0,
+                        if hovered {
+                            p.accent_bright
+                        } else {
+                            p.panel_border
+                        },
+                    ),
+            );
+            let cs = self.shape("Cancel", TextStyle::sans(11.5, 500));
+            layer.text(
+                cs.clone(),
+                cancel.center_x() - cs.width * 0.5,
+                cancel.center_y() - cs.height * 0.5,
+                Rgba::opaque(p.text),
+            );
+            cancel_buttons.push((job.job_id, cancel));
+            let counts = format!(
+                "{} / {} items · {} / {}",
+                job.completed_items,
+                job.total_items,
+                format_size_detail(job.done_bytes.min(job.total_bytes)),
+                format_size_detail(job.total_bytes)
+            );
+            let counts_shaped =
+                self.text
+                    .fit_line(&counts, TextStyle::mono(11.0, 500), block.w - 24.0);
+            layer.text(
+                counts_shaped,
+                block.x + 12.0,
+                block.y + 32.0,
+                Rgba::opaque(p.text_secondary),
+            );
+            let bar = Rect::new(block.x + 12.0, block.y + 52.0, block.w - 24.0, 6.0);
+            layer.rect(RectPrim::solid(bar, 3.0, p.scrollbar).fill_alpha(0.35));
+            let ratio = if job.total_bytes > 0 {
+                (job.done_bytes as f32 / job.total_bytes as f32).clamp(0.0, 1.0)
+            } else if job.total_items > 0 {
+                (job.completed_items as f32 / job.total_items as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if ratio > 0.0 {
+                layer.rect(RectPrim::filled(
+                    Rect::new(bar.x, bar.y, (bar.w * ratio).max(4.0), bar.h),
+                    3.0,
+                    Fill::Horizontal(
+                        Rgba::opaque(p.selection_left),
+                        Rgba::opaque(p.selection_right),
+                    ),
+                ));
+            }
+            if let Some(current) = &job.current {
+                let cur_shaped =
+                    self.text
+                        .fit_line(current, TextStyle::sans(11.0, 400), block.w - 24.0);
+                layer.text(
+                    cur_shaped,
+                    block.x + 12.0,
+                    block.y + 62.0,
+                    Rgba::opaque(p.text_muted),
+                );
+            }
+            y += 86.0;
+        }
+        if active.is_empty() {
+            let empty = self.shape("No active operations", TextStyle::sans(13.0, 500));
+            layer.text(
+                empty,
+                rect.x + 22.0,
+                y + 4.0,
+                Rgba::opaque(p.text_secondary),
+            );
+            y += 32.0;
+        } else {
+            y += 4.0;
+        }
+        if y + 20.0 < bottom {
+            layer.rect(
+                RectPrim::solid(
+                    Rect::new(rect.x + 16.0, y, rect.w - 32.0, 1.0),
+                    0.5,
+                    p.row_separator,
+                )
+                .fill_alpha(0.8),
+            );
+            y += 12.0;
+            let head = self.shape("Recent receipts", TextStyle::sans(12.5, 700));
+            layer.text(head, rect.x + 20.0, y, Rgba::opaque(p.text));
+            y += 24.0;
+        }
+        let receipts: Vec<crate::ops::OperationReceipt> =
+            s.ops.receipts.iter().take(12).cloned().collect();
+        let mut shown_receipts = 0usize;
+        for receipt in &receipts {
+            if y + 46.0 > bottom {
+                break;
+            }
+            shown_receipts += 1;
+            let tone = match receipt.state {
+                crate::ops::JobState::Succeeded => p.accent_bright,
+                crate::ops::JobState::Partial | crate::ops::JobState::Cancelled => p.warning,
+                _ => p.error,
+            };
+            let dot = Rect::new(rect.x + 22.0, y + 5.0, 7.0, 7.0);
+            layer.rect(RectPrim::solid(dot, 3.5, tone));
+            let kind_style = TextStyle::sans(12.5, 700);
+            let kind = format!("{} · {}", receipt.kind.label(), receipt.state.label());
+            let kind_shaped = self.text.fit_line(&kind, kind_style, rect.w - 64.0);
+            layer.text(kind_shaped, rect.x + 36.0, y, Rgba::opaque(p.text));
+            let info = if receipt.cancelled_count() > 0 {
+                format!(
+                    "{} done · {} skipped · {} cancelled · {} failed · {}",
+                    receipt.success_count(),
+                    receipt.skipped_count(),
+                    receipt.cancelled_count(),
+                    receipt.failure_count(),
+                    crate::fs::format_size_detail(receipt.attempted_bytes)
+                )
+            } else {
+                format!(
+                    "{} done · {} skipped · {} failed · {}",
+                    receipt.success_count(),
+                    receipt.skipped_count(),
+                    receipt.failure_count(),
+                    crate::fs::format_size_detail(receipt.attempted_bytes)
+                )
+            };
+            let info_shaped = self
+                .text
+                .fit_line(&info, TextStyle::mono(11.0, 500), rect.w - 56.0);
+            layer.text(
+                info_shaped,
+                rect.x + 36.0,
+                y + 18.0,
+                Rgba::opaque(p.text_secondary),
+            );
+            y += 36.0;
+            let err_line = receipt
+                .items
+                .iter()
+                .find_map(|i| i.error.as_ref())
+                .or_else(|| receipt.notes.first());
+            if let Some(err) = err_line {
+                let err_shaped = self
+                    .text
+                    .fit_line(err, TextStyle::mono(10.5, 500), rect.w - 56.0);
+                layer.text(err_shaped, rect.x + 36.0, y, Rgba::opaque(p.error));
+                y += 16.0;
+            }
+            y += 4.0;
+        }
+        if receipts.is_empty() && active.is_empty() {
+            let hint = "Operations, conflicts and completed receipts will appear here.";
+            let hint_shaped = self
+                .text
+                .fit_line(hint, TextStyle::sans(12.0, 400), rect.w - 48.0);
+            layer.text(hint_shaped, rect.x + 22.0, y, Rgba::opaque(p.text_muted));
+        }
+        let _ = (shown_active, shown_receipts);
+        layout.ops = Some(OpsLayout {
+            rect,
+            close,
+            cancel_buttons,
+        });
+    }
+
+    fn draw_dialog(&mut self, layer: &mut Layer, layout: &mut Layout) {
+        let s = self.state;
+        let p = self.p;
+        let vw = layout.viewport.0;
+        let vh = layout.viewport.1;
+        layer.rect(
+            RectPrim::solid(Rect::new(0.0, 0.0, vw, vh), 0.0, p.overlay_scrim)
+                .fill_alpha(if p.is_light { 0.34 } else { 0.56 }),
+        );
+        if let Some(conflict) = &s.conflict {
+            let width = (vw - 48.0).clamp(300.0, 680.0);
+            let height = 304.0;
+            let rect = Rect::new((vw - width) * 0.5, (vh - height) * 0.5, width, height);
+            layer.rect(
+                RectPrim::vertical(rect, 14.0, p.panel, p.panel_bottom)
+                    .border(1.0, p.panel_border_strong)
+                    .glow(24.0, p.shadow, 0.62),
+            );
+            let title_style = TextStyle::sans(18.0, 700);
+            let title = self.shape("Destination already exists", title_style);
+            layer.text(title, rect.x + 24.0, rect.y + 20.0, Rgba::opaque(p.text));
+            let body_style = TextStyle::sans(13.0, 400);
+            let body = format!(
+                "{} already exists. No file has been overwritten.",
+                conflict.prompt.target_label
+            );
+            let body_shaped = self.text.fit_line(&body, body_style, rect.w - 48.0);
+            layer.text(
+                body_shaped,
+                rect.x + 24.0,
+                rect.y + 54.0,
+                Rgba::opaque(p.text_secondary),
+            );
+            let src_line = format!(
+                "Source: {} ({})",
+                conflict.prompt.source_label,
+                if conflict.prompt.source_is_dir {
+                    "folder"
+                } else {
+                    "file"
+                }
+            );
+            let src_shaped =
+                self.text
+                    .fit_line(&src_line, TextStyle::mono(11.5, 500), rect.w - 48.0);
+            layer.text(
+                src_shaped,
+                rect.x + 24.0,
+                rect.y + 82.0,
+                Rgba::opaque(p.text_muted),
+            );
+            let target_line = format!("Destination: {}", conflict.prompt.target_label);
+            let target_shaped =
+                self.text
+                    .fit_line(&target_line, TextStyle::mono(11.5, 500), rect.w - 48.0);
+            layer.text(
+                target_shaped,
+                rect.x + 24.0,
+                rect.y + 104.0,
+                Rgba::opaque(p.text_muted),
+            );
+            // Apply to remaining checkbox.
+            let box_rect = Rect::new(rect.x + 24.0, rect.y + 140.0, 17.0, 17.0);
+            let apply_rect = Rect::new(rect.x + 24.0, rect.y + 136.0, 260.0, 26.0);
+            layer.rect(RectPrim::solid(box_rect, 4.0, p.chip).border(
+                1.0,
+                if conflict.apply_all {
+                    p.accent_bright
+                } else {
+                    p.panel_border
+                },
+            ));
+            if conflict.apply_all {
+                layer.icon(
+                    Rect::new(box_rect.x + 2.5, box_rect.y + 2.5, 12.0, 12.0),
+                    IconId::Check,
+                    Rgba::opaque(p.accent_bright),
+                );
+            }
+            let apply_label = self.shape(
+                "Apply this choice to remaining conflicts",
+                TextStyle::sans(12.5, 500),
+            );
+            layer.text(
+                apply_label,
+                box_rect.right() + 8.0,
+                box_rect.center_y() - 8.0,
+                Rgba::opaque(p.text_secondary),
+            );
+            let labels = ["Replace", "Skip", "Keep Both", "Cancel Job"];
+            let gap = 10.0;
+            let bw = ((rect.w - 48.0 - gap * 3.0) / 4.0).max(64.0);
+            let mut buttons = Vec::new();
+            for (i, label) in labels.iter().enumerate() {
+                let r = Rect::new(
+                    rect.x + 24.0 + i as f32 * (bw + gap),
+                    rect.bottom() - 58.0,
+                    bw,
+                    34.0,
+                );
+                let selected = conflict.selected == i;
+                let hovered = s.hover == Some(Target::DialogButton(i));
+                let fill = if i == 3 {
+                    if selected || hovered {
+                        p.button_hover
+                    } else {
+                        p.button
+                    }
+                } else if i == 0 {
+                    if selected || hovered {
+                        p.error.mix(p.panel, 0.5)
+                    } else {
+                        p.button
+                    }
+                } else if selected || hovered {
+                    p.panel.mix(p.accent, 0.38)
+                } else {
+                    p.button
+                };
+                let border = if selected {
+                    if i == 0 { p.error } else { p.accent_bright }
+                } else {
+                    p.panel_border
+                };
+                layer.rect(
+                    RectPrim::solid(r, 8.0, fill).border(if selected { 1.4 } else { 1.0 }, border),
+                );
+                let label_shape = self
+                    .text
+                    .fit_line(label, TextStyle::sans(12.5, 600), r.w - 12.0);
+                layer.text(
+                    label_shape.clone(),
+                    r.center_x() - label_shape.width * 0.5,
+                    r.center_y() - label_shape.height * 0.5,
+                    Rgba::opaque(p.text),
+                );
+                buttons.push(r);
+            }
+            layout.dialog = Some(DialogLayout {
+                rect,
+                field: None,
+                buttons,
+                apply_all: Some(apply_rect),
+            });
+            return;
+        }
+        let Some(dialog) = &s.dialog else {
+            return;
+        };
+        let width = (vw - 48.0).clamp(280.0, 560.0);
+        let height = 244.0;
+        let rect = Rect::new((vw - width) * 0.5, (vh - height) * 0.5, width, height);
+        layer.rect(
+            RectPrim::vertical(rect, 14.0, p.panel, p.panel_bottom)
+                .border(1.0, p.panel_border_strong)
+                .glow(24.0, p.shadow, 0.62),
+        );
+        let (title, hint, edit, confirm_label) = match &dialog.kind {
+            DialogKind::NewFile { name } => (
+                "New File",
+                "Enter a name for the new empty file in this folder.",
+                name,
+                "Create File",
+            ),
+            DialogKind::NewFolder { name } => (
+                "New Folder",
+                "Enter a name for the new folder in this folder.",
+                name,
+                "Create Folder",
+            ),
+            DialogKind::Rename { name, non_utf8, .. } => (
+                "Rename",
+                if *non_utf8 {
+                    "Current name contains non-UTF-8 bytes; enter a new UTF-8 name."
+                } else {
+                    "Enter the new name. Nothing is overwritten without confirmation."
+                },
+                name,
+                "Rename",
+            ),
+        };
+        let title_style = TextStyle::sans(18.0, 700);
+        let title_shape = self.shape(title, title_style);
+        layer.text(
+            title_shape,
+            rect.x + 24.0,
+            rect.y + 20.0,
+            Rgba::opaque(p.text),
+        );
+        let hint_style = TextStyle::sans(12.5, 400);
+        let hint_shape = self.text.fit_line(hint, hint_style, rect.w - 48.0);
+        layer.text(
+            hint_shape,
+            rect.x + 24.0,
+            rect.y + 52.0,
+            Rgba::opaque(p.text_secondary),
+        );
+        let field = Rect::new(rect.x + 24.0, rect.y + 88.0, rect.w - 48.0, 42.0);
+        let error = dialog.error.as_deref();
+        layer.rect(
+            RectPrim::vertical(field, 9.0, p.chip, p.chip.mix(p.panel, 0.35)).border(
+                if error.is_some() { 1.4 } else { 1.2 },
+                if error.is_some() {
+                    p.error
+                } else {
+                    p.accent_bright
+                },
+            ),
+        );
+        let edit_style = TextStyle::mono(14.0, 500);
+        let shaped = self.shape(&edit.text, edit_style);
+        let inner = field.inset(10.0, 6.0);
+        let prefix_w = if edit.cursor == 0 {
+            0.0
+        } else {
+            self.shape(&edit.text[..edit.cursor], edit_style).width
+        };
+        let mut scroll = 0.0;
+        if prefix_w + 8.0 > inner.w {
+            scroll = (prefix_w + 8.0 - inner.w).min((shaped.width + 12.0 - inner.w).max(0.0));
+        }
+        if edit.select_all && shaped.width > 0.0 {
+            layer.rect(
+                RectPrim::solid(
+                    Rect::new(
+                        (inner.x - scroll).max(inner.x),
+                        field.center_y() - 11.0,
+                        (shaped.width + 4.0).min(inner.w),
+                        22.0,
+                    ),
+                    5.0,
+                    p.selection_left,
+                )
+                .fill_alpha(0.9),
+            );
+        }
+        let tx = inner.x - scroll;
+        let ty = field.center_y() - shaped.height * 0.5;
+        if edit.text.is_empty() {
+            let placeholder = self.shape("Name", TextStyle::sans(13.5, 400));
+            layer.text(placeholder, tx, ty, Rgba::opaque(p.text_muted));
+        } else {
+            layer.text_clipped(shaped, tx, ty, Rgba::opaque(p.text), inner);
+        }
+        let caret_x = (tx + prefix_w).clamp(inner.x, inner.right() - 1.5);
+        layer.rect(RectPrim::solid(
+            Rect::new(caret_x, field.center_y() - 9.0, 1.5, 18.0),
+            0.75,
+            if error.is_some() {
+                p.error
+            } else {
+                p.accent_bright
+            },
+        ));
+        if let Some(err) = error {
+            let err_shape = self
+                .text
+                .fit_line(err, TextStyle::sans(12.0, 500), rect.w - 48.0);
+            layer.text(
+                err_shape,
+                rect.x + 24.0,
+                rect.y + 138.0,
+                Rgba::opaque(p.error),
+            );
+        }
+        let confirm = Rect::new(
+            rect.right() - 24.0 - 136.0 - 12.0 - 104.0,
+            rect.bottom() - 54.0,
+            136.0,
+            34.0,
+        );
+        let cancel = Rect::new(
+            rect.right() - 24.0 - 104.0,
+            rect.bottom() - 54.0,
+            104.0,
+            34.0,
+        );
+        let buttons_spec = [(confirm, confirm_label, 0usize), (cancel, "Cancel", 1usize)];
+        let mut buttons = Vec::new();
+        for (r, label, idx) in buttons_spec {
+            let focused = dialog.focus_button == idx;
+            let hovered = s.hover == Some(Target::DialogButton(idx));
+            let fill = if focused || hovered {
+                if idx == 0 {
+                    p.accent.mix(p.panel, 0.55)
+                } else {
+                    p.button_hover
+                }
+            } else {
+                p.button
+            };
+            layer.rect(RectPrim::solid(r, 8.0, fill).border(
+                if focused { 1.4 } else { 1.0 },
+                if focused {
+                    p.accent_bright
+                } else {
+                    p.panel_border
+                },
+            ));
+            let ls = self
+                .text
+                .fit_line(label, TextStyle::sans(12.5, 600), r.w - 12.0);
+            layer.text(
+                ls.clone(),
+                r.center_x() - ls.width * 0.5,
+                r.center_y() - ls.height * 0.5,
+                Rgba::opaque(p.text),
+            );
+            buttons.push(r);
+        }
+        layout.dialog = Some(DialogLayout {
+            rect,
+            field: Some(field),
+            buttons,
+            apply_all: None,
+        });
+    }
 }
 
 struct RowColumns {
@@ -2556,6 +3499,25 @@ enum StatusTone {
 fn status_summary(s: &AppState) -> (String, StatusTone) {
     if let Some(err) = s.path_edit.as_ref().and_then(|edit| edit.error.as_deref()) {
         return (format!("Invalid path: {err}"), StatusTone::Error);
+    }
+    if s.is_trash() {
+        let selected = s.dir.selected_count();
+        if let Some(err) = &s.trash.error {
+            return (format!("Trash unavailable: {err}"), StatusTone::Error);
+        }
+        if s.trash.loading && s.dir.entries.is_empty() {
+            return ("Loading Trash…".to_string(), StatusTone::Normal);
+        }
+        let n = s.dir.visible_len();
+        let mut base = if n == 1 {
+            "1 item in Trash".to_string()
+        } else {
+            format!("{n} items in Trash")
+        };
+        if selected > 0 {
+            base.push_str(&format!(" · {selected} selected"));
+        }
+        return (base, StatusTone::Normal);
     }
     match &s.dir.status {
         DirStatus::Failed(err) => (
@@ -2633,6 +3595,7 @@ fn place_icon(id: PlaceId) -> IconId {
         PlaceId::Videos => IconId::Video,
         PlaceId::Templates | PlaceId::Public => IconId::FolderLine,
         PlaceId::FileSystem => IconId::Drive,
+        PlaceId::Trash => IconId::Trash,
     }
 }
 
@@ -2737,6 +3700,16 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
         let mut b = Builder { state, p, text };
         let layer = scene.push_layer();
         b.draw_menu(layer, &mut layout);
+    }
+    if state.ops.open {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        b.draw_ops(layer, &mut layout);
+    }
+    if state.dialog.is_some() || state.conflict.is_some() {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        b.draw_dialog(layer, &mut layout);
     }
 
     Frame { scene, layout }
@@ -3240,6 +4213,7 @@ mod tests {
             anchor: (l.content.x + 40.0, l.content.y + 60.0),
             items: crate::state::build_menu_items(&state, &crate::state::MenuTarget::Empty),
             hovered: None,
+            revision: 1,
         });
         let frame = build_frame(&state, &mut text, (1440.0, 900.0));
         let l = &frame.layout;

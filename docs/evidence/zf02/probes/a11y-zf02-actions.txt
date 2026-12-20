@@ -1,0 +1,4 @@
+A11Y action click on [button] 'Close operations center': result=True
+A11Y frame after: 'ZET Files — zf02-live-final'
+A11Y action click on [menu item] 'New Folder': result=True
+A11Y frame after: 'ZET Files — zf02-live-final'
