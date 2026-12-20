@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-native:
+    name: fmt, check, clippy, test, release build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Check workspace (all targets)
+        run: cargo check --workspace --all-targets
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests (headless fixtures)
+        run: cargo test --workspace
+
+      - name: Release build
+        run: cargo build --release --locked
+
+      - name: Headless theme fallback smoke check
+        run: |
+          set -o pipefail
+          ZET_FILES_THEME_DIR=/nonexistent ./target/release/zet-files --print-theme | tee /tmp/theme.txt
+          grep -q "fallback: true" /tmp/theme.txt
+          grep -q "zet-files" <(./target/release/zet-files --version)
