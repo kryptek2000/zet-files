@@ -1,0 +1,40 @@
+A11Y frame before: 'ZET Files — zf01-live'
+[application] name='zet-files' actions=[] states= children=1
+  [frame] name='ZET Files — zf01-live' description='/tmp/opencode/zf01-live' actions=[] states=active,enabled,sensitive,showing,visible children=5
+    [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=13
+      [button] name='Back' actions=[] states=showing,visible children=0
+      [button] name='Forward' actions=[] states=showing,visible children=0
+      [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Refresh folder and theme' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Hide inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [toggle button] name='List view' actions=['click'] states=enabled,pressed,sensitive,showing,visible children=0
+      [toggle button] name='Grid view' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [toggle button] name='Hide hidden files' description='Hidden files are visible' actions=['click'] states=enabled,pressed,sensitive,showing,visible children=0
+      [link] name='Go to Root' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to tmp' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to opencode' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Current location: zf01-live' actions=[] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [button] name='Edit folder path' description='/tmp/opencode/zf01-live' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [landmark] name='Places' actions=[] states=enabled,sensitive,showing,visible children=8
+      [button] name='Collapse places rail' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Home: ~' description='~' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Documents: ~/Documents' description='~/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Downloads: ~/Downloads' description='~/Downloads' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Music: ~/Music' description='~/Music' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Pictures: ~/Pictures' description='~/Pictures' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Videos: ~/Videos' description='~/Videos' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='File System: /' description='Current folder. /' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [list box] name='Files in /tmp/opencode/zf01-live — 5 items' actions=[] states=enabled,sensitive,showing,vertical,visible children=5
+      [list item] name='.hidden-dir' description='Folder, not applicable, modified Dec 20 2026, 10:09, permissions rwxr-xr-x (755); primary selection' actions=['click'] states=enabled,focusable,focused,selectable,selected,sensitive,showing,visible children=0
+      [list item] name='alpha-dir' description='Folder, not applicable, modified Dec 20 2026, 10:09, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [list item] name='.dotfile' description='File, 4 bytes, modified Dec 20 2026, 10:09, permissions rw-r--r-- (644)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [list item] name='beta.txt' description='Text document, 4 bytes, modified Dec 20 2026, 10:09, permissions rw-r--r-- (644)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [list item] name='gamma.md' description='Markdown document, 6 bytes, modified Dec 20 2026, 10:09, permissions rw-r--r-- (644)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [panel] name='Inspector' actions=[] states=enabled,sensitive,showing,visible children=6
+      [button] name='Collapse inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [label] name='5 items selected' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Kinds: 2 folders · 3 files' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Location: /tmp/opencode/zf01-live' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Size: 14 bytes' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Selected: 5 of 5 visible' actions=[] states=enabled,sensitive,showing,visible children=0
+    [status bar] name='5 items · 5 selected' actions=[] states=enabled,sensitive,showing,visible children=0

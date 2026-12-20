@@ -4,6 +4,7 @@
 //! [`crate::fs::scan`]. The UI thread handles input, updates pure state,
 //! rebuilds a virtualized scene, and submits wgpu frames.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,15 +25,21 @@ use crate::fs::scan::{ScanClient, ScanMessage};
 use crate::fs::{EntryKind, ScanErrorKind, SortSpec, display_path};
 use crate::icons::IconAtlas;
 use crate::platform::a11y::{
-    A11yBridge, A11yEvent, BACK, CRUMB_BASE, INSPECTOR_COLLAPSE, INSPECTOR_TOGGLE, RAIL_COLLAPSE,
-    RAIL_ITEM_BASE, RAIL_TOGGLE, REFRESH, UP,
+    A11yBridge, A11yEvent, BACK, CRUMB_BASE, CRUMB_SLOTS, EDIT_PATH, FORWARD, HIDDEN_TOGGLE,
+    INSPECTOR_COLLAPSE, INSPECTOR_TOGGLE, MENU_ITEM_BASE, MENU_ITEM_SLOTS, RAIL_COLLAPSE,
+    RAIL_ITEM_BASE, RAIL_ITEM_SLOTS, RAIL_TOGGLE, REFRESH, UP, VIEW_GRID, VIEW_LIST,
 };
-use crate::platform::data::{parse_plain_paths, path_from_file_uri, send_data_for_paths};
+use crate::platform::data::{
+    MAX_PATH_PASTE_BYTES, MAX_PAYLOAD_BYTES, parse_plain_paths_bytes, parse_uri_list_bytes,
+    read_bounded_io, send_data_for_paths,
+};
+use crate::prefs::{self, Preferences};
 use crate::render::{RenderOutcome, RenderTiming, Renderer, WindowShell};
 use crate::scene::Scene;
 use crate::state::{
-    AppState, DirState, DirStatus, FocusRegion, MIN_WINDOW_H, MIN_WINDOW_W, PendingDrag, Target,
-    move_selection, scroll_rows,
+    AppState, ContextMenuState, DirState, DirStatus, FocusRegion, MIN_WINDOW_H, MIN_WINDOW_W,
+    MenuAction, MenuTarget, PathEdit, PendingDrag, Target, ViewMode, build_menu_items,
+    move_primary, scroll_units,
 };
 use crate::text::TextEngine;
 use crate::theme::load_current_theme;
@@ -50,6 +57,12 @@ pub enum OverlayChoice {
     Inspector,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureMenu {
+    Entry,
+    Empty,
+}
+
 #[derive(Debug, Clone)]
 pub struct CaptureOptions {
     pub path: PathBuf,
@@ -57,7 +70,10 @@ pub struct CaptureOptions {
     pub height: u32,
     pub scale: f32,
     pub select_index: Option<usize>,
+    pub select_indices: Vec<usize>,
+    pub select_all: bool,
     pub overlay: OverlayChoice,
+    pub menu: Option<CaptureMenu>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -67,6 +83,10 @@ pub struct AppOptions {
     pub benchmark_json: Option<PathBuf>,
     pub probe_clipboard_read: bool,
     pub window_logical_size: Option<(f64, f64)>,
+    /// Session-only view override (never persisted unless the user toggles).
+    pub view_override: Option<ViewMode>,
+    /// Session-only hidden-file override (never persisted unless the user toggles).
+    pub show_hidden_override: Option<bool>,
 }
 
 pub const BENCH_IDLE_MS: u64 = 3000;
@@ -257,11 +277,18 @@ pub struct App {
     dnd_fetch: Option<DndFetch>,
     dnd_active_id: Option<DataTransferId>,
     dnd_paths: Option<Vec<PathBuf>>,
+    dnd_error: Option<String>,
     dnd_drop_pending: bool,
-    outgoing_drag: Option<(DataTransferId, OsString)>,
+    outgoing_drag: Option<(DataTransferId, Vec<OsString>)>,
     pending_drop_path: Option<PathBuf>,
     clipboard_probe_started: bool,
     clipboard_probe_serial: Option<AsyncRequestSerial>,
+    paste_fetch_serial: Option<AsyncRequestSerial>,
+    /// Monotonic id included in worker sort requests for diagnostics.
+    next_sort_request_id: u64,
+    /// Reveal the primary selection on the next rebuilt frame (after a view,
+    /// filter, sort or selection change).
+    reveal_primary_next: bool,
     // Timings and capture.
     window_created_at: Option<Instant>,
     renderer_ready_at: Option<Instant>,
@@ -290,6 +317,19 @@ impl App {
             None => home.clone(),
         };
         let mut state = AppState::new(home, places, theme.clone(), start_dir.clone());
+        // Load application-owned preferences (view, hidden visibility, sort,
+        // docked panels). Session-only CLI overrides do not touch the file.
+        let loaded = prefs::load();
+        state.view = options.view_override.unwrap_or(loaded.view);
+        let show_hidden = options.show_hidden_override.unwrap_or(loaded.show_hidden);
+        state.show_hidden = show_hidden;
+        state.dir.show_hidden = show_hidden;
+        state.rail_docked = loaded.rail_docked;
+        state.inspector_docked = loaded.inspector_docked;
+        state.dir.sort = SortSpec {
+            column: loaded.sort_column,
+            descending: loaded.sort_descending,
+        };
         let mut text = TextEngine::new();
         let frame = build_frame(&state, &mut text, state.viewport);
         let scans = ScanClient::spawn({
@@ -298,7 +338,7 @@ impl App {
         });
         state.dir.generation = 1;
         let now = Instant::now();
-        scans.request(state.dir.generation, start_dir.clone());
+        scans.request(state.dir.generation, start_dir.clone(), state.dir.sort);
         let a11y = A11yBridge::new(proxy);
         let bench = options
             .benchmark_json
@@ -324,11 +364,15 @@ impl App {
             dnd_fetch: None,
             dnd_active_id: None,
             dnd_paths: None,
+            dnd_error: None,
             dnd_drop_pending: false,
             outgoing_drag: None,
             pending_drop_path: None,
             clipboard_probe_started: false,
             clipboard_probe_serial: None,
+            paste_fetch_serial: None,
+            next_sort_request_id: 0,
+            reveal_primary_next: false,
             window_created_at: None,
             renderer_ready_at: None,
             first_frame_at: None,
@@ -364,13 +408,24 @@ impl App {
     }
 
     fn rebuild_frame(&mut self) {
-        // Clamp scroll against the geometry that the previous frame exposed.
-        let visible = self.layout.visible_rows.max(1);
-        self.state.dir.clamp_scroll(visible);
-        let frame = build_frame(&self.state, &mut self.text, self.state.viewport);
+        let mut frame = build_frame(&self.state, &mut self.text, self.state.viewport);
+        let mut cols = frame.layout.grid_cols.max(1);
+        let mut rows = frame.layout.visible_rows.max(1);
+        self.state.dir.clamp_scroll(self.state.view, cols, rows);
+        if self.reveal_primary_next {
+            self.reveal_primary_next = false;
+            let before = self.state.dir.scroll_row;
+            self.state.dir.reveal_primary(self.state.view, cols, rows);
+            if self.state.dir.scroll_row != before {
+                frame = build_frame(&self.state, &mut self.text, self.state.viewport);
+                cols = frame.layout.grid_cols.max(1);
+                rows = frame.layout.visible_rows.max(1);
+                self.state.dir.clamp_scroll(self.state.view, cols, rows);
+            }
+        }
         self.scene = frame.scene;
         self.layout = frame.layout;
-        self.scene_has_rows = !self.state.dir.entries.is_empty()
+        self.scene_has_rows = self.state.dir.visible_len() > 0
             && !matches!(self.state.dir.status, DirStatus::Failed(_));
         self.frame_dirty = false;
         self.state.rail_scroll = self
@@ -382,6 +437,11 @@ impl App {
         // Pointer hover may refer to geometry that just changed.
         let (x, y) = self.state.pointer;
         let hover = ui::hit_test(&self.layout, &self.state, x, y);
+        let hover = if hover == Some(Target::CloseMenu) {
+            None
+        } else {
+            hover
+        };
         if hover != self.state.hover {
             self.state.hover = hover;
             self.frame_dirty = true;
@@ -389,9 +449,92 @@ impl App {
         self.update_cursor();
     }
 
+    fn prefs_snapshot(&self) -> Preferences {
+        Preferences {
+            view: self.state.view,
+            show_hidden: self.state.show_hidden,
+            sort_column: self.state.dir.sort.column,
+            sort_descending: self.state.dir.sort.descending,
+            rail_docked: self.state.rail_docked,
+            inspector_docked: self.state.inspector_docked,
+        }
+    }
+
+    fn save_prefs(&mut self) {
+        let snapshot = self.prefs_snapshot();
+        if let Err(err) = prefs::save(&snapshot) {
+            eprintln!("zet-files: could not save preferences: {err}");
+        }
+    }
+
+    fn view_columns(&self) -> usize {
+        if self.state.view == ViewMode::Grid {
+            self.layout.grid_cols.max(1)
+        } else {
+            1
+        }
+    }
+
+    fn set_view(&mut self, view: ViewMode) {
+        if self.state.view == view {
+            return;
+        }
+        self.state.view = view;
+        self.state.menu = None;
+        self.reveal_primary_next = true;
+        self.save_prefs();
+        self.mark_dirty();
+    }
+
+    fn toggle_hidden(&mut self) {
+        let show = !self.state.show_hidden;
+        self.state.set_show_hidden(show);
+        self.state.menu = None;
+        self.reveal_primary_next = true;
+        self.save_prefs();
+        self.mark_dirty();
+    }
+
+    fn begin_path_edit(&mut self) {
+        let path = self.state.dir.path.clone();
+        self.state.path_edit = Some(PathEdit::for_path(&path));
+        self.state.menu = None;
+        self.mark_dirty();
+    }
+
+    fn cancel_path_edit(&mut self) {
+        if self.state.path_edit.take().is_some() {
+            self.mark_dirty();
+        }
+    }
+
+    fn submit_path_edit(&mut self) {
+        let Some(edit) = self.state.path_edit.as_ref() else {
+            return;
+        };
+        let resolved = edit.resolve(&self.state.home, &self.state.dir.path);
+        match resolved {
+            Ok(path) => {
+                self.state.path_edit = None;
+                self.navigate_to(path, true, true);
+            }
+            Err(message) => {
+                if let Some(edit) = self.state.path_edit.as_mut() {
+                    edit.error = Some(message);
+                }
+                self.mark_dirty();
+            }
+        }
+    }
+
     fn update_hover(&mut self) {
         let (x, y) = self.state.pointer;
         let hover = ui::hit_test(&self.layout, &self.state, x, y);
+        let hover = if hover == Some(Target::CloseMenu) {
+            None
+        } else {
+            hover
+        };
         if hover != self.state.hover {
             self.state.hover = hover;
             self.update_cursor();
@@ -429,15 +572,20 @@ impl App {
                 self.state.back.remove(0);
             }
             self.state.back.push(self.state.dir.path.clone());
+            self.state.forward.clear();
         }
         let sort = self.state.dir.sort;
         let generation = self.state.dir.generation + 1;
         let mut new_dir = DirState::new(path.clone());
         new_dir.generation = generation;
         new_dir.sort = sort;
+        new_dir.show_hidden = self.state.show_hidden;
         self.state.dir = new_dir;
         self.state.drag_pending = None;
         self.state.dnd_hover = false;
+        self.state.path_edit = None;
+        self.state.menu = None;
+        self.state.last_click = None;
         self.pending_drop_path = None;
         if close_drawers {
             self.state.rail_overlay = false;
@@ -452,7 +600,7 @@ impl App {
         self.complete_at = None;
         self.scan_complete_seen = false;
         self.scan_outcome_failed = false;
-        self.scans.request(generation, path);
+        self.scans.request(generation, path, sort);
         self.mark_dirty();
     }
 
@@ -460,7 +608,24 @@ impl App {
         let Some(previous) = self.state.back.pop() else {
             return;
         };
+        let current = self.state.dir.path.clone();
+        if self.state.forward.len() >= 256 {
+            self.state.forward.remove(0);
+        }
+        self.state.forward.push(current);
         self.navigate_to(previous, false, true);
+    }
+
+    fn go_forward(&mut self) {
+        let Some(next) = self.state.forward.pop() else {
+            return;
+        };
+        let current = self.state.dir.path.clone();
+        if self.state.back.len() >= 256 {
+            self.state.back.remove(0);
+        }
+        self.state.back.push(current);
+        self.navigate_to(next, false, true);
     }
 
     fn go_up(&mut self) {
@@ -475,24 +640,21 @@ impl App {
     }
 
     fn refresh_dir_only(&mut self) {
-        let saved_selection = self.state.dir.selected.clone();
         let generation = self.state.dir.generation + 1;
         self.state.dir.generation = generation;
-        self.state.dir.entries.clear();
-        self.state.dir.status = DirStatus::Loading;
-        self.state.dir.partial_error = None;
-        self.state.dir.dir_meta = None;
-        self.state.dir.selected = None;
-        self.state.dir.selected_index = None;
-        self.state.dir.pending_select = saved_selection;
+        self.state.dir.begin_refresh();
         let path = self.state.dir.path.clone();
+        let sort = self.state.dir.sort;
         let now = Instant::now();
+        self.state.menu = None;
+        self.state.path_edit = None;
+        self.reveal_primary_next = true;
         self.scan_requested_at = Some(now);
         self.first_batch_at = None;
         self.complete_at = None;
         self.scan_complete_seen = false;
         self.scan_outcome_failed = false;
-        self.scans.request(generation, path);
+        self.scans.request(generation, path, sort);
         self.mark_dirty();
     }
 
@@ -561,6 +723,7 @@ impl App {
             if self.state.focus == FocusRegion::Rail {
                 self.state.focus = FocusRegion::List;
             }
+            self.save_prefs();
         } else if self.state.rail_overlay_at(w) {
             self.state.rail_overlay = false;
             if self.state.focus == FocusRegion::Rail {
@@ -568,6 +731,7 @@ impl App {
             }
         } else if w >= ui::RAIL_DOCK_MIN_WIDTH {
             self.state.rail_docked = true;
+            self.save_prefs();
         } else {
             self.state.rail_overlay = true;
             self.state.inspector_overlay = false;
@@ -599,6 +763,7 @@ impl App {
             if self.state.focus == FocusRegion::Rail {
                 self.state.focus = FocusRegion::List;
             }
+            self.save_prefs();
         }
         self.mark_dirty();
     }
@@ -608,10 +773,12 @@ impl App {
         if self.state.inspector_docked_at(w) {
             self.state.inspector_docked = false;
             self.layout.inspector_docked = false;
+            self.save_prefs();
         } else if self.state.inspector_overlay_at(w) {
             self.state.inspector_overlay = false;
         } else if w >= ui::INSPECTOR_DOCK_MIN_WIDTH {
             self.state.inspector_docked = true;
+            self.save_prefs();
         } else {
             self.state.inspector_overlay = true;
             self.state.rail_overlay = false;
@@ -628,6 +795,14 @@ impl App {
         } else {
             self.state.inspector_docked = false;
             self.layout.inspector_docked = false;
+            self.save_prefs();
+        }
+        self.mark_dirty();
+    }
+
+    fn show_inspector(&mut self) {
+        if !self.state.inspector_visible() {
+            self.toggle_inspector();
         }
         self.mark_dirty();
     }
@@ -682,14 +857,21 @@ impl App {
     }
 
     fn set_sort(&mut self, spec: SortSpec) {
-        if self.state.dir.is_loading() && self.state.dir.entries.is_empty() {
-            self.state.dir.sort = spec;
-        } else {
-            self.state.dir.sort_in_place(spec);
-            let visible = self.layout.visible_rows.max(1);
-            self.state.dir.clamp_scroll(visible);
-            self.state.dir.reveal_selection(visible);
+        if self.state.dir.sort == spec {
+            return;
         }
+        self.state.dir.sort = spec;
+        self.state.menu = None;
+        // Sorting always runs on the scan worker; the UI applies the returned
+        // permutation in O(n) without comparing keys on the UI thread.
+        self.next_sort_request_id = self.next_sort_request_id.wrapping_add(1);
+        // Safe while loading too: the worker processes the queued scan first,
+        // retains its keys, then computes this sort against the same display
+        // order the UI applied on completion.
+        self.scans
+            .request_sort(self.state.dir.generation, self.next_sort_request_id, spec);
+        self.reveal_primary_next = true;
+        self.save_prefs();
         self.mark_dirty();
     }
 
@@ -815,24 +997,24 @@ impl App {
                         BenchPhase::Done => {}
                     }
                 }
-                self.state.dir.entries.extend(entries);
-                if let Some(pending) = self.state.dir.pending_select.clone()
-                    && let Some(index) = self
-                        .state
-                        .dir
-                        .entries
-                        .iter()
-                        .position(|e| e.name == pending)
-                {
-                    self.state.dir.selected = Some(pending);
-                    self.state.dir.selected_index = Some(index);
-                    self.state.dir.pending_select = None;
+                self.state.dir.append_entries(entries);
+                self.frame_dirty = true;
+            }
+            ScanMessage::Sorted {
+                generation,
+                request_id: _,
+                sort: _,
+                order,
+            } => {
+                if generation != self.state.dir.generation {
+                    return;
                 }
-                self.state.dir.resolve_selection();
-                let visible = self.layout.visible_rows.max(1);
-                if self.state.dir.selected_index.is_some() {
-                    self.state.dir.reveal_selection(visible);
-                }
+                // Responses arrive in request order and the worker updates its
+                // retained keys after each one; applying every response for
+                // the current generation keeps the worker keys and UI entries
+                // in lockstep even when several sort clicks were queued.
+                self.state.dir.apply_order(order);
+                self.reveal_primary_next = true;
                 self.frame_dirty = true;
             }
             ScanMessage::Complete {
@@ -874,11 +1056,8 @@ impl App {
                         BenchPhase::Done => {}
                     }
                 }
-                let visible = self.layout.visible_rows.max(1);
-                self.state.dir.clamp_scroll(visible);
-                if self.state.dir.selected_index.is_some() {
-                    self.state.dir.reveal_selection(visible);
-                }
+                self.reveal_primary_next =
+                    self.state.dir.primary_pos.is_some() || self.state.dir.pending_select.is_some();
                 self.frame_dirty = true;
                 // A dropped regular file lands on NotADirectory: open its
                 // parent folder and select the file, all without UI-thread IO.
@@ -955,6 +1134,11 @@ impl App {
             }
             ElementState::Pressed => {
                 self.pointer_down = true;
+                if self.state.path_edit.is_some() && !self.layout.breadcrumb.contains(x, y) {
+                    self.cancel_path_edit();
+                    self.frame_dirty = true;
+                    self.rebuild_frame();
+                }
                 let target = ui::hit_test(&self.layout, &self.state, x, y);
                 let now = Instant::now();
                 let is_double = match (self.last_click, target) {
@@ -970,6 +1154,185 @@ impl App {
         }
     }
 
+    fn handle_pointer_right_click(
+        &mut self,
+        _event_loop: &dyn ActiveEventLoop,
+        position: PhysicalPosition<f64>,
+    ) {
+        let (x, y) = self.logical_pointer(position);
+        self.state.pointer = (x, y);
+        if self.state.path_edit.is_some() {
+            self.cancel_path_edit();
+            self.frame_dirty = true;
+            self.rebuild_frame();
+        }
+        let target = {
+            let saved = self.state.menu.take();
+            let hit = ui::hit_test_base(&self.layout, &self.state, x, y);
+            let _ = saved;
+            hit
+        };
+        match target {
+            Some(Target::Item(pos)) => {
+                let Some(entry) = self.state.dir.visible_entry(pos) else {
+                    return;
+                };
+                let name = entry.name.clone();
+                if !self.state.dir.is_selected(&name) {
+                    self.state.dir.select_single(Some(pos));
+                }
+                self.state.focus = FocusRegion::List;
+                self.state.drag_pending = None;
+                self.state.last_click = None;
+                self.open_context_menu(x, y, MenuTarget::Entry(name));
+            }
+            None if self.layout.list_area.contains(x, y)
+                && !self.layout.rail_overlay
+                && !self.layout.inspector_overlay =>
+            {
+                self.state.dir.clear_selection();
+                self.state.focus = FocusRegion::List;
+                self.state.drag_pending = None;
+                self.state.last_click = None;
+                self.open_context_menu(x, y, MenuTarget::Empty);
+            }
+            _ => {
+                self.state.menu = None;
+                self.state.hover = None;
+                self.mark_dirty();
+            }
+        }
+    }
+
+    fn open_context_menu(&mut self, x: f32, y: f32, target: MenuTarget) {
+        let items = build_menu_items(&self.state, &target);
+        if items.is_empty() {
+            self.state.menu = None;
+        } else {
+            self.state.menu = Some(ContextMenuState {
+                target,
+                anchor: (x, y),
+                items,
+                hovered: None,
+            });
+            self.state.hover = None;
+        }
+        self.mark_dirty();
+    }
+
+    fn execute_menu_action(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        action: MenuAction,
+        target: &MenuTarget,
+    ) {
+        match action {
+            MenuAction::OpenFolder => {
+                if let MenuTarget::Entry(name) = target
+                    && let Some(entry) = self
+                        .state
+                        .dir
+                        .visible_entry(
+                            self.state
+                                .dir
+                                .visible_pos_of_name(name)
+                                .unwrap_or(usize::MAX),
+                        )
+                        .filter(|entry| &entry.name == name)
+                {
+                    let kind = entry.kind;
+                    if kind == EntryKind::Directory {
+                        let path = self.state.dir.path.join(name);
+                        self.navigate_to(path, true, true);
+                    }
+                }
+            }
+            MenuAction::Inspect => {
+                self.show_inspector();
+                self.state.focus = FocusRegion::List;
+                self.mark_dirty();
+            }
+            MenuAction::CopyPath => {
+                if let MenuTarget::Entry(name) = target
+                    && let Some(pos) = self.state.dir.visible_pos_of_name(name)
+                    && let Some(entry) = self.state.dir.visible_entry(pos)
+                {
+                    let path = entry.path_in(&self.state.dir.path);
+                    let display = entry.display_name();
+                    self.copy_paths(event_loop, vec![path], format!("Copied path of {display}"));
+                }
+            }
+            MenuAction::CopyPaths => {
+                let paths = self.selected_paths();
+                let count = paths.len();
+                if count > 0 {
+                    self.copy_paths(
+                        event_loop,
+                        paths,
+                        if count == 1 {
+                            "Copied 1 path".to_string()
+                        } else {
+                            format!("Copied {count} paths")
+                        },
+                    );
+                }
+            }
+            MenuAction::CopyFolderPath => {
+                let path = self.state.dir.path.clone();
+                let display = display_path(&path, Some(&self.state.home));
+                self.copy_paths(
+                    event_loop,
+                    vec![path],
+                    format!("Copied folder path {display}"),
+                );
+            }
+            MenuAction::Refresh => self.refresh_all(),
+            MenuAction::ToggleHidden => self.toggle_hidden(),
+            MenuAction::SelectAll => {
+                self.state.focus = FocusRegion::List;
+                self.state.dir.select_all_visible();
+                self.mark_dirty();
+            }
+            MenuAction::ViewList => self.set_view(ViewMode::List),
+            MenuAction::ViewGrid => self.set_view(ViewMode::Grid),
+        }
+    }
+
+    fn selected_paths(&self) -> Vec<PathBuf> {
+        let dir = &self.state.dir;
+        if dir.selection.is_empty() {
+            return Vec::new();
+        }
+        dir.visible
+            .iter()
+            .filter_map(|&idx| dir.entries.get(idx as usize))
+            .filter(|entry| dir.selection.contains(&entry.name))
+            .map(|entry| entry.path_in(&dir.path))
+            .collect()
+    }
+
+    fn copy_paths(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        paths: Vec<PathBuf>,
+        message: String,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        match event_loop.set_clipboard(send_data_for_paths(paths)) {
+            Ok(()) => self
+                .state
+                .set_transient(message, Duration::from_secs(2), Instant::now()),
+            Err(err) => self.state.set_transient(
+                format!("Clipboard unavailable: {err}"),
+                Duration::from_secs(3),
+                Instant::now(),
+            ),
+        }
+        self.mark_dirty();
+    }
+
     fn dispatch_click(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -979,12 +1342,19 @@ impl App {
         is_double: bool,
         now: Instant,
     ) {
+        let ctrl = self.modifiers.control_key();
+        let shift = self.modifiers.shift_key();
         match target {
             Some(Target::Back) => self.go_back(),
+            Some(Target::Forward) => self.go_forward(),
             Some(Target::Up) => self.go_up(),
             Some(Target::Refresh) => self.refresh_all(),
             Some(Target::RailToggle) => self.toggle_rail(),
             Some(Target::InspectorToggle) => self.toggle_inspector(),
+            Some(Target::ViewList) => self.set_view(ViewMode::List),
+            Some(Target::ViewGrid) => self.set_view(ViewMode::Grid),
+            Some(Target::HiddenToggle) => self.toggle_hidden(),
+            Some(Target::EditPath) => self.begin_path_edit(),
             Some(Target::RailCollapse) => self.collapse_rail(),
             Some(Target::InspectorCollapse) => self.collapse_inspector(),
             Some(Target::Crumb(index)) => {
@@ -1002,65 +1372,106 @@ impl App {
             Some(Target::RailItem(index)) => {
                 self.activate_place(index, false);
             }
-            Some(Target::Row(index)) => {
+            Some(Target::Item(pos)) => {
+                self.state.menu = None;
                 self.state.transient = None;
                 self.state.focus = FocusRegion::List;
-                if index < self.state.dir.entries.len() {
-                    self.state.dir.select_index(Some(index));
-                    let kind = self.state.dir.entries[index].kind;
-                    let name = self.state.dir.entries[index].name.clone();
-                    if is_double && kind == EntryKind::Directory {
-                        self.state.drag_pending = None;
-                        let path = self.state.dir.path.join(name);
+                let Some(entry) = self.state.dir.visible_entry(pos) else {
+                    return;
+                };
+                let name = entry.name.clone();
+                let kind = entry.kind;
+                if is_double && !ctrl && !shift {
+                    self.state.dir.select_single(Some(pos));
+                    self.state.drag_pending = None;
+                    self.state.last_click = None;
+                    if kind == EntryKind::Directory {
+                        let path = self.state.dir.path.join(&name);
                         self.navigate_to(path, true, true);
-                    } else if is_double {
-                        self.state.drag_pending = None;
+                    } else if let Some(entry) = self.state.dir.selected_entry() {
+                        let display = entry.display_name();
                         self.state.set_transient(
-                            "Only folders open in this read-only foundation",
+                            format!("{display} is read-only — this build opens folders only"),
                             Duration::from_secs(3),
                             now,
                         );
                         self.mark_dirty();
-                    } else {
-                        self.state.drag_pending = Some(PendingDrag {
-                            name,
-                            start: (x, y),
-                        });
-                        self.mark_dirty();
                     }
+                    return;
                 }
+                if ctrl {
+                    self.state.dir.toggle_select(pos);
+                    self.state.drag_pending = None;
+                } else if shift {
+                    self.state.dir.extend_select_to(pos);
+                    self.state.drag_pending = None;
+                } else {
+                    self.state.dir.select_single(Some(pos));
+                    self.state.drag_pending = Some(PendingDrag {
+                        name,
+                        start: (x, y),
+                    });
+                }
+                self.mark_dirty();
             }
             Some(Target::ScrollbarTrack) => {
                 self.scroll_drag = true;
                 self.scroll_to_pointer(y);
             }
+            Some(Target::MenuItem(index)) => {
+                let Some(menu) = self.state.menu.take() else {
+                    return;
+                };
+                if let Some(item) = menu.items.get(index) {
+                    let action = item.action;
+                    self.execute_menu_action(event_loop, action, &menu.target);
+                }
+                self.mark_dirty();
+            }
+            Some(Target::CloseMenu) => {
+                self.state.menu = None;
+                self.state.hover = None;
+                self.mark_dirty();
+            }
             Some(Target::CloseOverlays) => self.close_overlays(),
             None => {
-                if !self.layout.rail_overlay && !self.layout.inspector_overlay {
-                    if self.layout.content.contains(x, y) {
-                        self.state.focus = FocusRegion::List;
-                        self.mark_dirty();
-                    } else if self.layout.rail.is_some_and(|r| r.contains(x, y)) {
-                        self.state.focus = FocusRegion::Rail;
-                        self.mark_dirty();
+                if self.layout.rail_overlay || self.layout.inspector_overlay {
+                    return;
+                }
+                if self.layout.list_area.contains(x, y) && self.layout.content.contains(x, y) {
+                    self.state.focus = FocusRegion::List;
+                    self.state.transient = None;
+                    self.state.drag_pending = None;
+                    let had_selection = self.state.dir.selected_count() > 0;
+                    if had_selection {
+                        self.state.dir.clear_selection();
                     }
+                    self.state.menu = None;
+                    self.mark_dirty();
+                } else if self.layout.content.contains(x, y) {
+                    self.state.focus = FocusRegion::List;
+                    self.mark_dirty();
+                } else if self.layout.rail.is_some_and(|r| r.contains(x, y)) {
+                    self.state.focus = FocusRegion::Rail;
+                    self.mark_dirty();
                 }
             }
         }
-        let _ = event_loop;
     }
 
     fn scroll_to_pointer(&mut self, y: f32) {
         let Some(track) = self.layout.scrollbar_track else {
             return;
         };
-        let n = self.state.dir.entries.len();
+        let view = self.state.view;
+        let cols = self.view_columns();
         let visible = self.layout.visible_rows.max(1);
-        if n <= visible {
+        let total = self.state.dir.display_row_count(view, cols);
+        let max_first = total.saturating_sub(visible);
+        if max_first == 0 {
             return;
         }
         let ratio = ((y - track.y) / track.h.max(1.0)).clamp(0.0, 1.0);
-        let max_first = n - visible;
         self.state.dir.scroll_row = (ratio * max_first as f32).round() as usize;
         self.mark_dirty();
     }
@@ -1090,14 +1501,241 @@ impl App {
         let whole = self.scroll_accum.trunc();
         if whole.abs() >= 1.0 {
             self.scroll_accum -= whole;
+            let view = self.state.view;
+            let cols = self.view_columns();
             let visible = self.layout.visible_rows.max(1);
-            scroll_rows(&mut self.state.dir, whole as isize, visible);
+            scroll_units(&mut self.state.dir, whole as isize, view, cols, visible);
             self.mark_dirty();
         }
     }
 
+    fn start_path_paste(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if self.paste_fetch_serial.is_some() {
+            return;
+        }
+        let set_error = |this: &mut Self, message: String| {
+            if let Some(edit) = this.state.path_edit.as_mut() {
+                edit.error = Some(message);
+            }
+            this.mark_dirty();
+        };
+        match event_loop.clipboard() {
+            Ok(Some(id)) => {
+                let (has_uri, has_plain) = match event_loop.data_transfer(id) {
+                    Ok(dt) => (
+                        dt.has_type(&TypeHint::UriList),
+                        dt.has_type(&TypeHint::Plaintext),
+                    ),
+                    Err(err) => {
+                        set_error(self, format!("Clipboard unavailable: {err}"));
+                        return;
+                    }
+                };
+                let hint = if has_plain {
+                    TypeHint::Plaintext
+                } else if has_uri {
+                    TypeHint::UriList
+                } else {
+                    set_error(self, "Clipboard has no text".to_string());
+                    return;
+                };
+                match event_loop.fetch_data_transfer(id, &hint) {
+                    Ok(serial) => self.paste_fetch_serial = Some(serial),
+                    Err(err) => set_error(self, format!("Clipboard unavailable: {err}")),
+                }
+            }
+            Ok(None) => set_error(self, "Clipboard is empty".to_string()),
+            Err(err) => set_error(self, format!("Clipboard unavailable: {err}")),
+        }
+    }
+
+    fn handle_path_edit_key(&mut self, event_loop: &dyn ActiveEventLoop, event: &KeyEvent) -> bool {
+        if self.state.path_edit.is_none() {
+            return false;
+        }
+        let ctrl = self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) if !event.repeat => {
+                self.cancel_path_edit();
+                return true;
+            }
+            Key::Named(NamedKey::Enter) if !event.repeat => {
+                self.submit_path_edit();
+                return true;
+            }
+            Key::Named(NamedKey::Tab) => return true,
+            Key::Named(NamedKey::Backspace) => {
+                if let Some(edit) = self.state.path_edit.as_mut() {
+                    edit.backspace();
+                }
+                self.mark_dirty();
+                return true;
+            }
+            Key::Named(NamedKey::Delete) => {
+                if let Some(edit) = self.state.path_edit.as_mut() {
+                    edit.delete();
+                }
+                self.mark_dirty();
+                return true;
+            }
+            Key::Named(NamedKey::ArrowLeft) if !alt => {
+                if let Some(edit) = self.state.path_edit.as_mut() {
+                    edit.left();
+                }
+                self.mark_dirty();
+                return true;
+            }
+            Key::Named(NamedKey::ArrowRight) if !alt => {
+                if let Some(edit) = self.state.path_edit.as_mut() {
+                    edit.right();
+                }
+                self.mark_dirty();
+                return true;
+            }
+            Key::Named(NamedKey::Home) => {
+                if let Some(edit) = self.state.path_edit.as_mut() {
+                    edit.home();
+                }
+                self.mark_dirty();
+                return true;
+            }
+            Key::Named(NamedKey::End) => {
+                if let Some(edit) = self.state.path_edit.as_mut() {
+                    edit.end();
+                }
+                self.mark_dirty();
+                return true;
+            }
+            Key::Character(text) if ctrl => {
+                for ch in text.chars() {
+                    match ch.to_ascii_lowercase() {
+                        'a' => {
+                            if let Some(edit) = self.state.path_edit.as_mut() {
+                                edit.select_all();
+                            }
+                            self.mark_dirty();
+                        }
+                        'v' => self.start_path_paste(event_loop),
+                        _ => {}
+                    }
+                }
+                return true;
+            }
+            _ => {}
+        }
+        if !ctrl
+            && !alt
+            && let Some(text) = &event.text
+            && let Some(edit) = self.state.path_edit.as_mut()
+        {
+            let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+            if !clean.is_empty() {
+                edit.insert(&clean);
+                self.mark_dirty();
+            }
+        }
+        true
+    }
+
+    fn handle_menu_key(&mut self, event_loop: &dyn ActiveEventLoop, key: &Key) -> bool {
+        let Some(menu) = self.state.menu.as_mut() else {
+            return false;
+        };
+        let len = menu.items.len();
+        match key {
+            Key::Named(NamedKey::Escape) => {
+                self.state.menu = None;
+                self.state.hover = None;
+                self.mark_dirty();
+                true
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                let next = match menu.hovered {
+                    Some(i) => (i + 1) % len.max(1),
+                    None => 0,
+                };
+                menu.hovered = Some(next);
+                self.mark_dirty();
+                true
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                let next = match menu.hovered {
+                    Some(i) => (i + len.saturating_sub(1)) % len.max(1),
+                    None => len.saturating_sub(1),
+                };
+                menu.hovered = Some(next);
+                self.mark_dirty();
+                true
+            }
+            Key::Named(NamedKey::Home) => {
+                menu.hovered = Some(0);
+                self.mark_dirty();
+                true
+            }
+            Key::Named(NamedKey::End) => {
+                menu.hovered = Some(len.saturating_sub(1));
+                self.mark_dirty();
+                true
+            }
+            Key::Named(NamedKey::Enter) => {
+                let index = menu.hovered.unwrap_or(0);
+                let Some(menu) = self.state.menu.take() else {
+                    return true;
+                };
+                if let Some(item) = menu.items.get(index) {
+                    let action = item.action;
+                    self.execute_menu_action(event_loop, action, &menu.target);
+                }
+                self.mark_dirty();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn open_context_menu_for_keyboard(&mut self) {
+        if let Some(pos) = self.state.dir.primary_pos
+            && let Some(entry) = self.state.dir.visible_entry(pos)
+        {
+            let name = entry.name.clone();
+            let anchor = self
+                .layout
+                .item_rect(&self.state, pos)
+                .map(|rect| {
+                    (
+                        rect.x + rect.w * 0.55,
+                        (rect.y + rect.h * 0.78).min(rect.bottom()),
+                    )
+                })
+                .unwrap_or_else(|| (self.layout.content.x + 80.0, self.layout.content.y + 100.0));
+            self.open_context_menu(anchor.0, anchor.1, MenuTarget::Entry(name));
+        } else {
+            let anchor = (
+                self.layout.content.x + self.layout.content.w * 0.45,
+                self.layout.content.y + (self.layout.content.h * 0.30).max(60.0),
+            );
+            self.open_context_menu(anchor.0, anchor.1, MenuTarget::Empty);
+        }
+        if let Some(menu) = self.state.menu.as_mut() {
+            menu.hovered = Some(0);
+        }
+        self.mark_dirty();
+    }
+
     fn handle_key(&mut self, event_loop: &dyn ActiveEventLoop, event: KeyEvent) {
         if event.state != ElementState::Pressed {
+            return;
+        }
+        if self.state.menu.is_some() {
+            if self.handle_menu_key(event_loop, &event.logical_key) {
+                return;
+            }
+            self.state.menu = None;
+            self.state.hover = None;
+            self.mark_dirty();
+        }
+        if self.handle_path_edit_key(event_loop, &event) {
             return;
         }
         let mods = self.modifiers;
@@ -1105,14 +1743,25 @@ impl App {
         let alt = mods.alt_key();
         let shift = mods.shift_key();
         let repeat = event.repeat;
+        let view = self.state.view;
+        let cols = self.view_columns();
         let visible_rows = self.layout.visible_rows.max(1);
+        let page = match view {
+            ViewMode::List => visible_rows.max(1),
+            ViewMode::Grid => (visible_rows * cols).max(1),
+        };
         let rail_focus = self.state.focus == FocusRegion::Rail && self.focusable_rail();
         match &event.logical_key {
             Key::Named(NamedKey::ArrowDown) => {
                 if rail_focus {
                     self.move_rail_cursor(1);
                 } else {
-                    move_selection(&mut self.state.dir, 1, visible_rows);
+                    let delta = if view == ViewMode::Grid {
+                        cols as isize
+                    } else {
+                        1
+                    };
+                    move_primary(&mut self.state.dir, delta, shift, view, cols, visible_rows);
                     self.mark_dirty();
                 }
             }
@@ -1122,28 +1771,64 @@ impl App {
                 } else if rail_focus {
                     self.move_rail_cursor(-1);
                 } else {
-                    move_selection(&mut self.state.dir, -1, visible_rows);
+                    let delta = if view == ViewMode::Grid {
+                        -(cols as isize)
+                    } else {
+                        -1
+                    };
+                    move_primary(&mut self.state.dir, delta, shift, view, cols, visible_rows);
+                    self.mark_dirty();
+                }
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                if alt && !repeat {
+                    self.go_back();
+                } else if !rail_focus && view == ViewMode::Grid {
+                    move_primary(&mut self.state.dir, -1, shift, view, cols, visible_rows);
+                    self.mark_dirty();
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if alt && !repeat {
+                    self.go_forward();
+                } else if !rail_focus && view == ViewMode::Grid {
+                    move_primary(&mut self.state.dir, 1, shift, view, cols, visible_rows);
                     self.mark_dirty();
                 }
             }
             Key::Named(NamedKey::PageDown) if !rail_focus => {
-                let step = (visible_rows.saturating_sub(1)).max(1) as isize;
-                move_selection(&mut self.state.dir, step, visible_rows);
+                let step = if view == ViewMode::Grid {
+                    page.saturating_sub(cols).max(1) as isize
+                } else {
+                    page.saturating_sub(1).max(1) as isize
+                };
+                move_primary(&mut self.state.dir, step, shift, view, cols, visible_rows);
                 self.mark_dirty();
             }
             Key::Named(NamedKey::PageUp) if !rail_focus => {
-                let step = (visible_rows.saturating_sub(1)).max(1) as isize;
-                move_selection(&mut self.state.dir, -step, visible_rows);
+                let step = if view == ViewMode::Grid {
+                    page.saturating_sub(cols).max(1) as isize
+                } else {
+                    page.saturating_sub(1).max(1) as isize
+                };
+                move_primary(&mut self.state.dir, -step, shift, view, cols, visible_rows);
                 self.mark_dirty();
             }
             Key::Named(NamedKey::Home) => {
-                if rail_focus {
+                if alt && !repeat {
+                    let home = self.state.home.clone();
+                    self.navigate_to(home, true, true);
+                } else if rail_focus {
                     self.state.rail_cursor = 0;
                     self.ensure_rail_cursor_visible();
                     self.mark_dirty();
-                } else if !self.state.dir.entries.is_empty() {
-                    self.state.dir.select_index(Some(0));
-                    self.state.dir.reveal_selection(visible_rows);
+                } else if self.state.dir.visible_len() > 0 {
+                    if shift {
+                        self.state.dir.extend_select_to(0);
+                    } else {
+                        self.state.dir.select_single(Some(0));
+                    }
+                    self.state.dir.reveal_pos(0, view, cols, visible_rows);
                     self.mark_dirty();
                 }
             }
@@ -1152,12 +1837,17 @@ impl App {
                     self.state.rail_cursor = self.state.places.len().saturating_sub(1);
                     self.ensure_rail_cursor_visible();
                     self.mark_dirty();
-                } else if !self.state.dir.entries.is_empty() {
-                    self.state
-                        .dir
-                        .select_index(Some(self.state.dir.entries.len() - 1));
-                    self.state.dir.reveal_selection(visible_rows);
-                    self.mark_dirty();
+                } else {
+                    let last = self.state.dir.visible_len().saturating_sub(1);
+                    if self.state.dir.visible_len() > 0 {
+                        if shift {
+                            self.state.dir.extend_select_to(last);
+                        } else {
+                            self.state.dir.select_single(Some(last));
+                        }
+                        self.state.dir.reveal_pos(last, view, cols, visible_rows);
+                        self.mark_dirty();
+                    }
                 }
             }
             Key::Named(NamedKey::Enter) if !repeat => {
@@ -1169,7 +1859,12 @@ impl App {
                 }
             }
             Key::Named(NamedKey::Backspace) if !ctrl && !alt && !repeat => self.go_up(),
-            Key::Named(NamedKey::ArrowLeft) if alt && !repeat => self.go_back(),
+            Key::Named(NamedKey::ContextMenu) if !repeat => {
+                self.open_context_menu_for_keyboard();
+            }
+            Key::Named(NamedKey::F10) if shift && !repeat => {
+                self.open_context_menu_for_keyboard();
+            }
             Key::Named(NamedKey::Escape) if !repeat => {
                 if self.state.rail_overlay || self.state.inspector_overlay {
                     self.close_overlays();
@@ -1182,12 +1877,26 @@ impl App {
             }
             Key::Named(NamedKey::Tab) if !repeat => self.cycle_focus(shift),
             Key::Named(NamedKey::F5) if !repeat => self.refresh_all(),
+            Key::Character(text) if !ctrl && !alt && text == " " && !rail_focus => {
+                if let Some(pos) = self.state.dir.primary_pos {
+                    self.state.dir.toggle_select(pos);
+                    self.mark_dirty();
+                }
+            }
             Key::Character(text) if ctrl && !repeat => {
                 for ch in text.chars() {
                     match ch.to_ascii_lowercase() {
                         'c' => self.copy_selected(event_loop),
                         'i' => self.toggle_inspector(),
                         'b' => self.toggle_rail(),
+                        'h' => self.toggle_hidden(),
+                        'l' => self.begin_path_edit(),
+                        'r' => self.refresh_all(),
+                        'a' => {
+                            self.state.focus = FocusRegion::List;
+                            self.state.dir.select_all_visible();
+                            self.mark_dirty();
+                        }
                         _ => {}
                     }
                 }
@@ -1201,36 +1910,43 @@ impl App {
     // -----------------------------------------------------------------
 
     fn copy_selected(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(entry) = self.state.dir.selected_entry() else {
+        let paths = self.selected_paths();
+        let count = paths.len();
+        if count == 0 {
             return;
-        };
-        let path = entry.path_in(&self.state.dir.path);
-        let name = entry.display_name();
-        match event_loop.set_clipboard(send_data_for_paths(vec![path])) {
-            Ok(()) => self.state.set_transient(
-                format!("Copied path of {name}"),
-                Duration::from_secs(2),
-                Instant::now(),
-            ),
-            Err(err) => self.state.set_transient(
-                format!("Clipboard unavailable: {err}"),
-                Duration::from_secs(3),
-                Instant::now(),
-            ),
         }
-        self.mark_dirty();
+        let message = if count == 1 {
+            match self.state.dir.selected_entry() {
+                Some(entry) => format!("Copied path of {}", entry.display_name()),
+                None => "Copied path".to_string(),
+            }
+        } else {
+            format!("Copied {count} paths")
+        };
+        self.copy_paths(event_loop, paths, message);
     }
 
     fn start_outgoing_drag(&mut self, event_loop: &dyn ActiveEventLoop, name: &OsStr) {
         let Some(window) = &self.window else {
             return;
         };
-        let path = self.state.dir.path.join(name);
-        let display = crate::fs::sanitize_os_str(name);
-        let send_data = send_data_for_paths(vec![path]);
+        let mut paths = Vec::new();
+        if self.state.dir.is_selected(name) {
+            paths = self.selected_paths();
+        }
+        if paths.is_empty() {
+            paths.push(self.state.dir.path.join(name));
+        }
+        let count = paths.len();
+        let display = if count == 1 {
+            crate::fs::sanitize_os_str(name)
+        } else {
+            format!("{count} items")
+        };
+        let send_data = send_data_for_paths(paths);
         match event_loop.start_drag(window.window.id(), send_data, &[DndAction::Copy], None) {
             Ok(id) => {
-                self.outgoing_drag = Some((id, name.to_os_string()));
+                self.outgoing_drag = Some((id, vec![name.to_os_string()]));
                 self.state.set_transient(
                     format!("Dragging {display} (read-only source)"),
                     Duration::from_secs(2),
@@ -1288,23 +2004,88 @@ impl App {
         serial: AsyncRequestSerial,
         value: Arc<dyn winit::data_transfer::TypedData>,
     ) {
-        // Clipboard diagnostic probe.
+        // Path-bar paste: read a bounded plaintext/URI-list payload and insert
+        // it into the editable path field.
+        if self.paste_fetch_serial == Some(serial) {
+            self.paste_fetch_serial = None;
+            let hint = value.type_().hint();
+            let result: Result<String, String> = match value.try_read() {
+                Some(reader) => match read_bounded_io(reader, MAX_PATH_PASTE_BYTES) {
+                    Ok(bytes) => match hint {
+                        Some(TypeHint::Plaintext) => match String::from_utf8(bytes) {
+                            Ok(text) => {
+                                let trimmed = text.trim_end_matches(['\r', '\n']);
+                                if trimmed.contains(['\r', '\n', '\0']) {
+                                    Err("Clipboard text is not a single path".to_string())
+                                } else if trimmed.is_empty() {
+                                    Err("Clipboard is empty".to_string())
+                                } else {
+                                    Ok(trimmed.to_string())
+                                }
+                            }
+                            Err(_) => Err("Clipboard text is not valid UTF-8".to_string()),
+                        },
+                        Some(TypeHint::UriList) => match parse_uri_list_bytes(&bytes) {
+                            Ok(paths) => match paths.first() {
+                                Some(path) => match path.to_str() {
+                                    Some(text) => Ok(text.to_string()),
+                                    None => {
+                                        Err("Clipboard path contains non-UTF-8 bytes".to_string())
+                                    }
+                                },
+                                None => Err("Clipboard has no local file path".to_string()),
+                            },
+                            Err(err) => Err(err.to_string()),
+                        },
+                        _ => Err("Clipboard has no text".to_string()),
+                    },
+                    Err(err) => Err(err.to_string()),
+                },
+                None => Err("Clipboard data is not readable".to_string()),
+            };
+            if let Some(edit) = self.state.path_edit.as_mut() {
+                match result {
+                    Ok(text) => {
+                        edit.error = None;
+                        edit.insert(&text);
+                    }
+                    Err(message) => edit.error = Some(message),
+                }
+            }
+            self.mark_dirty();
+            return;
+        }
+        // Clipboard diagnostic probe (bounded read).
         if self.clipboard_probe_serial == Some(serial) {
             let hint = value.type_().hint();
-            let output = match hint {
-                Some(TypeHint::UriList) => match value.try_as_uris() {
-                    Ok(uris) => format!(
-                        "CLIPBOARD type=uri-list count={} uris={:?}",
-                        uris.len(),
-                        uris
-                    ),
-                    Err(err) => format!("CLIPBOARD error reading uri-list: {err}"),
+            let output = match value.try_read() {
+                Some(reader) => match read_bounded_io(reader, MAX_PAYLOAD_BYTES) {
+                    Ok(bytes) => match hint {
+                        Some(TypeHint::UriList) => match parse_uri_list_bytes(&bytes) {
+                            Ok(paths) => {
+                                let listed: Vec<String> = String::from_utf8_lossy(&bytes)
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                                    .map(str::to_string)
+                                    .collect();
+                                format!(
+                                    "CLIPBOARD type=uri-list count={} uris={:?}",
+                                    paths.len(),
+                                    listed
+                                )
+                            }
+                            Err(err) => format!("CLIPBOARD error reading uri-list: {err}"),
+                        },
+                        Some(TypeHint::Plaintext) => match String::from_utf8(bytes) {
+                            Ok(text) => format!("CLIPBOARD type=plaintext value={text:?}"),
+                            Err(_) => "CLIPBOARD error reading plaintext: not UTF-8".to_string(),
+                        },
+                        other => format!("CLIPBOARD unexpected type {other:?}"),
+                    },
+                    Err(err) => format!("CLIPBOARD error reading payload: {err}"),
                 },
-                Some(TypeHint::Plaintext) => match value.try_as_string() {
-                    Ok(text) => format!("CLIPBOARD type=plaintext value={text:?}"),
-                    Err(err) => format!("CLIPBOARD error reading plaintext: {err}"),
-                },
-                other => format!("CLIPBOARD unexpected type {other:?}"),
+                None => "CLIPBOARD error: payload is not readable".to_string(),
             };
             println!("{output}");
             self.clipboard_probe_serial = None;
@@ -1318,16 +2099,40 @@ impl App {
             return;
         }
         let hint = value.type_().hint();
-        let paths: Vec<PathBuf> = match hint {
-            Some(TypeHint::UriList) => match value.try_as_uris() {
-                Ok(uris) => uris.iter().filter_map(|u| path_from_file_uri(u)).collect(),
-                Err(_) => Vec::new(),
+        // Incoming drag-and-drop payloads are read with a hard byte cap and
+        // URI-entry cap; winit's unbounded helpers are never used.
+        self.dnd_error = None;
+        let paths: Vec<PathBuf> = match value.try_read() {
+            Some(reader) => match read_bounded_io(reader, MAX_PAYLOAD_BYTES) {
+                Ok(bytes) => match hint {
+                    Some(TypeHint::UriList) => match parse_uri_list_bytes(&bytes) {
+                        Ok(paths) => paths,
+                        Err(err) => {
+                            self.dnd_error = Some(err.to_string());
+                            Vec::new()
+                        }
+                    },
+                    Some(TypeHint::Plaintext) => match parse_plain_paths_bytes(&bytes) {
+                        Ok(paths) => paths,
+                        Err(err) => {
+                            self.dnd_error = Some(err.to_string());
+                            Vec::new()
+                        }
+                    },
+                    _ => {
+                        self.dnd_error = Some("unsupported drag payload type".to_string());
+                        Vec::new()
+                    }
+                },
+                Err(err) => {
+                    self.dnd_error = Some(err.to_string());
+                    Vec::new()
+                }
             },
-            Some(TypeHint::Plaintext) => match value.try_as_string() {
-                Ok(text) => parse_plain_paths(&text),
-                Err(_) => Vec::new(),
-            },
-            _ => Vec::new(),
+            None => {
+                self.dnd_error = Some("drag payload is not readable".to_string());
+                Vec::new()
+            }
         };
         self.dnd_paths = Some(paths);
         self.dnd_fetch = None;
@@ -1340,15 +2145,17 @@ impl App {
 
     fn apply_drop(&mut self, _event_loop: &dyn ActiveEventLoop) {
         let paths = self.dnd_paths.take().unwrap_or_default();
+        let error = self.dnd_error.take();
         self.dnd_active_id = None;
         self.dnd_fetch = None;
         self.state.dnd_hover = false;
         let Some(path) = paths.into_iter().next() else {
-            self.state.set_transient(
-                "Drop ignored: no local file path in the dragged data",
-                Duration::from_secs(3),
-                Instant::now(),
-            );
+            let message = match error {
+                Some(reason) => format!("Drop ignored: {reason}"),
+                None => "Drop ignored: no local file path in the dragged data".to_string(),
+            };
+            self.state
+                .set_transient(message, Duration::from_secs(3), Instant::now());
             self.mark_dirty();
             return;
         };
@@ -1371,6 +2178,7 @@ impl App {
             self.dnd_active_id = None;
             self.dnd_fetch = None;
             self.dnd_paths = None;
+            self.dnd_error = None;
             self.dnd_drop_pending = false;
             self.state.dnd_hover = false;
             self.mark_dirty();
@@ -1429,7 +2237,7 @@ impl App {
 
     fn handle_a11y_action(
         &mut self,
-        _event_loop: &dyn ActiveEventLoop,
+        event_loop: &dyn ActiveEventLoop,
         request: accesskit::ActionRequest,
     ) {
         if request.action != Action::Click {
@@ -1438,13 +2246,26 @@ impl App {
         let id = request.target_node.0;
         match request.target_node {
             BACK => self.go_back(),
+            FORWARD => self.go_forward(),
             UP => self.go_up(),
             REFRESH => self.refresh_all(),
             RAIL_TOGGLE => self.toggle_rail(),
             INSPECTOR_TOGGLE => self.toggle_inspector(),
             RAIL_COLLAPSE => self.collapse_rail(),
             INSPECTOR_COLLAPSE => self.collapse_inspector(),
-            _ if (CRUMB_BASE..CRUMB_BASE + 1000).contains(&id) => {
+            VIEW_LIST => self.set_view(ViewMode::List),
+            VIEW_GRID => self.set_view(ViewMode::Grid),
+            HIDDEN_TOGGLE => self.toggle_hidden(),
+            EDIT_PATH => self.begin_path_edit(),
+            crate::platform::a11y::LIST => {
+                self.state.focus = FocusRegion::List;
+                self.mark_dirty();
+            }
+            crate::platform::a11y::RAIL if self.focusable_rail() => {
+                self.state.focus = FocusRegion::Rail;
+                self.mark_dirty();
+            }
+            _ if (CRUMB_BASE..CRUMB_BASE + CRUMB_SLOTS).contains(&id) => {
                 let index = (id - CRUMB_BASE) as usize;
                 if let Some(crumb) = self.layout.crumbs.get(index) {
                     let path = crumb.path.clone();
@@ -1453,31 +2274,34 @@ impl App {
                     }
                 }
             }
-            _ if (RAIL_ITEM_BASE..RAIL_ITEM_BASE + 1000).contains(&id) => {
+            _ if (RAIL_ITEM_BASE..RAIL_ITEM_BASE + RAIL_ITEM_SLOTS).contains(&id) => {
                 let index = (id - RAIL_ITEM_BASE) as usize;
                 self.activate_place(index, false);
             }
-            _ if (crate::platform::a11y::LIST_ITEM_BASE
-                ..crate::platform::a11y::LIST_ITEM_BASE + 5_000_000)
-                .contains(&id) =>
-            {
-                let index = (id - crate::platform::a11y::LIST_ITEM_BASE) as usize;
-                if index < self.state.dir.entries.len() {
-                    self.state.focus = FocusRegion::List;
-                    self.state.dir.select_index(Some(index));
-                    self.state
-                        .dir
-                        .reveal_selection(self.layout.visible_rows.max(1));
+            _ if (MENU_ITEM_BASE..MENU_ITEM_BASE + MENU_ITEM_SLOTS).contains(&id) => {
+                if let Some(index) =
+                    crate::platform::a11y::resolve_menu_action(&self.state, request.target_node)
+                    && let Some(menu) = self.state.menu.take()
+                    && let Some(item) = menu.items.get(index)
+                {
+                    let action = item.action;
+                    self.execute_menu_action(event_loop, action, &menu.target);
+                } else {
                     self.mark_dirty();
                 }
             }
-            crate::platform::a11y::LIST => {
-                self.state.focus = FocusRegion::List;
-                self.mark_dirty();
-            }
-            crate::platform::a11y::RAIL if self.focusable_rail() => {
-                self.state.focus = FocusRegion::Rail;
-                self.mark_dirty();
+            _ if id >= crate::platform::a11y::LIST_ITEM_BASE => {
+                if let Some(pos) =
+                    crate::platform::a11y::resolve_row_action(&self.state, request.target_node)
+                {
+                    self.state.focus = FocusRegion::List;
+                    self.state.dir.select_single(Some(pos));
+                    let view = self.state.view;
+                    let cols = self.view_columns();
+                    let rows = self.layout.visible_rows.max(1);
+                    self.state.dir.reveal_pos(pos, view, cols, rows);
+                    self.mark_dirty();
+                }
             }
             _ => {}
         }
@@ -1500,14 +2324,28 @@ impl App {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
-        // Apply requested setup to the model before building the capture scene.
-        if let Some(index) = capture.select_index
-            && index < self.state.dir.entries.len()
+        let visible_len = self.state.dir.visible_len();
+        if capture.select_all {
+            self.state.dir.select_all_visible();
+        } else if !capture.select_indices.is_empty() {
+            let mut seen = HashSet::new();
+            let mut indices = Vec::new();
+            for &i in &capture.select_indices {
+                if i < visible_len && seen.insert(i) {
+                    indices.push(i);
+                }
+            }
+            self.state.dir.clear_selection();
+            if let Some(&first) = indices.first() {
+                self.state.dir.select_single(Some(first));
+                for &i in indices.iter().skip(1) {
+                    self.state.dir.toggle_select(i);
+                }
+            }
+        } else if let Some(index) = capture.select_index
+            && index < visible_len
         {
-            self.state.dir.select_index(Some(index));
-            self.state
-                .dir
-                .reveal_selection(self.layout.visible_rows.max(1));
+            self.state.dir.select_single(Some(index));
         }
         match capture.overlay {
             OverlayChoice::None => {
@@ -1525,7 +2363,57 @@ impl App {
         let viewport = (capture.width as f32, capture.height as f32);
         let pixel_w = (capture.width as f32 * capture.scale).round() as u32;
         let pixel_h = (capture.height as f32 * capture.scale).round() as u32;
-        let frame = build_frame(&self.state, &mut self.text, viewport);
+        let mut frame = build_frame(&self.state, &mut self.text, viewport);
+        // Keep the primary selection visible in the capture geometry.
+        let before = self.state.dir.scroll_row;
+        self.state.dir.reveal_primary(
+            self.state.view,
+            frame.layout.grid_cols.max(1),
+            frame.layout.visible_rows.max(1),
+        );
+        if self.state.dir.scroll_row != before {
+            frame = build_frame(&self.state, &mut self.text, viewport);
+        }
+        if let Some(menu_kind) = capture.menu {
+            let (target, anchor) = match menu_kind {
+                CaptureMenu::Entry => {
+                    let pos = self.state.dir.primary_pos.unwrap_or(0);
+                    let Some(entry) = self.state.dir.visible_entry(pos) else {
+                        return;
+                    };
+                    let name = entry.name.clone();
+                    let rect = frame.layout.item_rect(&self.state, pos);
+                    let anchor = match rect {
+                        Some(rect) => (
+                            rect.x + rect.w * 0.55,
+                            (rect.y + rect.h * 0.78).min(rect.bottom()),
+                        ),
+                        None => (
+                            frame.layout.content.x + 80.0,
+                            frame.layout.content.y + 100.0,
+                        ),
+                    };
+                    (MenuTarget::Entry(name), anchor)
+                }
+                CaptureMenu::Empty => (
+                    MenuTarget::Empty,
+                    (
+                        frame.layout.content.x + frame.layout.content.w * 0.55,
+                        frame.layout.content.y + frame.layout.content.h * 0.42,
+                    ),
+                ),
+            };
+            let items = build_menu_items(&self.state, &target);
+            if !items.is_empty() {
+                self.state.menu = Some(ContextMenuState {
+                    target,
+                    anchor,
+                    items,
+                    hovered: None,
+                });
+                frame = build_frame(&self.state, &mut self.text, viewport);
+            }
+        }
         match renderer.capture(
             &frame.scene,
             capture.scale,
@@ -1549,7 +2437,7 @@ impl App {
                 match image.save(&capture.path) {
                     Ok(()) => {
                         println!(
-                            "CAPTURE ok path={} logical={}x{} scale={} pixels={}x{} theme={} adapter=\"{}\" entries={}",
+                            "CAPTURE ok path={} logical={}x{} scale={} pixels={}x{} theme={} view={} adapter=\"{}\" entries={}",
                             capture.path.display(),
                             capture.width,
                             capture.height,
@@ -1557,6 +2445,7 @@ impl App {
                             pixel_w,
                             pixel_h,
                             self.state.theme.label(),
+                            self.state.view.as_str(),
                             renderer.adapter_summary(),
                             self.state.dir.entries.len()
                         );
@@ -1730,9 +2619,17 @@ impl App {
         for step in 0..BENCH_SCROLL_STEPS {
             let page = self.layout.visible_rows.max(1) as isize;
             let forward = (step / BENCH_SCROLL_PAGE_FLIP).is_multiple_of(2);
-            scroll_rows(
+            let view = self.state.view;
+            let cols = if view == ViewMode::Grid {
+                self.layout.grid_cols.max(1)
+            } else {
+                1
+            };
+            scroll_units(
                 &mut self.state.dir,
                 if forward { page } else { -page },
+                view,
+                cols,
                 self.layout.visible_rows.max(1),
             );
             self.frame_dirty = true;
@@ -1837,6 +2734,8 @@ impl App {
             "  \"theme_palette\": \"{}\",\n",
             if p.is_light { "light" } else { "dark" }
         ));
+        out.push_str(&format!("  \"view\": \"{}\",\n", self.state.view.as_str()));
+        out.push_str(&format!("  \"show_hidden\": {},\n", self.state.show_hidden));
         out.push_str(&format!(
             "  \"surface_format\": \"{:?}\",\n",
             self.renderer.as_ref().map(|r| r.surface_format())
@@ -2144,6 +3043,14 @@ impl ApplicationHandler for App {
             } => {
                 self.handle_pointer_button(event_loop, state, position);
             }
+            WindowEvent::PointerButton {
+                state: ElementState::Pressed,
+                position,
+                button: ButtonSource::Mouse(MouseButton::Right),
+                ..
+            } => {
+                self.handle_pointer_right_click(event_loop, position);
+            }
             WindowEvent::MouseWheel { delta, .. } => self.handle_mouse_wheel(delta),
             WindowEvent::DragEntered { id, .. } => self.handle_drag_entered(event_loop, id),
             WindowEvent::DragPosition { id, .. } => {
@@ -2168,7 +3075,7 @@ impl ApplicationHandler for App {
                 self.handle_data_received(event_loop, id, serial, value);
             }
             WindowEvent::OutgoingDragDropped { id, action } => {
-                if let Some((drag_id, _name)) = &self.outgoing_drag
+                if let Some((drag_id, _names)) = &self.outgoing_drag
                     && *drag_id == id
                 {
                     let action_text = match action {
@@ -2305,11 +3212,14 @@ pub fn describe_state(state: &AppState) -> String {
         DirStatus::Failed(_) => "failed",
     };
     format!(
-        "path={} status={} entries={} selected={:?} theme={}",
+        "path={} status={} entries={} visible={} selected={} theme={} view={} hidden={}",
         display_path(&state.dir.path, Some(&state.home)),
         status,
         state.dir.entries.len(),
-        state.dir.selected_index,
-        theme_label
+        state.dir.visible_len(),
+        state.dir.selected_count(),
+        theme_label,
+        state.view.as_str(),
+        state.show_hidden
     )
 }

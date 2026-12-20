@@ -6,6 +6,8 @@
 //! valid UTF-8, so raw identity is never silently altered.
 
 use std::ffi::OsString;
+use std::fmt;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -71,24 +73,95 @@ pub fn uri_list(paths: &[PathBuf]) -> String {
     out
 }
 
-/// Parse a `text/uri-list` payload, skipping comments and non-file URIs.
-pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+/// Hard cap for any incoming clipboard or drag-and-drop payload read from
+/// another client. Bounds memory and UI stalls regardless of what the source
+/// advertises or streams.
+pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+/// Maximum URI entries accepted in one `text/uri-list` payload.
+pub const MAX_URI_ENTRIES: usize = 256;
+/// Maximum clipboard text pasted into the editable path field.
+pub const MAX_PATH_PASTE_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PayloadError {
+    TooLarge,
+    Io(String),
+    Utf8,
+    TooManyEntries,
+}
+
+impl fmt::Display for PayloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PayloadError::TooLarge => {
+                write!(f, "payload exceeds the allowed size limit")
+            }
+            PayloadError::Io(err) => write!(f, "payload read failed: {err}"),
+            PayloadError::Utf8 => write!(f, "payload is not valid UTF-8 text"),
+            PayloadError::TooManyEntries => {
+                write!(f, "payload has more than {MAX_URI_ENTRIES} entries")
+            }
+        }
+    }
+}
+
+/// Read at most `limit` bytes from a stream, failing with `PayloadError::TooLarge`
+/// if the source provides even one byte more. Never trusts the source's size.
+pub fn read_bounded<R: Read>(reader: R, limit: usize) -> Result<Vec<u8>, PayloadError> {
+    let mut out = Vec::with_capacity(limit.min(8192));
+    let mut limited = reader.take(limit as u64 + 1);
+    limited
+        .read_to_end(&mut out)
+        .map_err(|err| PayloadError::Io(err.to_string()))?;
+    if out.len() > limit {
+        return Err(PayloadError::TooLarge);
+    }
+    Ok(out)
+}
+
+/// Bound an OS reader created by winit's `TypedData::try_read`.
+pub fn read_bounded_io(
+    reader: Box<dyn io::BufRead>,
+    limit: usize,
+) -> Result<Vec<u8>, PayloadError> {
+    read_bounded(reader, limit)
+}
+
+fn utf8_payload(bytes: &[u8]) -> Result<&str, PayloadError> {
+    std::str::from_utf8(bytes).map_err(|_| PayloadError::Utf8)
+}
+
+/// Parse a bounded `text/uri-list` byte payload, skipping comments and
+/// non-file URIs. Enforces the entry-count limit.
+pub fn parse_uri_list_bytes(bytes: &[u8]) -> Result<Vec<PathBuf>, PayloadError> {
+    let text = utf8_payload(bytes)?;
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(path) = path_from_file_uri(line) {
-            out.push(path);
+        if line.starts_with("file://") {
+            if out.len() >= MAX_URI_ENTRIES {
+                return Err(PayloadError::TooManyEntries);
+            }
+            if let Some(path) = path_from_file_uri(line) {
+                out.push(path);
+            }
         }
     }
-    out
+    Ok(out)
 }
 
-/// Plain-text fallback used only by tests and diagnostics: accepts `file://`
-/// URIs or absolute UTF-8 paths, one per line.
-pub fn parse_plain_paths(text: &str) -> Vec<PathBuf> {
+/// Parse a `text/uri-list` payload, skipping comments and non-file URIs.
+pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+    parse_uri_list_bytes(text.as_bytes()).unwrap_or_default()
+}
+
+/// Parse bounded plain-text path lines (`file://` URIs or absolute UTF-8
+/// paths), rejecting oversized entry counts and invalid UTF-8.
+pub fn parse_plain_paths_bytes(bytes: &[u8]) -> Result<Vec<PathBuf>, PayloadError> {
+    let text = utf8_payload(bytes)?;
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -96,12 +169,24 @@ pub fn parse_plain_paths(text: &str) -> Vec<PathBuf> {
             continue;
         }
         if let Some(path) = path_from_file_uri(line) {
+            if out.len() >= MAX_URI_ENTRIES {
+                return Err(PayloadError::TooManyEntries);
+            }
             out.push(path);
         } else if line.starts_with('/') {
+            if out.len() >= MAX_URI_ENTRIES {
+                return Err(PayloadError::TooManyEntries);
+            }
             out.push(PathBuf::from(line));
         }
     }
-    out
+    Ok(out)
+}
+
+/// Plain-text fallback: accepts `file://` URIs or absolute UTF-8 paths, one
+/// per line.
+pub fn parse_plain_paths(text: &str) -> Vec<PathBuf> {
+    parse_plain_paths_bytes(text.as_bytes()).unwrap_or_default()
 }
 
 pub fn clipboard_payload(path: &Path) -> ClipboardPayload {
@@ -214,6 +299,46 @@ mod tests {
                 .as_os_str()
                 .as_bytes(),
             b"/tmp/bad\xff"
+        );
+    }
+
+    #[test]
+    fn bounded_reader_rejects_oversized_and_truncated_streams() {
+        use std::io::Cursor;
+        let small = read_bounded(Cursor::new(vec![b'a'; 16]), 16).unwrap();
+        assert_eq!(small.len(), 16);
+        assert_eq!(
+            read_bounded(Cursor::new(vec![b'a'; 17]), 16),
+            Err(PayloadError::TooLarge)
+        );
+        let huge = vec![b'x'; MAX_PAYLOAD_BYTES + 1024];
+        assert_eq!(
+            read_bounded(Cursor::new(huge), MAX_PAYLOAD_BYTES),
+            Err(PayloadError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn uri_and_plain_parsers_bound_entries_and_bytes() {
+        let ok = parse_uri_list_bytes(b"file:///tmp/a\r\nfile:///tmp/b\r\n").unwrap();
+        assert_eq!(ok, vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]);
+        let mut many = String::new();
+        for i in 0..=MAX_URI_ENTRIES {
+            many.push_str(&format!("file:///tmp/{i}\r\n"));
+        }
+        assert_eq!(
+            parse_uri_list_bytes(many.as_bytes()),
+            Err(PayloadError::TooManyEntries)
+        );
+        assert_eq!(
+            parse_plain_paths_bytes(&[0xff, 0xfe]),
+            Err(PayloadError::Utf8)
+        );
+        // Oversized single line is rejected by the byte cap before parsing.
+        let oversized = vec![b'/'; MAX_PAYLOAD_BYTES + 1];
+        assert_eq!(
+            read_bounded(std::io::Cursor::new(oversized), MAX_PAYLOAD_BYTES),
+            Err(PayloadError::TooLarge)
         );
     }
 }

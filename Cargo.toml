@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-description = "ZET Files — native, keyboard-first file manager foundation (ZF-00B read-only slice)"
+description = "ZET Files — native, keyboard-first read-only explorer (ZF-01)"
 repository = "https://github.com/kryptek2000/zet-files"
 publish = false
 

@@ -1,0 +1,13 @@
+    [list box] name='Files in /tmp/opencode/zf01-live — 5 items' actions=[] states=enabled,sensitive,showing,vertical,visible children=5
+A11Y action click on [toggle button] 'Grid view': result=True
+    [list box] name='Files in /tmp/opencode/zf01-live — 5 items' actions=[] states=enabled,sensitive,showing,vertical,visible children=5
+      [toggle button] name='Hide hidden files' description='Hidden files are visible' actions=['click'] states=enabled,pressed,sensitive,showing,visible children=0
+    [list box] name='Files in /tmp/opencode/zf01-live — 5 items' actions=[] states=enabled,sensitive,showing,vertical,visible children=5
+A11Y action click on [toggle button] 'Hide hidden files': result=True
+    [list box] name='Files in /tmp/opencode/zf01-live — 3 items, 2 hidden items' actions=[] states=enabled,sensitive,showing,vertical,visible children=3
+select beta action: True
+before filter: beta primary? True
+toggle show hidden action: True
+stale alpha row action rejected by AT-SPI/AccessKit: Error atspi_error: The application no longer exists (0)
+after stale action: beta primary? True | selected: True
+filtered list label: True

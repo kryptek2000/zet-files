@@ -1,5 +1,9 @@
 # ZF-00B evidence index
 
+> ZF-00B evidence in this directory is preserved unchanged. ZF-01 Native
+> Explorer evidence (list/grid captures, live probes and the 100k list+grid
+> benchmark comparison) lives in [`zf01/README.md`](zf01/README.md).
+
 All evidence here was collected on the owner's Omarchy/Hyprland machine
 (`Hyprland 0.57.2`, 1920×1080 at scale 1.5, Intel HD Graphics 620 / Mesa
 26.3.1 Vulkan, Wayland session) from the release binary built at the candidate

@@ -42,7 +42,8 @@ ZET was inspected as a design/technology reference only (not imported):
     `UI_META`, …) rather than terminal cells.
   - `crates/zet/src/window/mod.rs`: `winit::application::ApplicationHandler`
     window composition.
-- Owner environment: Hyprland 0.57.2 (Omarchy 4.0.0.alpha), 1920×1080
+- Owner environment: Hyprland 0.57.2 on Omarchy 4.6.1 (`/etc/os-release`;
+  the legacy `/usr/share/omarchy/version` marker reads `4.0.0.alpha`), 1920×1080
   monitor at scale 1.5 (1280×720 logical), Intel HD Graphics 620 (Kaby Lake
   GT2), Mesa 26.3.1 Vulkan, Wayland session, Omarchy current theme `gruvbox`,
   installed themes include `catppuccin` and `catppuccin-latte`.

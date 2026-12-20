@@ -1,0 +1,18 @@
+== ZF-01 probe environment ==
+date_utc=2026-12-20T15:38:03Z
+PRETTY_NAME="Omarchy"
+ID=omarchy
+VERSION_ID="4.6.1"
+/usr/share/omarchy/version=4.0.0.alpha
+ADR 0001 note: /etc/os-release reports Omarchy 4.6.1; the legacy /usr/share/omarchy/version marker reads 4.0.0.alpha (corrected in docs/adr/0001-native-ui.md).
+Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+Date: Mon Nov 9 11:05:46 2026
+monitor eDP-1 1920 x 1080 scale 1.5
+model name	: Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz
+00:02.0 VGA compatible controller: Intel Corporation Kaby Lake-U GT2 [HD Graphics 620] (rev 02)
+00:13.0 Non-VGA unclassified device: Intel Corporation Sunrise Point-LP Integrated Sensor Hub (rev 21)
+theme_state=/home/bandit/.local/state/omarchy/current/theme
+/usr/share/omarchy/themes/catppuccin
+/usr/share/omarchy/themes/catppuccin-latte
+wayland=wayland-1 session=wayland
+release_binary_sha256=ac129f4cedf9036b0a74bae22169924a47360bf69710fc23166540a81ed35b4e

@@ -1,16 +1,17 @@
 //! Accessibility through AccessKit's Unix AT-SPI adapter.
 //!
 //! The accessibility tree mirrors the visible Signature shell: navigation
-//! buttons, breadcrumbs, places rail, the virtualized visible rows of the file
-//! list, inspector metadata and the status bar. Nodes carry roles, names,
-//! bounds, selection/focus state and a Click action that the event loop maps
-//! back to the same commands used by mouse and keyboard input.
+//! buttons, breadcrumbs/path editor, places rail, the virtualized visible rows
+//! of the list or grid, inspector metadata, context menu and status bar.
+//! Row nodes encode the directory's content revision so an action queued for
+//! an older listing/filter/sort is rejected instead of selecting a different
+//! entry.
 
 use std::sync::{Arc, Mutex};
 
 use accesskit::{
     Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Node, NodeId,
-    Rect as AkRect, Role, TreeId, TreeInfo, TreeUpdate,
+    Rect as AkRect, Role, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use accesskit_unix::Adapter;
 use winit::event_loop::EventLoopProxy;
@@ -18,7 +19,7 @@ use winit::event_loop::EventLoopProxy;
 use crate::fs::{
     Entry, EntryKind, display_path, format_modified, format_permissions, format_size_detail,
 };
-use crate::state::{AppState, DirStatus, FocusRegion, ROW_HEIGHT, active_place_index};
+use crate::state::{AppState, DirStatus, FocusRegion, ViewMode, active_place_index};
 use crate::ui::Layout;
 
 pub const ROOT: NodeId = NodeId(1);
@@ -28,18 +29,42 @@ pub const UP: NodeId = NodeId(4);
 pub const REFRESH: NodeId = NodeId(5);
 pub const RAIL_TOGGLE: NodeId = NodeId(6);
 pub const INSPECTOR_TOGGLE: NodeId = NodeId(7);
+pub const FORWARD: NodeId = NodeId(8);
+pub const VIEW_LIST: NodeId = NodeId(9);
+pub const VIEW_GRID: NodeId = NodeId(10);
+pub const HIDDEN_TOGGLE: NodeId = NodeId(11);
+pub const EDIT_PATH: NodeId = NodeId(12);
+pub const PATH_EDIT: NodeId = NodeId(13);
 pub const CRUMB_BASE: u64 = 100;
+pub const CRUMB_SLOTS: u64 = 256;
 pub const RAIL: NodeId = NodeId(200);
 pub const RAIL_COLLAPSE: NodeId = NodeId(201);
 pub const RAIL_ITEM_BASE: u64 = 1000;
+pub const RAIL_ITEM_SLOTS: u64 = 512;
+pub const MENU_ITEM_BASE: u64 = 3000;
+pub const MENU_ITEM_SLOTS: u64 = 512;
 pub const LIST: NodeId = NodeId(300);
 pub const LIST_STATE: NodeId = NodeId(301);
-pub const LIST_ITEM_BASE: u64 = 10_000;
 pub const INSPECTOR: NodeId = NodeId(400);
 pub const INSPECTOR_COLLAPSE: NodeId = NodeId(401);
 pub const INSPECTOR_LABEL_BASE: u64 = 410;
 pub const STATUS: NodeId = NodeId(500);
 pub const TOAST: NodeId = NodeId(510);
+pub const MENU: NodeId = NodeId(600);
+
+/// Base and strides for generation + content-revision encoded item nodes.
+///
+/// A node id is
+/// `LIST_ITEM_BASE + ((generation % GEN_SLOTS * CONTENT_SLOTS + revision % CONTENT_SLOTS) * POSITION_SLOTS + pos)`.
+/// Encoding both the navigation generation and the directory content revision
+/// rejects actions queued for an earlier directory (even when the new
+/// directory's local revision starts at 1) as well as stale filter/sort/scan
+/// revisions. Position covers a million visible entries, comfortably above
+/// the 100k target.
+pub const LIST_ITEM_BASE: u64 = 1_000_000_000_000;
+pub const POSITION_SLOTS: u64 = 1_000_000;
+pub const CONTENT_SLOTS: u64 = 1 << 20;
+pub const GENERATION_SLOTS: u64 = 1 << 16;
 
 pub fn crumb_node(index: usize) -> NodeId {
     NodeId(CRUMB_BASE + index as u64)
@@ -49,8 +74,39 @@ pub fn rail_item_node(index: usize) -> NodeId {
     NodeId(RAIL_ITEM_BASE + index as u64)
 }
 
-pub fn row_node(index: usize) -> NodeId {
-    NodeId(LIST_ITEM_BASE + index as u64)
+pub fn menu_item_node(index: usize) -> NodeId {
+    NodeId(MENU_ITEM_BASE + index as u64)
+}
+
+/// Generation- and revision-encoded row node for a visible position.
+pub fn row_node(generation: u64, content_revision: u64, pos: usize) -> NodeId {
+    let token =
+        (generation % GENERATION_SLOTS) * CONTENT_SLOTS + (content_revision % CONTENT_SLOTS);
+    NodeId(LIST_ITEM_BASE + token * POSITION_SLOTS + pos as u64)
+}
+
+/// Resolve a row action against the current directory. Returns `None` when
+/// the encoded generation/content revision is stale or the position is out of
+/// range.
+pub fn resolve_row_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let offset = id.0.checked_sub(LIST_ITEM_BASE)?;
+    let token = offset / POSITION_SLOTS;
+    let pos = (offset % POSITION_SLOTS) as usize;
+    let generation = token / CONTENT_SLOTS;
+    let revision = token % CONTENT_SLOTS;
+    if generation != state.dir.generation % GENERATION_SLOTS
+        || revision != state.dir.content_revision % CONTENT_SLOTS
+    {
+        return None;
+    }
+    (pos < state.dir.visible_len()).then_some(pos)
+}
+
+/// Resolve a context-menu item action against the currently open menu.
+pub fn resolve_menu_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let index = id.0.checked_sub(MENU_ITEM_BASE)? as usize;
+    let menu = state.menu.as_ref()?;
+    (index < menu.items.len()).then_some(index)
 }
 
 pub fn inspector_label_node(index: usize) -> NodeId {
@@ -216,46 +272,70 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         .map(crate::fs::sanitize_os_str)
         .unwrap_or_else(|| "/".to_string());
 
-    // ---- Window root ----
-    let mut root_children: Vec<NodeId> = vec![TOPBAR];
-    if layout.rail.is_some() {
-        root_children.push(RAIL);
-    }
-    root_children.push(LIST);
-    if layout.inspector.is_some() {
-        root_children.push(INSPECTOR);
-    }
-    root_children.push(STATUS);
-    if state.transient.is_some() {
-        root_children.push(TOAST);
-    }
-    let mut root = Node::new(Role::Window);
-    root.set_label(format!("ZET Files — {folder}"));
-    root.set_description(display_path(&state.dir.path, Some(&state.home)));
-    root.set_bounds(window_bounds);
-    root.set_children(root_children);
-    nodes.push((ROOT, root));
-
     // ---- Top bar ----
     let mut top_children = Vec::new();
-    let mut button =
-        |id: NodeId, label: &str, rect: crate::scene::Rect, enabled: bool, action: bool| {
-            let mut node = Node::new(Role::Button);
-            node.set_label(label);
-            node.set_bounds(scaled(rect, scale));
-            if enabled && action {
-                node.add_action(Action::Click);
-            }
-            if !enabled {
-                node.set_disabled();
-            }
-            nodes.push((id, node));
-            top_children.push(id);
-        };
-    button(BACK, "Back", layout.back, !state.back.is_empty(), true);
-    button(UP, "Up", layout.up, state.dir.path.parent().is_some(), true);
+    let push_button = |nodes: &mut Vec<(NodeId, Node)>,
+                       children: &mut Vec<NodeId>,
+                       id: NodeId,
+                       label: &str,
+                       rect: crate::scene::Rect,
+                       enabled: bool,
+                       selected: Option<bool>| {
+        let mut node = Node::new(Role::Button);
+        node.set_label(label);
+        node.set_bounds(scaled(rect, scale));
+        if enabled {
+            node.add_action(Action::Click);
+        } else {
+            node.set_disabled();
+        }
+        if let Some(selected) = selected {
+            node.set_toggled(if selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            });
+        }
+        nodes.push((id, node));
+        children.push(id);
+    };
+    push_button(
+        &mut nodes,
+        &mut top_children,
+        BACK,
+        "Back",
+        layout.back,
+        !state.back.is_empty(),
+        None,
+    );
+    push_button(
+        &mut nodes,
+        &mut top_children,
+        FORWARD,
+        "Forward",
+        layout.forward,
+        !state.forward.is_empty(),
+        None,
+    );
+    push_button(
+        &mut nodes,
+        &mut top_children,
+        UP,
+        "Up",
+        layout.up,
+        state.dir.path.parent().is_some(),
+        None,
+    );
     if let Some(rect) = layout.refresh {
-        button(REFRESH, "Refresh folder and theme", rect, true, true);
+        push_button(
+            &mut nodes,
+            &mut top_children,
+            REFRESH,
+            "Refresh folder and theme",
+            rect,
+            true,
+            None,
+        );
     }
     if let Some(rect) = layout.rail_toggle {
         let label = if state.rail_visible() {
@@ -286,22 +366,92 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         nodes.push((INSPECTOR_TOGGLE, node));
         top_children.push(INSPECTOR_TOGGLE);
     }
-    for (index, crumb) in layout.crumbs.iter().enumerate() {
-        let mut node = Node::new(Role::Link);
-        let is_current = index + 1 == layout.crumbs.len();
-        node.set_label(if is_current {
-            format!("Current location: {}", crumb.label)
+    push_button(
+        &mut nodes,
+        &mut top_children,
+        VIEW_LIST,
+        "List view",
+        layout.view_list,
+        true,
+        Some(state.view == ViewMode::List),
+    );
+    push_button(
+        &mut nodes,
+        &mut top_children,
+        VIEW_GRID,
+        "Grid view",
+        layout.view_grid,
+        true,
+        Some(state.view == ViewMode::Grid),
+    );
+    {
+        let label = if state.show_hidden {
+            "Hide hidden files"
         } else {
-            format!("Go to {}", crumb.label)
+            "Show hidden files"
+        };
+        let mut node = Node::new(Role::Button);
+        node.set_label(label);
+        node.set_description(if state.show_hidden {
+            "Hidden files are visible".to_string()
+        } else {
+            format!(
+                "{} hidden {} in this folder",
+                state.dir.hidden_count,
+                if state.dir.hidden_count == 1 {
+                    "entry"
+                } else {
+                    "entries"
+                }
+            )
         });
-        node.set_bounds(scaled(crumb.rect, scale));
-        if !is_current {
-            node.add_action(Action::Click);
+        node.set_bounds(scaled(layout.hidden_toggle, scale));
+        node.add_action(Action::Click);
+        node.set_toggled(if state.show_hidden {
+            Toggled::True
         } else {
-            node.set_selected(true);
+            Toggled::False
+        });
+        nodes.push((HIDDEN_TOGGLE, node));
+        top_children.push(HIDDEN_TOGGLE);
+    }
+    if layout.path_edit_active {
+        if let Some(edit) = &state.path_edit {
+            let mut node = Node::new(Role::TextInput);
+            node.set_label("Folder path");
+            node.set_value(edit.text.clone());
+            if let Some(err) = &edit.error {
+                node.set_description(err.clone());
+            }
+            node.set_bounds(scaled(layout.breadcrumb, scale));
+            nodes.push((PATH_EDIT, node));
+            top_children.push(PATH_EDIT);
         }
-        nodes.push((crumb_node(index), node));
-        top_children.push(crumb_node(index));
+    } else {
+        for (index, crumb) in layout.crumbs.iter().enumerate() {
+            let mut node = Node::new(Role::Link);
+            let is_current = index + 1 == layout.crumbs.len();
+            node.set_label(if is_current {
+                format!("Current location: {}", crumb.label)
+            } else {
+                format!("Go to {}", crumb.label)
+            });
+            node.set_bounds(scaled(crumb.rect, scale));
+            if !is_current {
+                node.add_action(Action::Click);
+            } else {
+                node.set_selected(true);
+            }
+            nodes.push((crumb_node(index), node));
+            top_children.push(crumb_node(index));
+        }
+        let mut edit = Node::new(Role::Button);
+        edit.set_label("Edit folder path");
+        edit.set_description(display_path(&state.dir.path, Some(&state.home)));
+        edit.set_bounds(scaled(layout.breadcrumb, scale));
+        edit.add_action(Action::Click);
+        nodes.push((EDIT_PATH, edit));
+        top_children.push(EDIT_PATH);
     }
     let mut topbar = Node::new(Role::Toolbar);
     topbar.set_label("Navigation");
@@ -361,41 +511,66 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         nodes.push((RAIL, rail));
     }
 
-    // ---- File list ----
+    // ---- File list / grid ----
     let list_rect = layout.list_area;
     let mut list = Node::new(Role::ListBox);
-    let n = state.dir.entries.len();
-    let list_label = format!(
+    let visible_n = state.dir.visible_len();
+    let hidden_n = state.dir.hidden_count;
+    let mut list_label = format!(
         "Files in {} — {}",
         display_path(&state.dir.path, Some(&state.home)),
-        if n == 1 {
+        if visible_n == 1 {
             "1 item".to_string()
         } else {
-            format!("{n} items")
+            format!("{visible_n} items")
         }
     );
+    if !state.show_hidden && hidden_n > 0 {
+        list_label.push_str(&format!(
+            ", {hidden_n} hidden {}",
+            if hidden_n == 1 { "item" } else { "items" }
+        ));
+    }
     list.set_label(list_label);
     list.set_bounds(scaled(list_rect, scale));
     let mut list_children = Vec::new();
     let failed = matches!(state.dir.status, DirStatus::Failed(_));
-    if n > 0 && !failed {
-        let first = layout.row_first.min(n);
-        let end = (first + layout.visible_rows).min(n);
-        for index in first..end {
-            let entry = &state.dir.entries[index];
+    if visible_n > 0 && !failed {
+        let cols = layout.grid_cols.max(1);
+        let (first_pos, end_pos) = match state.view {
+            ViewMode::List => {
+                let first = layout.row_first.min(visible_n);
+                (first, (first + layout.visible_rows).min(visible_n))
+            }
+            ViewMode::Grid => {
+                let first = layout.row_first * cols;
+                let end = ((layout.row_first + layout.visible_rows) * cols).min(visible_n);
+                (first.min(visible_n), end)
+            }
+        };
+        for pos in first_pos..end_pos {
+            let Some(entry) = state.dir.visible_entry(pos) else {
+                continue;
+            };
             let mut item = Node::new(Role::ListItem);
             item.set_label(entry.display_name());
-            item.set_description(entry_summary(entry));
-            if state.dir.selected_index == Some(index) {
+            let selected = state.dir.is_selected(&entry.name);
+            let primary = state.dir.is_primary(&entry.name);
+            item.set_description(if primary && selected {
+                format!("{}; primary selection", entry_summary(entry))
+            } else {
+                entry_summary(entry)
+            });
+            if selected {
                 item.set_selected(true);
             }
             item.add_action(Action::Click);
-            let y = layout.list_area.y + (index - first) as f32 * ROW_HEIGHT;
-            let rect =
-                crate::scene::Rect::new(layout.list_area.x, y, layout.content.w - 24.0, ROW_HEIGHT);
-            item.set_bounds(scaled(rect, scale));
-            nodes.push((row_node(index), item));
-            list_children.push(row_node(index));
+            if let Some(rect) = layout.item_rect(state, pos) {
+                item.set_bounds(scaled(rect, scale));
+            }
+            let id = row_node(state.dir.generation, state.dir.content_revision, pos);
+            nodes.push((id, item));
+            list_children.push(id);
         }
     } else {
         let mut state_node = Node::new(Role::Label);
@@ -411,7 +586,7 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
                 layout.content.x,
                 layout.list_area.y,
                 layout.content.w,
-                layout.content.h - 50.0,
+                (layout.content.bottom() - layout.list_area.y).max(40.0),
             ),
             scale,
         ));
@@ -467,25 +642,72 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         nodes.push((TOAST, node));
     }
 
-    // ---- Focus ----
-    let focus = match state.focus {
-        FocusRegion::Rail if layout.rail.is_some() => {
-            let cursor = state.rail_cursor.min(state.places.len().saturating_sub(1));
-            rail_item_node(cursor)
+    // ---- Context menu ----
+    let mut menu_child = None;
+    if let (Some(menu), Some(menu_layout)) = (&state.menu, &layout.menu)
+        && !menu.items.is_empty()
+    {
+        let mut menu_children = Vec::new();
+        for (index, item) in menu.items.iter().enumerate() {
+            let Some(rect) = menu_layout.items.get(index) else {
+                continue;
+            };
+            let mut node = Node::new(Role::MenuItem);
+            node.set_label(item.label.clone());
+            node.set_bounds(scaled(*rect, scale));
+            node.add_action(Action::Click);
+            let id = menu_item_node(index);
+            nodes.push((id, node));
+            menu_children.push(id);
         }
-        _ => {
-            if let Some(index) = state.dir.selected_index {
-                let first = layout.row_first;
-                if index >= first
-                    && index < first + layout.visible_rows
-                    && state.dir.entries.get(index).is_some()
+        let mut node = Node::new(Role::Menu);
+        node.set_label("Context menu");
+        node.set_bounds(scaled(menu_layout.rect, scale));
+        node.set_children(menu_children);
+        nodes.push((MENU, node));
+        menu_child = Some(MENU);
+    }
+
+    // ---- Window root (assembled after children exist) ----
+    let mut root_children: Vec<NodeId> = vec![TOPBAR];
+    if layout.rail.is_some() {
+        root_children.push(RAIL);
+    }
+    root_children.push(LIST);
+    if layout.inspector.is_some() {
+        root_children.push(INSPECTOR);
+    }
+    root_children.push(STATUS);
+    if state.transient.is_some() {
+        root_children.push(TOAST);
+    }
+    if let Some(menu) = menu_child {
+        root_children.push(menu);
+    }
+    let mut root = Node::new(Role::Window);
+    root.set_label(format!("ZET Files — {folder}"));
+    root.set_description(display_path(&state.dir.path, Some(&state.home)));
+    root.set_bounds(window_bounds);
+    root.set_children(root_children);
+    nodes.insert(0, (ROOT, root));
+
+    // ---- Focus ----
+    let focus = if layout.path_edit_active && state.path_edit.is_some() {
+        PATH_EDIT
+    } else {
+        match state.focus {
+            FocusRegion::Rail if layout.rail.is_some() => {
+                let cursor = state.rail_cursor.min(state.places.len().saturating_sub(1));
+                rail_item_node(cursor)
+            }
+            _ => {
+                if let Some(pos) = state.dir.primary_pos
+                    && layout.item_rect(state, pos).is_some()
                 {
-                    row_node(index)
+                    row_node(state.dir.generation, state.dir.content_revision, pos)
                 } else {
                     LIST
                 }
-            } else {
-                LIST
             }
         }
     };
@@ -500,6 +722,72 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
 
 fn inspector_a11y_labels(state: &AppState) -> Vec<String> {
     let mut labels = Vec::new();
+    let summary = state.dir.selection_summary;
+    if summary.count > 1 {
+        labels.push(format!("{} items selected", summary.count));
+        let mut kinds = Vec::new();
+        if summary.directories > 0 {
+            kinds.push(format!(
+                "{} {}",
+                summary.directories,
+                if summary.directories == 1 {
+                    "folder"
+                } else {
+                    "folders"
+                }
+            ));
+        }
+        if summary.files > 0 {
+            kinds.push(format!(
+                "{} {}",
+                summary.files,
+                if summary.files == 1 { "file" } else { "files" }
+            ));
+        }
+        if summary.symlinks > 0 {
+            kinds.push(format!(
+                "{} {}",
+                summary.symlinks,
+                if summary.symlinks == 1 {
+                    "symlink"
+                } else {
+                    "symlinks"
+                }
+            ));
+        }
+        if summary.others > 0 {
+            kinds.push(format!(
+                "{} {}",
+                summary.others,
+                if summary.others == 1 {
+                    "other"
+                } else {
+                    "others"
+                }
+            ));
+        }
+        labels.push(format!("Kinds: {}", kinds.join(" · ")));
+        labels.push(format!(
+            "Location: {}",
+            display_path(&state.dir.path, Some(&state.home))
+        ));
+        let size = if summary.files == 0 {
+            "—".to_string()
+        } else {
+            let mut text = format_size_detail(summary.file_bytes);
+            if summary.unknown_files > 0 {
+                text.push_str(&format!(" + {} unknown", summary.unknown_files));
+            }
+            text
+        };
+        labels.push(format!("Size: {size}"));
+        labels.push(format!(
+            "Selected: {} of {} visible",
+            summary.count,
+            state.dir.visible_len()
+        ));
+        return labels;
+    }
     match state.dir.selected_entry() {
         Some(entry) => {
             labels.push(format!("Name: {}", entry.display_name()));
@@ -554,12 +842,17 @@ fn inspector_a11y_labels(state: &AppState) -> Vec<String> {
                 DirStatus::Loading => "Items: counting…".to_string(),
                 DirStatus::Failed(err) => format!("Unavailable: {}", err.title()),
                 DirStatus::Loaded => {
-                    let n = state.dir.entries.len();
-                    if n == 1 {
-                        "Items: 1 item".to_string()
+                    let n = state.dir.visible_len();
+                    let hidden = state.dir.hidden_count;
+                    let mut items = if n == 1 {
+                        "1 item".to_string()
                     } else {
-                        format!("Items: {n} items")
+                        format!("{n} items")
+                    };
+                    if !state.show_hidden && hidden > 0 {
+                        items.push_str(&format!(" ({hidden} hidden)"));
                     }
+                    format!("Items: {items}")
                 }
             });
         }
@@ -571,8 +864,9 @@ fn inspector_a11y_labels(state: &AppState) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::fs::places::{Place, PlaceId};
+    use crate::fs::scan::ScanOutcome;
     use crate::fs::{Entry, EntryMeta};
-    use crate::state::AppState;
+    use crate::state::{AppState, ContextMenuState, MenuTarget, build_menu_items};
     use crate::text::TextEngine;
     use crate::theme::Palette;
     use crate::ui::build_frame;
@@ -610,7 +904,7 @@ mod tests {
             PathBuf::from("/home/t/Documents"),
         );
         state.viewport = (1440.0, 900.0);
-        state.dir.entries = vec![
+        state.dir.append_entries(vec![
             Entry {
                 name: OsString::from("alpha.txt"),
                 kind: EntryKind::File,
@@ -633,9 +927,13 @@ mod tests {
                 kind_label: "Folder",
                 link_target: None,
             },
-        ];
-        state.dir.status = DirStatus::Loaded;
-        state.dir.select_index(Some(0));
+        ]);
+        state.dir.complete(ScanOutcome {
+            fatal: None,
+            partial: None,
+            order: Some(vec![0, 1]),
+        });
+        state.dir.select_single(Some(0));
         state
     }
 
@@ -645,7 +943,8 @@ mod tests {
         let mut text = TextEngine::new();
         let frame = build_frame(&state, &mut text, (1440.0, 900.0));
         let update = build_tree_update(&state, &frame.layout);
-        assert_eq!(update.focus, row_node(0), "selected row holds focus");
+        let row_id = row_node(state.dir.generation, state.dir.content_revision, 0);
+        assert_eq!(update.focus, row_id, "primary row holds focus");
         let find = |id: NodeId| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
         let root = find(ROOT).expect("root");
         assert_eq!(root.role(), Role::Window);
@@ -653,17 +952,30 @@ mod tests {
         let list = find(LIST).expect("list");
         assert_eq!(list.role(), Role::ListBox);
         assert!(list.label().unwrap_or("").contains("2 items"));
-        let row = find(row_node(0)).expect("row 0");
+        let row = find(row_id).expect("row 0");
         assert_eq!(row.role(), Role::ListItem);
         assert_eq!(row.label(), Some("alpha.txt"));
         assert_eq!(row.is_selected(), Some(true));
-        let doc = find(row_node(1)).expect("row 1");
+        let doc = find(row_node(
+            state.dir.generation,
+            state.dir.content_revision,
+            1,
+        ))
+        .expect("row 1");
         assert_eq!(doc.label(), Some("docs"));
         assert_ne!(doc.is_selected(), Some(true));
         assert!(doc.supports_action(Action::Click));
         let back = find(BACK).expect("back");
         assert!(back.is_disabled(), "back disabled without history");
+        let forward = find(FORWARD).expect("forward");
+        assert!(forward.is_disabled(), "forward disabled without history");
         assert_eq!(back.role(), Role::Button);
+        let view_grid = find(VIEW_GRID).expect("view grid");
+        assert_eq!(view_grid.toggled(), Some(Toggled::False));
+        let hidden = find(HIDDEN_TOGGLE).expect("hidden toggle");
+        assert_eq!(hidden.toggled(), Some(Toggled::False));
+        let edit = find(EDIT_PATH).expect("edit path");
+        assert_eq!(edit.role(), Role::Button);
         let inspector = find(INSPECTOR).expect("inspector");
         assert_eq!(inspector.role(), Role::Group);
         let status = find(STATUS).expect("status");
@@ -688,8 +1000,7 @@ mod tests {
     fn tree_tracks_navigation_state_changes() {
         let mut state = test_state();
         state.back.push(PathBuf::from("/home/t"));
-        state.dir.selected = None;
-        state.dir.selected_index = None;
+        state.dir.clear_selection();
         state.focus = FocusRegion::Rail;
         state.rail_cursor = 1;
         let mut text = TextEngine::new();
@@ -698,6 +1009,7 @@ mod tests {
         assert_eq!(update.focus, rail_item_node(1));
         let find = |id: NodeId| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
         assert!(!find(BACK).unwrap().is_disabled());
+        assert!(find(FORWARD).unwrap().is_disabled());
         let rail = find(RAIL).expect("rail");
         assert_eq!(rail.role(), Role::Navigation);
         assert_eq!(find(rail_item_node(1)).unwrap().is_selected(), Some(true));
@@ -705,14 +1017,23 @@ mod tests {
             find(LIST).unwrap().label(),
             Some("Files in ~/Documents — 2 items")
         );
-        // No row is selected now.
-        assert_ne!(find(row_node(0)).unwrap().is_selected(), Some(true));
+        assert_ne!(
+            find(row_node(
+                state.dir.generation,
+                state.dir.content_revision,
+                0
+            ))
+            .unwrap()
+            .is_selected(),
+            Some(true)
+        );
     }
 
     #[test]
     fn error_state_is_exposed_not_as_empty() {
         let mut state = test_state();
         state.dir.entries.clear();
+        state.dir.visible.clear();
         state.dir.status = DirStatus::Failed(crate::fs::ScanError {
             kind: crate::fs::ScanErrorKind::PermissionDenied,
             message: "Permission denied (os error 13)".into(),
@@ -732,5 +1053,154 @@ mod tests {
                 .unwrap_or("")
                 .contains("Permission denied")
         );
+    }
+
+    #[test]
+    fn hidden_filter_updates_counts_and_stales_old_row_actions() {
+        let mut state = test_state();
+        state.dir.append_entries(vec![Entry {
+            name: OsString::from(".dot"),
+            kind: EntryKind::File,
+            meta: None,
+            kind_label: "File",
+            link_target: None,
+        }]);
+        state.dir.complete(ScanOutcome {
+            fatal: None,
+            partial: None,
+            order: Some(vec![0, 1, 2]),
+        });
+        let mut text = TextEngine::new();
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        let update = build_tree_update(&state, &frame.layout);
+        let find = |id: NodeId| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
+        let list = find(LIST).unwrap();
+        assert!(list.label().unwrap().contains("2 items"));
+        assert!(list.label().unwrap().contains("1 hidden"));
+        assert!(
+            find(row_node(
+                state.dir.generation,
+                state.dir.content_revision,
+                2
+            ))
+            .is_none()
+        );
+        let old_action = row_node(state.dir.generation, state.dir.content_revision, 0);
+        assert_eq!(resolve_row_action(&state, old_action), Some(0));
+
+        assert!(state.set_show_hidden(true));
+        assert_eq!(
+            resolve_row_action(&state, old_action),
+            None,
+            "stale row action rejected after filter change"
+        );
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        let update = build_tree_update(&state, &frame.layout);
+        let find = |id: NodeId| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
+        assert!(find(LIST).unwrap().label().unwrap().contains("3 items"));
+        assert!(
+            resolve_row_action(
+                &state,
+                row_node(state.dir.generation, state.dir.content_revision, 2)
+            )
+            .is_some()
+        );
+
+        // Navigating to a fresh directory with the same local revision still
+        // rejects the previous directory's queued row action.
+        let mut other = test_state();
+        other.dir = crate::state::DirState::new(PathBuf::from("/home/t/other"));
+        other.dir.generation = 2;
+        other.dir.append_entries(vec![Entry {
+            name: OsString::from("x"),
+            kind: EntryKind::File,
+            meta: None,
+            kind_label: "File",
+            link_target: None,
+        }]);
+        assert_eq!(resolve_row_action(&other, old_action), None);
+        let new_action = row_node(other.dir.generation, other.dir.content_revision, 0);
+        assert_eq!(resolve_row_action(&other, new_action), Some(0));
+    }
+
+    #[test]
+    fn multi_selection_and_grid_rows_are_exposed() {
+        let mut state = test_state();
+        state.dir.select_all_visible();
+        state.view = ViewMode::Grid;
+        let mut text = TextEngine::new();
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        let update = build_tree_update(&state, &frame.layout);
+        let find = |id: NodeId| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
+        assert_eq!(
+            find(row_node(
+                state.dir.generation,
+                state.dir.content_revision,
+                0
+            ))
+            .unwrap()
+            .is_selected(),
+            Some(true)
+        );
+        assert_eq!(
+            find(row_node(
+                state.dir.generation,
+                state.dir.content_revision,
+                1
+            ))
+            .unwrap()
+            .is_selected(),
+            Some(true)
+        );
+        let labels: Vec<String> = (0..8)
+            .filter_map(|i| find(inspector_label_node(i)))
+            .filter_map(|n| n.label().map(|s| s.to_string()))
+            .collect();
+        assert!(labels.iter().any(|l| l.contains("2 items selected")));
+        assert!(labels.iter().any(|l| l.contains("1 folder")));
+        assert!(labels.iter().any(|l| l.contains("1 file")));
+    }
+
+    #[test]
+    fn context_menu_nodes_expose_actions_and_validate_current_menu() {
+        let mut state = test_state();
+        let target = MenuTarget::Entry(OsString::from("docs"));
+        let items = build_menu_items(&state, &target);
+        assert!(!items.is_empty());
+        state.menu = Some(ContextMenuState {
+            target,
+            anchor: (300.0, 200.0),
+            items,
+            hovered: None,
+        });
+        let mut text = TextEngine::new();
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        let update = build_tree_update(&state, &frame.layout);
+        let find = |id: NodeId| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
+        let menu = find(MENU).expect("menu node");
+        assert_eq!(menu.role(), Role::Menu);
+        let first = find(menu_item_node(0)).expect("menu item 0");
+        assert_eq!(first.role(), Role::MenuItem);
+        assert!(first.supports_action(Action::Click));
+        assert_eq!(resolve_menu_action(&state, menu_item_node(0)), Some(0));
+        let count = state.menu.as_ref().unwrap().items.len();
+        assert_eq!(resolve_menu_action(&state, menu_item_node(count)), None);
+        state.menu = None;
+        assert_eq!(resolve_menu_action(&state, menu_item_node(0)), None);
+    }
+
+    #[test]
+    fn path_editor_is_exposed_as_text_input() {
+        let mut state = test_state();
+        state.path_edit = Some(crate::state::PathEdit::new("/home/t/Documents".into()));
+        let mut text = TextEngine::new();
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        let update = build_tree_update(&state, &frame.layout);
+        let find = |id: NodeId| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
+        let edit = find(PATH_EDIT).expect("path edit node");
+        assert_eq!(edit.role(), Role::TextInput);
+        assert_eq!(edit.value(), Some("/home/t/Documents"));
+        assert_eq!(update.focus, PATH_EDIT);
+        assert!(find(EDIT_PATH).is_none());
     }
 }

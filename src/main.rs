@@ -3,10 +3,11 @@ use std::time::Instant;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 
-use zet_files::app::{App, AppOptions, CaptureOptions, OverlayChoice};
+use zet_files::app::{App, AppOptions, CaptureMenu, CaptureOptions, OverlayChoice};
+use zet_files::state::ViewMode;
 use zet_files::theme::load_current_theme;
 
-const HELP: &str = "ZET Files — native read-only foundation (ZF-00B)
+const HELP: &str = "ZET Files — native read-only explorer (ZF-01)
 
 USAGE:
     zet-files [OPTIONS] [DIRECTORY]
@@ -18,8 +19,14 @@ OPTIONS:
     --capture <PNG>          Render the real scene offscreen to PNG after the folder loads
     --capture-size <WxH>     Logical capture size (default 1440x900)
     --capture-scale <S>      Output scale for capture, e.g. 1.5 (default 1.5)
-    --select-index <N>       Select the Nth listed entry for the capture
+    --select-index <N>       Select the Nth visible entry for the capture
+    --select-indices <A,B>   Select multiple visible entries for the capture
+    --select-all             Select all visible entries for the capture
     --overlay <none|rail|inspector>  Open a responsive overlay drawer for the capture
+    --capture-menu <entry|empty>     Open a context menu for the capture
+    --view <list|grid>       Initial view for this session (saved preferences are
+                             used by default; toggling in the UI persists them)
+    --show-hidden            Show dotfiles for this session (Ctrl+H toggles)
     --benchmark-json <PATH>  Run the automated listing/idle/scroll/navigation benchmark,
                              write JSON metrics to PATH and exit
     --probe-clipboard-read   Read the Wayland clipboard through winit and print it, then exit
@@ -30,6 +37,8 @@ OPTIONS:
 ENVIRONMENT:
     ZET_FILES_THEME_DIR      Read-only override pointing at an Omarchy theme directory
                              (default: $XDG_STATE_HOME/omarchy/current/theme)
+    ZET_FILES_CONFIG_DIR     Override directory for app-owned preferences
+                             (default: $XDG_CONFIG_HOME/zet-files/config.toml)
 
 This build is read-only: it never creates, modifies, moves or deletes browsed files,
 never changes Omarchy/Hyprland configuration, and never installs itself as a default
@@ -85,6 +94,9 @@ fn main() {
     let mut capture_height = 900u32;
     let mut capture_scale = 1.5f32;
     let mut select_index: Option<usize> = None;
+    let mut select_indices: Vec<usize> = Vec::new();
+    let mut select_all = false;
+    let mut capture_menu: Option<CaptureMenu> = None;
     let mut overlay = OverlayChoice::None;
     let mut positional: Option<PathBuf> = None;
 
@@ -156,6 +168,51 @@ fn main() {
                     }
                 }
             }
+            "--select-indices" => {
+                let value = need_value("--select-indices");
+                let mut parsed = Vec::new();
+                let Some(text) = value.to_str() else {
+                    eprintln!("zet-files: invalid --select-indices {:?}", value);
+                    std::process::exit(2);
+                };
+                for part in text.split(',').filter(|p| !p.is_empty()) {
+                    match part.parse::<usize>() {
+                        Ok(index) => parsed.push(index),
+                        Err(_) => {
+                            eprintln!("zet-files: invalid --select-indices {:?}", value);
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                if parsed.is_empty() {
+                    eprintln!("zet-files: invalid --select-indices {:?}", value);
+                    std::process::exit(2);
+                }
+                select_indices = parsed;
+            }
+            "--select-all" => select_all = true,
+            "--capture-menu" => {
+                let value = need_value("--capture-menu");
+                capture_menu = match value.to_str() {
+                    Some("entry") => Some(CaptureMenu::Entry),
+                    Some("empty") => Some(CaptureMenu::Empty),
+                    _ => {
+                        eprintln!("zet-files: --capture-menu expects entry or empty");
+                        std::process::exit(2);
+                    }
+                };
+            }
+            "--view" => {
+                let value = need_value("--view");
+                options.view_override = match value.to_str().and_then(ViewMode::parse) {
+                    Some(view) => Some(view),
+                    None => {
+                        eprintln!("zet-files: --view expects list or grid");
+                        std::process::exit(2);
+                    }
+                };
+            }
+            "--show-hidden" => options.show_hidden_override = Some(true),
             "--overlay" => {
                 let value = need_value("--overlay");
                 overlay = match value.to_str() {
@@ -205,7 +262,10 @@ fn main() {
             height: capture_height,
             scale: capture_scale,
             select_index,
+            select_indices,
+            select_all,
             overlay,
+            menu: capture_menu,
         });
     }
 

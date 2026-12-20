@@ -1,0 +1,156 @@
+== ZF-01 live probes: preferences, navigation, hidden files, selection, path bar ==
+Binary: target/release/zet-files ac129f4cedf9036b0a74bae22169924a47360bf69710fc23166540a81ed35b4e
+Session: Hyprland 0.57.2 on Omarchy 4.6.1, Wayland, 1920x1080 scale 1.5
+Fixture: /tmp/opencode/zf01-live
+  alpha-dir/child.txt, beta.txt (4 B), gamma.md (6 B), .dotfile (4 B), .hidden-dir/
+Window: zet-files tiled [12,38] 1256x670 logical (wide layouts with docked rail +
+Inspector); pointer injection via tools/zf-pointer (physical screen px, scale 1.5);
+keyboard via wtype; screenshots via grim. All runs used a disposable
+ZET_FILES_CONFIG_DIR=/tmp/opencode/zf01-final-cfg; the owner's ~/.config/zet-files
+was never created or modified (verified absent after probes).
+
+-- Initial load (isolated config -> defaults) --
+Screenshot: docs/evidence/zf01/captures/live-wide-list-catppuccin.png
+log: Loading… | 5 entries -> "3 items · 2 hidden | 5 entries | theme catppuccin"
+Dotfiles are hidden by default; visible count 3 + hidden count 2 are accurate.
+
+-- View toggle (click Grid button) --
+Config written immediately:
+  view = "grid"
+  show_hidden = false
+  sort_column = "name"
+  sort_descending = false
+  rail_docked = true
+  inspector_docked = true
+Screenshot: docs/evidence/zf01/captures/live-wide-grid-catppuccin.png
+Directory, sort and selection state are unchanged by the view toggle.
+
+-- Hidden files toggle (click eye button) --
+log: "5 items | 5 entries"
+Screenshot: docs/evidence/zf01/captures/live-wide-grid-hidden-catppuccin.png
+Config persisted show_hidden = true. Toggling off via the eye button restored
+"3 items · 2 hidden"; Ctrl+H toggled to "5 items" (live-session-1.log).
+
+-- Multi-selection (pointer Ctrl-click; keyboard Ctrl+A/Shift+Arrows) --
+Grid hidden-shown: click beta.txt then Ctrl-click gamma.md (wtype -M ctrl):
+log: "5 items · 1 selected" -> "5 items · 2 selected"
+Screenshot: docs/evidence/zf01/captures/live-wide-grid-multi-catppuccin.png
+Inspector shows "2 items selected", "Kinds 2 files", "File size 10 bytes",
+"Selected 2 of 5 visible"; selected cards carry check badges and stronger borders.
+Ctrl+A selected all 5 visible entries ("5 items · 5 selected"); later in list view
+Ctrl+A + a11y tree showed "5 items selected / Kinds: 2 folders · 3 files / 14 bytes".
+Shift+Down twice from a single selection extended to 3 selected (3 visible items).
+
+-- Context menus (real read-only actions only) --
+File (single): Inspect, Copy path, Refresh (no Open folder).
+Folder: Open folder, Inspect, Copy path, Refresh.
+Multi-selected file: Inspect, Copy 2 paths, Refresh.
+Empty area: Refresh, Select all, Copy folder path, Show/Hide hidden files,
+Switch to list/grid view.
+Screenshots:
+  live-wide-grid-menu-multi-catppuccin.png  (multi file menu, 2 selected)
+  live-wide-grid-menu-empty-catppuccin.png  (empty area menu; selection cleared)
+  live-wide-list-inspected-catppuccin.png   (Inspect action re-opened collapsed Inspector)
+  live-context-open-folder.png              (Open folder action opened alpha-dir)
+Actions verified live on final binary:
+- Copy 2 paths -> wl-paste --list-types = text/uri-list; wl-paste:
+    file:///tmp/opencode/zf01-live/beta.txt
+    file:///tmp/opencode/zf01-live/gamma.md
+  toast "Copied 2 paths" (live-wide-grid-copied-paths.png).
+- Inspect after collapsing Inspector (inspector_docked=false in config) reopened it
+  (inspector_docked=true in config).
+- Open folder navigated to alpha-dir (1 item, child.txt; live-session-3-context.log).
+- Empty menu "Switch to list view" changed layout/list and persisted view="list".
+- Context menu Refresh reloaded theme + folder and restored the 2-item selection
+  after refresh (live-session-1.log: Loading… -> 5 items · 2 selected).
+- Keyboard context menu: Shift+F10 opened menu for the focused primary item with
+  Inspect focused; Escape closed it; Up/Down/Home/End/Enter handled in unit logic
+  and live earlier in the run.
+
+-- Navigation: Back / Forward / Up / Home / Refresh / double-click --
+Double-click alpha-dir in list: log "Loading… | 1 entries" -> "1 item | 1 entries".
+Screenshot: live-wide-doubleclick-folder-catppuccin.png
+Click Back button (physical 335,119): "Loading… | 5 entries" -> "3 items · 2 hidden".
+Click Forward button (410,119): "Loading… | 1 entries" -> "1 item".
+Click Up button (486,119): "Loading… | 5 entries" -> "3 items · 2 hidden".
+Click Home place in rail: "98 items · 31 hidden | ..."; screenshot live-wide-home-rail-catppuccin.png.
+Click Back returned to fixture. Click Refresh button reloaded theme
+("theme loaded: catppuccin") and rescanned (loading -> 3 items · 2 hidden).
+Alt+Left / Alt+Right / Alt+Up and Enter also exercised (live-session-1.log).
+
+-- Editable path/address bar --
+Ctrl+L opened editor with current absolute path and caret:
+  live-wide-path-edit-catppuccin.png
+Empty text + Enter -> stays in editor with red border, status
+  "Invalid path: Enter a folder path" (live-wide-path-error-catppuccin.png).
+Missing absolute path /tmp/opencode/no-such-zf01 + Enter -> honest failed state
+  "Folder not found · /tmp/opencode/no-such-zf01" with error details and
+  Inspector Unavailable/Unknown fields (offscreen final-binary capture
+  docs/evidence/zf01/captures/state-missing-list.png; path bar navigation to a
+  missing absolute path was also exercised live in the same session log).
+Clicking the path pill with a pointer also opens the editor:
+  live-click-path-pill-edit.png
+Ctrl+V path paste uses bounded clipboard read (MAX_PATH_PASTE_BYTES=4096):
+  - wl-copy "/tmp/opencode/zf01-live/alpha-dir" + Ctrl+L/Ctrl+A/Ctrl+V/Enter
+    navigated to alpha-dir ("1 item"; live-wide-path-pasted-navigation.png);
+    boundary screenshot live-wide-path-paste-bounded.png.
+  - 70 KiB wl-copy payload pasted -> rejected, red border + status
+    "Invalid path: payload exceeds the allowed size limit"
+    (live-wide-path-paste-bounded.png); Esc cancels.
+  - Non-UTF-8 unmodified path keeps raw bytes; PathEdit unit test verifies
+    original raw path returned when text unchanged.
+
+-- Sorting (worker thread) + selection identity --
+List view, clicked Size header:
+config: sort_column = "size", sort_descending = false
+log: "3 items · 2 hidden · 1 selected" preserved beta.txt selection across the
+sort while directory order changed (alpha-dir folder first, then beta.txt 4 B,
+gamma.md 6 B). Screenshot: live-wide-list-sorted-size-catppuccin.png
+Unit/integration tests also cover queued sort requests on the scan worker,
+O(n) apply_order, raw-identity selection following entries, and 100k benchmark
+scroll cost (doc/evidence/zf01/benchmarks).
+
+-- Preferences restart persistence --
+Before kill, config had:
+  view="list", show_hidden=true, sort_column="size", sort_descending=false,
+  rail_docked=true, inspector_docked=true
+Relaunched final binary with same ZET_FILES_CONFIG_DIR and fixture:
+first status "5 items | 5 entries" (show_hidden=true loaded), list view with
+Size sort header active. Screenshot: live-wide-restart-persisted-catppuccin.png
+Log: docs/evidence/zf01/probes/live-session-2-restart.log
+
+-- AT-SPI accessibility --
+Tree dump: docs/evidence/zf01/probes/a11y-zf01-tree.txt (AT-SPI enabled at
+runtime only, then reset to false). Exposes Forward/Back/Up/Refresh, List/Grid
+toggle buttons with pressed state, hidden toggle with description, crumb links,
+"Edit folder path" button, Places, visible list items with selected/focused
+states and revision+generation-encoded node ids, Inspector multi-select summary,
+and status bar. Actions file a11y-zf01-actions.txt: Grid click, Hide hidden
+files click -> list label becomes "3 items, 2 hidden items"; selecting beta by
+row action; after Show hidden changes revision, old alpha-dir row action is
+rejected and beta remains primary/selected.
+AT-SPI session state restored to IsEnabled=false after probe.
+
+-- Bounded clipboard probes --
+docs/evidence/zf01/probes/clipboard-bounded.txt:
+plaintext bounded read; text/uri-list bounded read; 70 KiB plaintext and
+URI-list -> "CLIPBOARD error reading payload: payload exceeds the allowed size
+limit"; 300-entry URI-list -> "CLIPBOARD error reading uri-list: payload has
+more than 256 entries".
+
+-- Drag and drop (bounded) --
+docs/evidence/zf01/probes/drag-drop-bounded.txt: incoming directory drag opens
+read-only; oversized >64 KiB URI list rejected with toast "Drop ignored: payload
+exceeds the allowed size limit"; 300-entry URI list rejected with toast "Drop
+ignored: payload has more than 256 entries"; outgoing drag delivered
+file:///tmp/opencode/zf01-live/alpha-dir/child.txt to a cooperating GTK4 target
+without copying. Captures live-dnd-*.png.
+
+-- Additional empty-area menu actions (final binary session 4) --
+Right-click empty area -> "Copy folder path": wl-paste default type showed the real
+folder path /tmp/opencode/zf01-live; toast screenshot
+docs/evidence/zf01/captures/live-wide-menu-copy-folder-path.png.
+Right-click empty area -> "Select all": status changed from
+"3 items · 2 hidden | 5 entries" to "3 items · 2 hidden · 3 selected | 5 entries";
+screenshot docs/evidence/zf01/captures/live-wide-menu-select-all.png; raw log
+docs/evidence/zf01/probes/live-session-4-menus.log.

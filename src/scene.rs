@@ -179,6 +179,8 @@ pub struct TextPrim {
     pub x: f32,
     pub y: f32,
     pub color: Rgba,
+    /// Optional logical-pixel clip rectangle (used for editable path text).
+    pub clip: Option<Rect>,
 }
 
 #[derive(Debug, Default)]
@@ -205,6 +207,25 @@ impl Layer {
             x,
             y,
             color,
+            clip: None,
+        });
+        self
+    }
+
+    pub fn text_clipped(
+        &mut self,
+        shaped: Arc<ShapedText>,
+        x: f32,
+        y: f32,
+        color: Rgba,
+        clip: Rect,
+    ) -> &mut Self {
+        self.texts.push(TextPrim {
+            shaped,
+            x,
+            y,
+            color,
+            clip: Some(clip),
         });
         self
     }

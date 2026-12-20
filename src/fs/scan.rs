@@ -1,12 +1,12 @@
-//! Bounded background directory enumeration.
+//! Bounded background directory enumeration and off-UI-thread sorting.
 //!
-//! One worker thread performs all `read_dir`/`lstat` work; the UI thread
-//! never touches the filesystem during a scan. Entries arrive in bounded
-//! batches tagged with the request generation. Navigation increments the
-//! generation; stale requests stop at the next entry and stale messages are
-//! ignored by the caller. Results flow through a bounded channel so a slow
-//! consumer applies backpressure instead of letting memory grow without
-//! limit.
+//! One worker thread performs all `read_dir`/`lstat` work and computes sort
+//! permutations; the UI thread never walks the filesystem and never sorts
+//! large directories. Entries arrive in bounded batches tagged with the
+//! request generation. Navigation increments the generation; stale requests
+//! stop at the next entry and stale messages are ignored by the caller.
+//! Results flow through a bounded channel so a slow consumer applies
+//! backpressure instead of letting memory grow without limit.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,9 +26,19 @@ pub const BATCH_INTERVAL: Duration = Duration::from_millis(4);
 pub const RESULT_QUEUE_CAPACITY: usize = 24;
 
 #[derive(Debug)]
-struct ScanRequest {
-    generation: u64,
-    path: PathBuf,
+enum WorkerRequest {
+    Scan {
+        generation: u64,
+        path: PathBuf,
+        sort: SortSpec,
+    },
+    /// Re-sort the most recently completed scan on the worker thread for a
+    /// newer user sort preference without re-reading the filesystem.
+    Sort {
+        generation: u64,
+        request_id: u64,
+        sort: SortSpec,
+    },
 }
 
 /// Messages sent from the scan worker to the UI.
@@ -46,13 +56,20 @@ pub enum ScanMessage {
         generation: u64,
         outcome: ScanOutcome,
     },
+    /// A worker-computed permutation for a requested sort preference.
+    Sorted {
+        generation: u64,
+        request_id: u64,
+        sort: SortSpec,
+        order: Vec<u32>,
+    },
 }
 
 /// Final state of one scan. `fatal` means `read_dir` itself failed, so no
 /// entries exist and the directory is unreadable/missing rather than empty.
 /// `partial` means iteration stopped after some entries were produced.
-/// `order` is the default name-ascending permutation of the entries, computed
-/// on the worker thread so the UI does not sort 100k rows on its first paint.
+/// `order` is the permutation for the scan's requested sort, computed on the
+/// worker thread so the UI does not sort 100k rows on its first paint.
 #[derive(Debug, Clone, Default)]
 pub struct ScanOutcome {
     pub fatal: Option<ScanError>,
@@ -81,7 +98,7 @@ impl Emitter {
 /// Handle held by the UI thread. Dropping it closes the request channel and
 /// the result receiver, which lets the worker exit.
 pub struct ScanClient {
-    requests: Sender<ScanRequest>,
+    requests: Sender<WorkerRequest>,
     results: Receiver<ScanMessage>,
     latest: Arc<AtomicU64>,
     wake_pending: Arc<AtomicBool>,
@@ -92,7 +109,7 @@ impl ScanClient {
     /// Spawn the single scan worker. `wake` is invoked (coalesced) after a
     /// message is queued so the caller can wake its event loop.
     pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let (request_tx, request_rx) = channel::<ScanRequest>();
+        let (request_tx, request_rx) = channel::<WorkerRequest>();
         let (result_tx, result_rx) = sync_channel::<ScanMessage>(RESULT_QUEUE_CAPACITY);
         let latest = Arc::new(AtomicU64::new(0));
         let wake_pending = Arc::new(AtomicBool::new(false));
@@ -108,20 +125,66 @@ impl ScanClient {
                     wake_pending: worker_wake_pending,
                     wake: worker_wake,
                 };
+                // Sort keys for the most recent completed generation, retained
+                // so header sort changes are computed off the UI thread.
+                let mut last_keys: Option<(u64, Vec<SortKey>)> = None;
                 while let Ok(request) = request_rx.recv() {
-                    if request.generation != worker_latest.load(Ordering::Acquire) {
-                        continue;
+                    match request {
+                        WorkerRequest::Scan {
+                            generation,
+                            path,
+                            sort,
+                        } => {
+                            if generation != worker_latest.load(Ordering::Acquire) {
+                                continue;
+                            }
+                            // Free the previous directory's keys before scanning.
+                            last_keys = None;
+                            let is_current = || worker_latest.load(Ordering::Acquire) == generation;
+                            let mut emit = |message: ScanMessage| emitter.send(message);
+                            let mut no_hook = |_: &Path, _: &std::ffi::OsStr, _: usize| {};
+                            if let Some((outcome, keys)) = scan_core(
+                                &path,
+                                generation,
+                                &is_current,
+                                sort,
+                                &mut emit,
+                                &mut no_hook,
+                            ) && outcome.fatal.is_none()
+                                && worker_latest.load(Ordering::Acquire) == generation
+                            {
+                                // Reorder the retained keys into the display
+                                // order the UI applies, so later sort requests
+                                // index the UI's current entry order.
+                                let ordered_keys = match &outcome.order {
+                                    Some(order) => apply_order_to_keys(&keys, order),
+                                    None => keys,
+                                };
+                                last_keys = Some((generation, ordered_keys));
+                            }
+                        }
+                        WorkerRequest::Sort {
+                            generation,
+                            request_id,
+                            sort,
+                        } => {
+                            if let Some((keys_generation, keys)) = &mut last_keys
+                                && *keys_generation == generation
+                            {
+                                let order = sorted_order(keys, sort);
+                                let reordered = apply_order_to_keys(keys, &order);
+                                *keys = reordered;
+                                if !emitter.send(ScanMessage::Sorted {
+                                    generation,
+                                    request_id,
+                                    sort,
+                                    order,
+                                }) {
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    let is_current = || worker_latest.load(Ordering::Acquire) == request.generation;
-                    let mut emit = |message: ScanMessage| emitter.send(message);
-                    let mut no_hook = |_: &Path, _: &std::ffi::OsStr, _: usize| {};
-                    let _ = scan_core(
-                        &request.path,
-                        request.generation,
-                        &is_current,
-                        &mut emit,
-                        &mut no_hook,
-                    );
                 }
             })
             .expect("spawn scan worker");
@@ -135,11 +198,26 @@ impl ScanClient {
         }
     }
 
-    /// Request a scan for `generation`. The newest generation wins: older
-    /// queued or running scans are abandoned.
-    pub fn request(&self, generation: u64, path: PathBuf) {
+    /// Request a scan for `generation` with the desired sort. The newest
+    /// generation wins: older queued or running scans are abandoned.
+    pub fn request(&self, generation: u64, path: PathBuf, sort: SortSpec) {
         self.latest.store(generation, Ordering::Release);
-        let _ = self.requests.send(ScanRequest { generation, path });
+        let _ = self.requests.send(WorkerRequest::Scan {
+            generation,
+            path,
+            sort,
+        });
+    }
+
+    /// Ask the worker to compute a new permutation for the most recently
+    /// completed scan of `generation`. Stale generations / request ids are
+    /// ignored by the caller.
+    pub fn request_sort(&self, generation: u64, request_id: u64, sort: SortSpec) {
+        let _ = self.requests.send(WorkerRequest::Sort {
+            generation,
+            request_id,
+            sort,
+        });
     }
 
     /// Mark the wake notification handled. Call once before draining.
@@ -159,16 +237,30 @@ impl ScanClient {
     }
 }
 
+/// Reorder retained sort keys to match a permutation (`order[new] = old`)
+/// applied to the UI entries.
+fn apply_order_to_keys(keys: &[SortKey], order: &[u32]) -> Vec<SortKey> {
+    let mut out = Vec::with_capacity(keys.len());
+    for &old in order {
+        if let Some(key) = keys.get(old as usize) {
+            out.push(key.clone());
+        }
+    }
+    out
+}
+
 /// Core scan loop, generic over message delivery and cancellation so tests
-/// can drive it deterministically. Returns `None` when cancelled or when the
-/// consumer stopped accepting messages.
+/// can drive it deterministically. Returns the outcome plus the sort keys for
+/// the completed scan, or `None` when cancelled or when the consumer stopped
+/// accepting messages.
 fn scan_core(
     path: &Path,
     generation: u64,
     is_current: &dyn Fn() -> bool,
+    sort: SortSpec,
     emit: &mut dyn FnMut(ScanMessage) -> bool,
     after_entry: &mut dyn FnMut(&Path, &std::ffi::OsStr, usize),
-) -> Option<ScanOutcome> {
+) -> Option<(ScanOutcome, Vec<SortKey>)> {
     if !is_current() {
         return None;
     }
@@ -184,7 +276,7 @@ fn scan_core(
                 generation,
                 outcome: outcome.clone(),
             }) {
-                return Some(outcome);
+                return Some((outcome, Vec::new()));
             }
             return None;
         }
@@ -247,7 +339,7 @@ fn scan_core(
     if !is_current() {
         return None;
     }
-    let order = sorted_order(&keys, SortSpec::default());
+    let order = sorted_order(&keys, sort);
     let outcome = ScanOutcome {
         fatal: None,
         partial,
@@ -257,7 +349,7 @@ fn scan_core(
         generation,
         outcome: outcome.clone(),
     }) {
-        Some(outcome)
+        Some((outcome, keys))
     } else {
         None
     }
@@ -279,7 +371,14 @@ mod tests {
             true
         };
         let mut no_hook = |_: &Path, _: &OsStr, _: usize| {};
-        let _ = scan_core(path, 1, &|| true, &mut emit, &mut no_hook);
+        let _ = scan_core(
+            path,
+            1,
+            &|| true,
+            SortSpec::default(),
+            &mut emit,
+            &mut no_hook,
+        );
         messages
     }
 
@@ -448,7 +547,14 @@ mod tests {
                 let _ = std::fs::remove_file(dir.join(other));
             }
         };
-        let result = scan_core(dir.path(), 7, &|| true, &mut emit, &mut hook);
+        let result = scan_core(
+            dir.path(),
+            7,
+            &|| true,
+            SortSpec::default(),
+            &mut emit,
+            &mut hook,
+        );
         assert!(result.is_some());
         let outcome = outcome(&messages);
         assert!(outcome.fatal.is_none());
@@ -495,6 +601,7 @@ mod tests {
             dir.path(),
             1,
             &|| current.load(Ordering::Acquire),
+            SortSpec::default(),
             &mut emit,
             &mut no_hook,
         );
@@ -552,7 +659,7 @@ mod tests {
         let client = ScanClient::spawn(move || {
             wake_counter.fetch_add(1, Ordering::Relaxed);
         });
-        client.request(42, dir.path().to_path_buf());
+        client.request(42, dir.path().to_path_buf(), SortSpec::default());
         let (messages, outcome) = drain_until_complete(&client, 42);
         assert!(wakes.load(Ordering::Relaxed) >= 1, "worker woke the UI");
         assert!(outcome.fatal.is_none());
@@ -591,8 +698,8 @@ mod tests {
 
         let client = ScanClient::spawn(|| {});
         // Queue a large scan first, then immediately supersede it.
-        client.request(1, big.path().to_path_buf());
-        client.request(2, small.path().to_path_buf());
+        client.request(1, big.path().to_path_buf(), SortSpec::default());
+        client.request(2, small.path().to_path_buf(), SortSpec::default());
         let (messages, outcome) = drain_until_complete(&client, 2);
         assert!(outcome.fatal.is_none());
         let entries: Vec<Entry> = messages
@@ -614,5 +721,157 @@ mod tests {
                 .any(|m| matches!(m, ScanMessage::Complete { generation: 1, .. })),
             "stale generation never completes"
         );
+    }
+
+    #[test]
+    fn worker_computes_scan_and_followup_sorts_off_ui_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, size) in [("beta.txt", 30u64), ("alpha.txt", 10), ("gamma.txt", 20)] {
+            std::fs::write(dir.path().join(name), vec![b'x'; size as usize]).unwrap();
+        }
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+
+        let client = ScanClient::spawn(|| {});
+        // Scan with size-descending requested up front.
+        let size_desc = SortSpec {
+            column: crate::fs::SortColumn::Size,
+            descending: true,
+        };
+        client.request(100, dir.path().to_path_buf(), size_desc);
+        let (messages, outcome) = drain_until_complete(&client, 100);
+        assert!(outcome.fatal.is_none());
+        let arrival = flatten(&messages);
+        let order = outcome.order.expect("scan order");
+        let scan_names: Vec<String> = order
+            .iter()
+            .map(|&i| arrival[i as usize].display_name())
+            .collect();
+        assert_eq!(
+            scan_names,
+            vec!["folder", "beta.txt", "gamma.txt", "alpha.txt"]
+        );
+
+        // Follow-up sort request for the same generation: directories first,
+        // then name ascending, no filesystem rescan.
+        let type_spec = SortSpec::default();
+        client.request_sort(100, 7, type_spec);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let sorted = loop {
+            assert!(Instant::now() < deadline, "timed out waiting for Sorted");
+            client.begin_drain();
+            let mut found = None;
+            while let Some(message) = client.try_recv() {
+                if let ScanMessage::Sorted {
+                    generation,
+                    request_id,
+                    sort,
+                    order,
+                } = message
+                {
+                    assert_eq!(generation, 100);
+                    assert_eq!(sort, type_spec);
+                    found = Some((request_id, order));
+                }
+            }
+            if let Some(found) = found {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(sorted.0, 7);
+        let sorted_names: Vec<String> = sorted
+            .1
+            .iter()
+            .map(|&i| scan_names[i as usize].clone())
+            .collect();
+        assert_eq!(
+            sorted_names,
+            vec!["folder", "alpha.txt", "beta.txt", "gamma.txt"]
+        );
+
+        // A second sort request indexes the updated display order.
+        let size_asc = SortSpec {
+            column: crate::fs::SortColumn::Size,
+            descending: false,
+        };
+        client.request_sort(100, 8, size_asc);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let second = loop {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for second Sorted"
+            );
+            client.begin_drain();
+            let mut found = None;
+            while let Some(message) = client.try_recv() {
+                if let ScanMessage::Sorted {
+                    request_id, order, ..
+                } = message
+                    && request_id == 8
+                {
+                    found = Some(order);
+                }
+            }
+            if let Some(order) = found {
+                break order;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let second_names: Vec<String> = second
+            .iter()
+            .map(|&i| sorted_names[i as usize].clone())
+            .collect();
+        assert_eq!(
+            second_names,
+            vec!["folder", "alpha.txt", "gamma.txt", "beta.txt"]
+        );
+
+        // Two queued sort requests must return permutations relative to the
+        // evolving key order so applying both sequentially lands on the last.
+        client.request_sort(100, 10, size_desc);
+        client.request_sort(100, 11, size_asc);
+        let mut names_now = second_names;
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while got.len() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for queued Sorted"
+            );
+            client.begin_drain();
+            while let Some(message) = client.try_recv() {
+                if let ScanMessage::Sorted {
+                    request_id, order, ..
+                } = message
+                    && matches!(request_id, 10 | 11)
+                {
+                    let next: Vec<String> = order
+                        .iter()
+                        .map(|&i| names_now[i as usize].clone())
+                        .collect();
+                    names_now = next;
+                    got.push(request_id);
+                }
+            }
+            if got.len() < 2 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert_eq!(got, vec![10, 11], "permutations arrive in request order");
+        assert_eq!(
+            names_now,
+            vec!["folder", "alpha.txt", "gamma.txt", "beta.txt"]
+        );
+
+        // A sort request for a stale generation is ignored (no message).
+        client.request_sort(99, 9, size_desc);
+        std::thread::sleep(Duration::from_millis(30));
+        client.begin_drain();
+        while let Some(message) = client.try_recv() {
+            assert!(
+                !matches!(message, ScanMessage::Sorted { request_id: 9, .. }),
+                "stale generation sort must be ignored"
+            );
+        }
     }
 }

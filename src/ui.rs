@@ -1,5 +1,5 @@
-//! Signature Edition shell built as a resolution-independent scene plus a
-//! hit-test layout snapshot. Pure function of `AppState` + `TextEngine`:
+//! Signature Edition Explorer shell built as a resolution-independent scene
+//! plus a hit-test layout snapshot. Pure function of `AppState` + `TextEngine`:
 //! no filesystem access, no windowing calls, no timers.
 
 use std::path::{Component, Path, PathBuf};
@@ -12,12 +12,15 @@ use crate::fs::{
 };
 use crate::icons::IconId;
 use crate::scene::{Fill, Layer, Rect, RectPrim, Rgba, Scene};
-use crate::state::{AppState, DirStatus, FocusRegion, ROW_HEIGHT, Target, active_place_index};
+use crate::state::{
+    AppState, DirStatus, FocusRegion, GRID_CARD_H, GRID_GAP, GRID_ROW_HEIGHT, PathEdit, ROW_HEIGHT,
+    SelectionSummary, Target, ViewMode, active_place_index,
+};
 use crate::text::{ShapedText, TextAlign, TextEngine, TextStyle};
 use crate::theme::{Palette, Rgb};
 
 pub const RAIL_DOCK_MIN_WIDTH: f32 = 960.0;
-pub const INSPECTOR_DOCK_MIN_WIDTH: f32 = 1120.0;
+pub const INSPECTOR_DOCK_MIN_WIDTH: f32 = 1080.0;
 
 const OUTER: f32 = 12.0;
 const TOP_MARGIN: f32 = 10.0;
@@ -26,9 +29,15 @@ const TOPBAR_H: f32 = 62.0;
 const STATUS_H: f32 = 40.0;
 const GAP: f32 = 12.0;
 const PANEL_RADIUS: f32 = 14.0;
-const RAIL_W: f32 = 276.0;
-const INSPECTOR_W: f32 = 344.0;
-const CONTENT_HEADER_H: f32 = 42.0;
+const RAIL_W: f32 = 236.0;
+const INSPECTOR_W: f32 = 304.0;
+const CONTENT_HEADER_H: f32 = 36.0;
+const MENU_ITEM_H: f32 = 30.0;
+const MENU_PAD: f32 = 6.0;
+const TIGHT_BELOW: f32 = 640.0;
+const COMPACT_BELOW: f32 = 720.0;
+const BRAND_TEXT_MIN: f32 = 800.0;
+const REFRESH_BUTTON_MIN: f32 = 900.0;
 const WHITE: Rgb = Rgb::new(255, 255, 255);
 
 #[derive(Debug, Clone)]
@@ -39,15 +48,26 @@ pub struct Crumb {
 }
 
 #[derive(Debug, Clone)]
+pub struct MenuLayout {
+    pub rect: Rect,
+    pub items: Vec<Rect>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Layout {
     pub viewport: (f32, f32),
     pub topbar: Rect,
     pub back: Rect,
+    pub forward: Rect,
     pub up: Rect,
     pub refresh: Option<Rect>,
     pub rail_toggle: Option<Rect>,
     pub inspector_toggle: Rect,
+    pub view_list: Rect,
+    pub view_grid: Rect,
+    pub hidden_toggle: Rect,
     pub breadcrumb: Rect,
+    pub path_edit_active: bool,
     pub crumbs: Vec<Crumb>,
     pub rail: Option<Rect>,
     pub rail_collapse: Option<Rect>,
@@ -57,9 +77,14 @@ pub struct Layout {
     pub rail_scroll_used: f32,
     pub content: Rect,
     pub list_header_hits: Vec<(SortColumn, Rect)>,
+    /// Items viewport for the active view (list rows or grid cells area).
     pub list_area: Rect,
     pub row_first: usize,
+    /// Number of visible list rows or grid rows.
     pub visible_rows: usize,
+    /// Grid column count (1 in list view).
+    pub grid_cols: usize,
+    pub grid_cell_w: f32,
     pub scrollbar_track: Option<Rect>,
     pub scrollbar_thumb: Option<Rect>,
     pub inspector: Option<Rect>,
@@ -71,6 +96,7 @@ pub struct Layout {
     pub inspector_overlay: bool,
     pub rail_docked: bool,
     pub inspector_docked: bool,
+    pub menu: Option<MenuLayout>,
 }
 
 pub struct Frame {
@@ -84,11 +110,16 @@ impl Layout {
             viewport,
             topbar: Rect::new(0.0, 0.0, 0.0, 0.0),
             back: Rect::new(0.0, 0.0, 0.0, 0.0),
+            forward: Rect::new(0.0, 0.0, 0.0, 0.0),
             up: Rect::new(0.0, 0.0, 0.0, 0.0),
             refresh: None,
             rail_toggle: None,
             inspector_toggle: Rect::new(0.0, 0.0, 0.0, 0.0),
+            view_list: Rect::new(0.0, 0.0, 0.0, 0.0),
+            view_grid: Rect::new(0.0, 0.0, 0.0, 0.0),
+            hidden_toggle: Rect::new(0.0, 0.0, 0.0, 0.0),
             breadcrumb: Rect::new(0.0, 0.0, 0.0, 0.0),
+            path_edit_active: false,
             crumbs: Vec::new(),
             rail: None,
             rail_collapse: None,
@@ -101,6 +132,8 @@ impl Layout {
             list_area: Rect::new(0.0, 0.0, 0.0, 0.0),
             row_first: 0,
             visible_rows: 1,
+            grid_cols: 1,
+            grid_cell_w: 180.0,
             scrollbar_track: None,
             scrollbar_thumb: None,
             inspector: None,
@@ -112,23 +145,94 @@ impl Layout {
             inspector_overlay: false,
             rail_docked: false,
             inspector_docked: false,
+            menu: None,
         }
     }
 
-    /// Row index at a logical y inside the visible list area.
-    pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
-        if !self.list_area.contains(x, y) || self.visible_rows == 0 {
+    /// Maximum number of items visible at once in the current view.
+    pub fn visible_item_capacity(&self, state: &AppState) -> usize {
+        match state.view {
+            ViewMode::List => self.visible_rows,
+            ViewMode::Grid => self.visible_rows.max(1) * self.grid_cols.max(1),
+        }
+    }
+
+    /// Visible position under a logical point in the items area.
+    pub fn item_at(&self, state: &AppState, x: f32, y: f32) -> Option<usize> {
+        let visible_len = state.dir.visible_len();
+        if visible_len == 0 || !self.list_area.contains(x, y) {
             return None;
         }
-        let offset = ((y - self.list_area.y) / ROW_HEIGHT).floor();
-        if offset < 0.0 {
+        let offset_y = y - self.list_area.y;
+        if offset_y < 0.0 {
             return None;
         }
-        let offset = offset as usize;
-        if offset >= self.visible_rows {
+        match state.view {
+            ViewMode::List => {
+                let row = (offset_y / ROW_HEIGHT).floor() as usize;
+                if row >= self.visible_rows {
+                    return None;
+                }
+                let pos = self.row_first + row;
+                (pos < visible_len).then_some(pos)
+            }
+            ViewMode::Grid => {
+                let row = (offset_y / GRID_ROW_HEIGHT).floor() as usize;
+                if row >= self.visible_rows {
+                    return None;
+                }
+                if offset_y - row as f32 * GRID_ROW_HEIGHT > GRID_CARD_H {
+                    return None;
+                }
+                let pitch = self.grid_cell_w + GRID_GAP;
+                let col = ((x - self.list_area.x) / pitch).floor();
+                if col < 0.0 || col as usize >= self.grid_cols {
+                    return None;
+                }
+                let col = col as usize;
+                let left = self.list_area.x + col as f32 * pitch;
+                if x > left + self.grid_cell_w {
+                    return None;
+                }
+                let pos = (self.row_first + row) * self.grid_cols + col;
+                (pos < visible_len).then_some(pos)
+            }
+        }
+    }
+
+    /// Slot rectangle (logical) for a visible position in the current view.
+    pub fn item_rect(&self, state: &AppState, pos: usize) -> Option<Rect> {
+        if pos >= state.dir.visible_len() {
             return None;
         }
-        Some(self.row_first + offset)
+        match state.view {
+            ViewMode::List => {
+                let row = pos.checked_sub(self.row_first)?;
+                if row >= self.visible_rows {
+                    return None;
+                }
+                Some(Rect::new(
+                    self.list_area.x,
+                    self.list_area.y + row as f32 * ROW_HEIGHT,
+                    self.list_area.w,
+                    ROW_HEIGHT,
+                ))
+            }
+            ViewMode::Grid => {
+                let cols = self.grid_cols.max(1);
+                let row = pos / cols;
+                let col = pos % cols;
+                if row < self.row_first || row >= self.row_first + self.visible_rows {
+                    return None;
+                }
+                Some(Rect::new(
+                    self.list_area.x + col as f32 * (self.grid_cell_w + GRID_GAP),
+                    self.list_area.y + (row - self.row_first) as f32 * GRID_ROW_HEIGHT,
+                    self.grid_cell_w,
+                    GRID_CARD_H,
+                ))
+            }
+        }
     }
 
     pub fn rail_max_scroll(&self) -> f32 {
@@ -177,10 +281,6 @@ fn build_crumb_defs(home: &Path, current: &Path) -> Vec<CrumbDef> {
                 });
             }
         }
-        if defs.len() == 1 {
-            // `current` was home with a trailing slash or `.`; already handled.
-            return defs;
-        }
         return defs;
     }
     // Outside the home directory: start at the filesystem root.
@@ -212,16 +312,49 @@ pub fn parent_path(path: &Path) -> Option<&Path> {
 // ---------------------------------------------------------------------------
 
 /// Resolve a logical position to an interactive target using the layout from
-/// the last built frame.
+/// the last built frame. An open context menu is modal for left clicks.
 pub fn hit_test(layout: &Layout, state: &AppState, x: f32, y: f32) -> Option<Target> {
+    hit_test_inner(layout, state, x, y, true)
+}
+
+/// Hit test ignoring an open menu (used for right-click retargeting).
+pub fn hit_test_base(layout: &Layout, state: &AppState, x: f32, y: f32) -> Option<Target> {
+    hit_test_inner(layout, state, x, y, false)
+}
+
+fn hit_test_inner(
+    layout: &Layout,
+    state: &AppState,
+    x: f32,
+    y: f32,
+    include_menu: bool,
+) -> Option<Target> {
+    if include_menu && let Some(menu) = &layout.menu {
+        for (index, rect) in menu.items.iter().enumerate() {
+            if rect.contains(x, y) {
+                return Some(Target::MenuItem(index));
+            }
+        }
+        return Some(Target::CloseMenu);
+    }
+
     // Top bar controls remain active even while a drawer is open.
     if layout.inspector_toggle.contains(x, y) {
         return Some(Target::InspectorToggle);
+    }
+    if layout.hidden_toggle.contains(x, y) {
+        return Some(Target::HiddenToggle);
     }
     if let Some(rect) = layout.refresh
         && rect.contains(x, y)
     {
         return Some(Target::Refresh);
+    }
+    if layout.view_list.contains(x, y) {
+        return Some(Target::ViewList);
+    }
+    if layout.view_grid.contains(x, y) {
+        return Some(Target::ViewGrid);
     }
     if let Some(rect) = layout.rail_toggle
         && rect.contains(x, y)
@@ -231,23 +364,23 @@ pub fn hit_test(layout: &Layout, state: &AppState, x: f32, y: f32) -> Option<Tar
     if layout.back.contains(x, y) && !state.back.is_empty() {
         return Some(Target::Back);
     }
+    if layout.forward.contains(x, y) && !state.forward.is_empty() {
+        return Some(Target::Forward);
+    }
     if layout.up.contains(x, y) && state.dir.path.parent().is_some() {
         return Some(Target::Up);
     }
-    for crumb in &layout.crumbs {
+    for (index, crumb) in layout.crumbs.iter().enumerate() {
         if crumb.rect.contains(x, y) {
-            let index = layout
-                .crumbs
-                .iter()
-                .position(|c| c.rect == crumb.rect)
-                .unwrap_or(0);
             return Some(Target::Crumb(index));
         }
+    }
+    if !layout.path_edit_active && layout.breadcrumb.contains(x, y) {
+        return Some(Target::EditPath);
     }
 
     let any_overlay = layout.rail_overlay || layout.inspector_overlay;
     if any_overlay {
-        // Drawers sit above the scrim; the scrim sits above the content.
         if let Some(inspector) = layout.inspector
             && inspector.contains(x, y)
         {
@@ -308,23 +441,20 @@ pub fn hit_test(layout: &Layout, state: &AppState, x: f32, y: f32) -> Option<Tar
         }
         return None;
     }
-    // Content header sort columns.
+    // List sort headers.
     for (col, rect) in &layout.list_header_hits {
         if rect.contains(x, y) {
             return Some(Target::Sort(*col));
         }
     }
-    // Scrollbar track takes precedence over the row beneath it.
+    // Scrollbar track takes precedence over the item beneath it.
     if let Some(track) = layout.scrollbar_track
         && track.contains(x, y)
     {
         return Some(Target::ScrollbarTrack);
     }
-    // Visible rows.
-    if let Some(index) = layout.row_at(x, y)
-        && index < state.dir.entries.len()
-    {
-        return Some(Target::Row(index));
+    if let Some(pos) = layout.item_at(state, x, y) {
+        return Some(Target::Item(pos));
     }
     None
 }
@@ -360,11 +490,13 @@ impl<'a> Builder<'a> {
         (w, h)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn button(
         &mut self,
         layer: &mut Layer,
         rect: Rect,
         icon: IconId,
+        icon_size: f32,
         enabled: bool,
         active: bool,
         hovered: bool,
@@ -389,7 +521,7 @@ impl<'a> Builder<'a> {
         } else {
             p.panel_border
         };
-        let mut prim = RectPrim::solid(rect, 11.0, fill).border(1.0, border);
+        let mut prim = RectPrim::solid(rect, 10.0, fill).border(1.0, border);
         if active {
             prim = prim.glow(3.0, p.selection_glow, 0.25);
         }
@@ -403,13 +535,12 @@ impl<'a> Builder<'a> {
         } else {
             Rgba::opaque(p.text_secondary)
         };
-        let size = 20.0;
         layer.icon(
             Rect::new(
-                rect.center_x() - size * 0.5,
-                rect.center_y() - size * 0.5,
-                size,
-                size,
+                rect.center_x() - icon_size * 0.5,
+                rect.center_y() - icon_size * 0.5,
+                icon_size,
+                icon_size,
             ),
             icon,
             tint,
@@ -421,9 +552,20 @@ impl<'a> Builder<'a> {
         let p = self.p;
         let w = layout.viewport.0;
         let topbar = layout.topbar;
+        let tight = w < TIGHT_BELOW;
+        let compact = w < COMPACT_BELOW;
+        let (btn_w, btn_h, gap, icon_size) = if tight {
+            (32.0, 32.0, 4.0, 16.0)
+        } else if compact {
+            (36.0, 34.0, 6.0, 18.0)
+        } else {
+            (42.0, 40.0, 8.0, 20.0)
+        };
+        let btn_y = topbar.center_y() - btn_h * 0.5;
+
         let logo_rect = Rect::new(topbar.x + 6.0, topbar.center_y() - 17.0, 34.0, 34.0);
         layer.icon(logo_rect, IconId::Logo, Rgba::opaque(WHITE));
-        let show_brand_text = w >= 640.0;
+        let show_brand_text = w >= BRAND_TEXT_MIN;
         let mut brand_right = logo_rect.right();
         if show_brand_text {
             let style = TextStyle::sans(19.5, 700).tracked(0.085);
@@ -433,7 +575,7 @@ impl<'a> Builder<'a> {
             brand_right = bx + shaped.width;
             layer.text(shaped, bx, by, Rgba::opaque(p.text));
         }
-        let divider_x = brand_right + 16.0;
+        let divider_x = brand_right + 14.0;
         layer.rect(
             RectPrim::solid(
                 Rect::new(divider_x, topbar.center_y() - 13.0, 1.0, 26.0),
@@ -443,80 +585,215 @@ impl<'a> Builder<'a> {
             .fill_alpha(0.8),
         );
 
-        let btn_y = topbar.center_y() - 20.0;
         let mut x = divider_x + 12.0;
         let rail_docked = layout.rail_docked;
         if !rail_docked {
-            let r = Rect::new(x, btn_y, 42.0, 40.0);
+            let r = Rect::new(x, btn_y, btn_w, btn_h);
             layout.rail_toggle = Some(r);
             self.button(
                 layer,
                 r,
                 IconId::PanelLeft,
+                icon_size,
                 true,
                 layout.rail_docked || layout.rail_overlay,
                 s.hover == Some(Target::RailToggle),
             );
-            x = r.right() + 8.0;
+            x = r.right() + gap;
         } else {
             layout.rail_toggle = None;
         }
-        layout.back = Rect::new(x, btn_y, 42.0, 40.0);
+        layout.back = Rect::new(x, btn_y, btn_w, btn_h);
         self.button(
             layer,
             layout.back,
             IconId::ArrowLeft,
+            icon_size,
             !s.back.is_empty(),
             false,
             s.hover == Some(Target::Back),
         );
-        x = layout.back.right() + 8.0;
-        layout.up = Rect::new(x, btn_y, 42.0, 40.0);
+        x = layout.back.right() + gap;
+        layout.forward = Rect::new(x, btn_y, btn_w, btn_h);
+        self.button(
+            layer,
+            layout.forward,
+            IconId::ArrowRight,
+            icon_size,
+            !s.forward.is_empty(),
+            false,
+            s.hover == Some(Target::Forward),
+        );
+        x = layout.forward.right() + gap;
+        layout.up = Rect::new(x, btn_y, btn_w, btn_h);
         self.button(
             layer,
             layout.up,
             IconId::ArrowUp,
+            icon_size,
             s.dir.path.parent().is_some(),
             false,
             s.hover == Some(Target::Up),
         );
         x = layout.up.right() + 12.0;
 
-        // Right-aligned toggles.
-        let inspector_rect = Rect::new(topbar.right() - 8.0 - 42.0, btn_y, 42.0, 40.0);
+        // Right-aligned controls, laid out from the right edge inwards.
+        let mut right = topbar.right() - 8.0;
+        let inspector_rect = Rect::new(right - btn_w, btn_y, btn_w, btn_h);
         layout.inspector_toggle = inspector_rect;
         self.button(
             layer,
             inspector_rect,
             IconId::PanelRight,
+            icon_size,
             true,
             layout.inspector_docked || layout.inspector_overlay,
             s.hover == Some(Target::InspectorToggle),
         );
-        let mut right_limit = inspector_rect.x;
-        if w >= 680.0 {
-            let refresh_rect = Rect::new(inspector_rect.x - 8.0 - 42.0, btn_y, 42.0, 40.0);
+        right = inspector_rect.x - gap;
+
+        let hidden_rect = Rect::new(right - btn_w, btn_y, btn_w, btn_h);
+        layout.hidden_toggle = hidden_rect;
+        self.button(
+            layer,
+            hidden_rect,
+            if s.show_hidden {
+                IconId::Eye
+            } else {
+                IconId::EyeOff
+            },
+            icon_size,
+            true,
+            s.show_hidden,
+            s.hover == Some(Target::HiddenToggle),
+        );
+        right = hidden_rect.x - gap;
+
+        if w >= REFRESH_BUTTON_MIN {
+            let refresh_rect = Rect::new(right - btn_w, btn_y, btn_w, btn_h);
             layout.refresh = Some(refresh_rect);
             self.button(
                 layer,
                 refresh_rect,
                 IconId::Refresh,
+                icon_size,
                 true,
                 false,
                 s.hover == Some(Target::Refresh),
             );
-            right_limit = refresh_rect.x;
+            right = refresh_rect.x - gap;
         } else {
             layout.refresh = None;
         }
-        let pill_w = (right_limit - 12.0 - x).max(40.0);
+
+        // Functional list/grid toggle group.
+        let grid_rect = Rect::new(right - btn_w, btn_y, btn_w, btn_h);
+        let list_rect = Rect::new(grid_rect.x - 4.0 - btn_w, btn_y, btn_w, btn_h);
+        layout.view_list = list_rect;
+        layout.view_grid = grid_rect;
+        self.button(
+            layer,
+            list_rect,
+            IconId::List,
+            icon_size,
+            true,
+            s.view == ViewMode::List,
+            s.hover == Some(Target::ViewList),
+        );
+        self.button(
+            layer,
+            grid_rect,
+            IconId::Grid,
+            icon_size,
+            true,
+            s.view == ViewMode::Grid,
+            s.hover == Some(Target::ViewGrid),
+        );
+        right = list_rect.x - gap;
+
+        let pill_w = (right - 12.0 - x).max(40.0);
         let pill = Rect::new(x, topbar.center_y() - 22.0, pill_w, 44.0);
         layout.breadcrumb = pill;
+        if s.path_edit.is_some() {
+            layout.path_edit_active = true;
+            self.draw_path_editor(layer, pill);
+        } else {
+            layout.path_edit_active = false;
+            layer.rect(
+                RectPrim::vertical(pill, 11.0, p.chip, p.chip.mix(p.panel, 0.55))
+                    .border(1.0, p.panel_border),
+            );
+            self.draw_crumbs(layer, layout);
+        }
+    }
+
+    fn draw_path_editor(&mut self, layer: &mut Layer, pill: Rect) {
+        let s = self.state;
+        let p = self.p;
+        let Some(edit) = &s.path_edit else {
+            return;
+        };
+        let border = if edit.error.is_some() {
+            p.error
+        } else {
+            p.accent_bright
+        };
         layer.rect(
-            RectPrim::vertical(pill, 11.0, p.chip, p.chip.mix(p.panel, 0.55))
-                .border(1.0, p.panel_border),
+            RectPrim::vertical(pill, 11.0, p.chip, p.chip.mix(p.panel, 0.35))
+                .border(1.4, border)
+                .glow(
+                    3.0,
+                    if edit.error.is_some() {
+                        p.error
+                    } else {
+                        p.selection_glow
+                    },
+                    0.22,
+                ),
         );
-        self.draw_crumbs(layer, layout);
+        let style = TextStyle::mono(13.0, 500);
+        let shaped = self.shape(&edit.text, style);
+        let inner = pill.inset(8.0, 4.0);
+        let full_w = shaped.width;
+        let prefix_w = if edit.cursor == 0 {
+            0.0
+        } else {
+            self.text.shape(&edit.text[..edit.cursor], style).width
+        };
+        let caret_w = 1.5;
+        let mut scroll = 0.0;
+        if prefix_w + caret_w + 6.0 > inner.w {
+            scroll = prefix_w + caret_w + 6.0 - inner.w;
+        }
+        if scroll > 0.0 {
+            let max_scroll = (full_w + 12.0 - inner.w).max(0.0);
+            scroll = scroll.min(max_scroll);
+        }
+        let ty = pill.center_y() - shaped.height * 0.5;
+        if edit.select_all && full_w > 0.0 {
+            let highlight = Rect::new(
+                (inner.x - scroll).max(inner.x),
+                pill.center_y() - 11.0,
+                (full_w + 4.0).min(inner.w),
+                22.0,
+            );
+            layer.rect(RectPrim::solid(highlight, 5.0, p.selection_left).fill_alpha(0.9));
+        }
+        let tx = inner.x - scroll;
+        layer.text_clipped(Arc::clone(&shaped), tx, ty, Rgba::opaque(p.text), inner);
+        let caret_x = tx + prefix_w;
+        if caret_x >= inner.x - 0.5 && caret_x <= inner.right() + 0.5 {
+            let cx = caret_x.clamp(inner.x, inner.right() - caret_w);
+            layer.rect(RectPrim::solid(
+                Rect::new(cx, pill.center_y() - 9.0, caret_w, 18.0),
+                0.75,
+                if edit.error.is_some() {
+                    p.error
+                } else {
+                    p.accent_bright
+                },
+            ));
+        }
     }
 
     fn draw_crumbs(&mut self, layer: &mut Layer, layout: &mut Layout) {
@@ -583,8 +860,6 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Sequence of items: either all kept crumbs separated by "/" or
-        // first crumb + "/" + "…" + "/" + trailing crumbs separated by "/".
         #[derive(Clone, Copy)]
         enum Item {
             Crumb(usize),
@@ -612,8 +887,6 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // If the sequence still exceeds the available width, truncate the
-        // active crumb's label to fit the remaining space.
         let fixed_w: f32 = items
             .iter()
             .map(|item| match item {
@@ -777,7 +1050,7 @@ impl<'a> Builder<'a> {
         let rx = rect.right() - 16.0 - right_shaped.width;
         let rty = rect.center_y() - right_shaped.height * 0.5;
         layer.text(right_shaped, rx, rty, Rgba::opaque(p.text_muted));
-        let left_style = TextStyle::sans(13.5, 500);
+        let left_style = TextStyle::sans(13.0, 500);
         let max_left = (rx - 20.0) - (rect.x + 42.0);
         let shaped = self.text.fit_line(&text, left_style, max_left.max(20.0));
         let lty = rect.center_y() - shaped.height * 0.5;
@@ -807,10 +1080,10 @@ impl<'a> Builder<'a> {
         layout.rail = Some(rect);
 
         // Header.
-        let title_style = TextStyle::sans(16.5, 700);
+        let title_style = TextStyle::sans(16.0, 700);
         let shaped = self.shape("Places", title_style);
-        layer.text(shaped, rect.x + 20.0, rect.y + 15.0, Rgba::opaque(p.text));
-        let collapse = Rect::new(rect.right() - 40.0, rect.y + 10.0, 30.0, 30.0);
+        layer.text(shaped, rect.x + 18.0, rect.y + 14.0, Rgba::opaque(p.text));
+        let collapse = Rect::new(rect.right() - 38.0, rect.y + 9.0, 28.0, 28.0);
         layout.rail_collapse = Some(collapse);
         let hovered = s.hover == Some(Target::RailCollapse);
         if hovered {
@@ -818,10 +1091,10 @@ impl<'a> Builder<'a> {
         }
         layer.icon(
             Rect::new(
-                collapse.center_x() - 8.5,
-                collapse.center_y() - 8.5,
-                17.0,
-                17.0,
+                collapse.center_x() - 8.0,
+                collapse.center_y() - 8.0,
+                16.0,
+                16.0,
             ),
             if overlay {
                 IconId::X
@@ -854,12 +1127,12 @@ impl<'a> Builder<'a> {
             }
         }
         let row_height = |row: &Row| match row {
-            Row::Section(_) => 26.0,
-            Row::Divider => 14.0,
-            Row::Place(_) => 38.0,
+            Row::Section(_) => 24.0,
+            Row::Divider => 12.0,
+            Row::Place(_) => 36.0,
         };
         let content_h: f32 = rows.iter().map(row_height).sum();
-        let area_y = rect.y + 52.0;
+        let area_y = rect.y + 50.0;
         let area_h = (rect.bottom() - 8.0 - area_y).max(0.0);
         let max_scroll = (content_h - area_h).max(0.0);
         let scroll = s.rail_scroll.clamp(0.0, max_scroll);
@@ -867,6 +1140,7 @@ impl<'a> Builder<'a> {
         layout.rail_content_h = content_h;
         layout.rail_scroll_used = scroll;
 
+        let active_place = active_place_index(&s.places, &s.dir.path);
         let mut y = area_y - scroll;
         for row in rows {
             let h = row_height(&row);
@@ -874,20 +1148,20 @@ impl<'a> Builder<'a> {
             match row {
                 Row::Section(label) => {
                     if visible {
-                        let style = TextStyle::sans(11.0, 700).tracked(0.06);
+                        let style = TextStyle::sans(10.5, 700).tracked(0.06);
                         let shaped = self.shape(label, style);
-                        let ty = (y + 8.0).max(area_y + 2.0);
+                        let ty = (y + 7.0).max(area_y + 2.0);
                         if ty + shaped.height <= area_y + area_h + 0.5 {
-                            layer.text(shaped, rect.x + 20.0, ty, Rgba::opaque(p.text_muted));
+                            layer.text(shaped, rect.x + 18.0, ty, Rgba::opaque(p.text_muted));
                         }
                     }
                 }
                 Row::Divider => {
                     if visible {
-                        let ly = (y + 7.0).max(area_y + 1.0);
+                        let ly = (y + 6.0).max(area_y + 1.0);
                         layer.rect(
                             RectPrim::solid(
-                                Rect::new(rect.x + 16.0, ly, rect.w - 32.0, 1.0),
+                                Rect::new(rect.x + 14.0, ly, rect.w - 28.0, 1.0),
                                 0.5,
                                 p.row_separator,
                             )
@@ -896,17 +1170,17 @@ impl<'a> Builder<'a> {
                     }
                 }
                 Row::Place(index) => {
-                    let item = Rect::new(rect.x + 8.0, y + 2.0, rect.w - 16.0, 36.0);
+                    let item = Rect::new(rect.x + 8.0, y + 2.0, rect.w - 16.0, 34.0);
                     if visible && item.y >= area_y - 0.5 && item.bottom() <= area_y + area_h + 0.5 {
                         let place = &s.places[index];
-                        let active = active_place_index(&s.places, &s.dir.path) == Some(index);
+                        let active = active_place == Some(index);
                         let hovered = s.hover == Some(Target::RailItem(index));
                         let cursor = s.focus == FocusRegion::Rail && s.rail_cursor == index;
                         if active {
                             layer.rect(
                                 RectPrim::filled(
                                     item,
-                                    10.0,
+                                    9.0,
                                     Fill::Horizontal(
                                         Rgba::opaque(p.selection_left),
                                         Rgba::opaque(p.selection_right),
@@ -916,7 +1190,7 @@ impl<'a> Builder<'a> {
                                 .glow(2.5, p.selection_glow, 0.22),
                             );
                         } else if hovered || cursor {
-                            let mut prim = RectPrim::solid(item, 10.0, p.row_hover);
+                            let mut prim = RectPrim::solid(item, 9.0, p.row_hover);
                             if cursor {
                                 prim = prim.border(1.0, p.accent_bright);
                             }
@@ -924,7 +1198,7 @@ impl<'a> Builder<'a> {
                         }
                         let icon = place_icon(place.id);
                         layer.icon(
-                            Rect::new(item.x + 10.0, item.center_y() - 10.0, 20.0, 20.0),
+                            Rect::new(item.x + 10.0, item.center_y() - 9.0, 18.0, 18.0),
                             icon,
                             if active {
                                 Rgba::opaque(p.selection_text)
@@ -934,8 +1208,8 @@ impl<'a> Builder<'a> {
                                 Rgba::opaque(p.text_secondary)
                             },
                         );
-                        let label_style = TextStyle::sans(14.5, 500);
-                        let label = self.text.fit_line(&place.label, label_style, item.w - 70.0);
+                        let label_style = TextStyle::sans(14.0, 500);
+                        let label = self.text.fit_line(&place.label, label_style, item.w - 64.0);
                         let color = if active {
                             Rgba::opaque(p.selection_text)
                         } else {
@@ -943,13 +1217,13 @@ impl<'a> Builder<'a> {
                         };
                         layer.text(
                             label,
-                            item.x + 40.0,
-                            item.center_y() - 22.0 * 0.5 - 1.0,
+                            item.x + 36.0,
+                            item.center_y() - 19.0 * 0.5 - 1.0,
                             color,
                         );
                         if active {
                             layer.rect(RectPrim::solid(
-                                Rect::new(item.right() - 20.0, item.center_y() - 3.0, 6.0, 6.0),
+                                Rect::new(item.right() - 18.0, item.center_y() - 3.0, 6.0, 6.0),
                                 3.0,
                                 p.accent_bright,
                             ));
@@ -974,14 +1248,14 @@ impl<'a> Builder<'a> {
         layer.rect(self.panel_base(rect, overlay, false));
         layout.inspector = Some(rect);
 
-        let btn = Rect::new(rect.right() - 42.0, rect.y + 10.0, 32.0, 32.0);
+        let btn = Rect::new(rect.right() - 40.0, rect.y + 9.0, 30.0, 30.0);
         layout.inspector_collapse = Some(btn);
         let hovered = s.hover == Some(Target::InspectorCollapse);
         if hovered {
             layer.rect(RectPrim::solid(btn, 8.0, p.button_hover));
         }
         layer.icon(
-            Rect::new(btn.center_x() - 8.5, btn.center_y() - 8.5, 17.0, 17.0),
+            Rect::new(btn.center_x() - 8.0, btn.center_y() - 8.0, 16.0, 16.0),
             if overlay {
                 IconId::X
             } else {
@@ -990,15 +1264,21 @@ impl<'a> Builder<'a> {
             Rgba::opaque(if hovered { p.text } else { p.text_secondary }),
         );
 
-        let px = rect.x + 18.0;
-        let content_w = rect.w - 36.0;
+        let px = rect.x + 16.0;
+        let content_w = rect.w - 32.0;
+        let summary = s.dir.selection_summary;
         let selected = s.dir.selected_entry();
 
+        if summary.count > 1 {
+            self.draw_inspector_multi(layer, rect, px, content_w, summary);
+            return;
+        }
+
         // Large dimensional icon.
-        let icon_size = 92.0;
+        let icon_size = 84.0;
         let icon_rect = Rect::new(
             rect.center_x() - icon_size * 0.5,
-            rect.y + 44.0,
+            rect.y + 40.0,
             icon_size,
             icon_size,
         );
@@ -1019,14 +1299,14 @@ impl<'a> Builder<'a> {
             && entry.kind == EntryKind::Symlink
         {
             let badge = Rect::new(
-                icon_rect.right() - 30.0,
-                icon_rect.bottom() - 28.0,
-                26.0,
-                26.0,
+                icon_rect.right() - 28.0,
+                icon_rect.bottom() - 26.0,
+                24.0,
+                24.0,
             );
-            layer.rect(RectPrim::solid(badge, 13.0, p.panel).border(1.0, p.panel_border_strong));
+            layer.rect(RectPrim::solid(badge, 12.0, p.panel).border(1.0, p.panel_border_strong));
             layer.icon(
-                Rect::new(badge.x + 5.5, badge.y + 5.5, 15.0, 15.0),
+                Rect::new(badge.x + 5.0, badge.y + 5.0, 14.0, 14.0),
                 IconId::Symlink,
                 Rgba::opaque(p.accent_bright),
             );
@@ -1037,15 +1317,15 @@ impl<'a> Builder<'a> {
             Some(entry) => (entry.display_name(), entry.kind_label.to_string()),
             None => (folder_title(&s.dir.path, &s.home), "Folder".to_string()),
         };
-        let title_style = TextStyle::sans(18.0, 700);
+        let title_style = TextStyle::sans(17.0, 700);
         let title_shaped =
             self.text
                 .shape_in_width(&title, title_style, content_w, TextAlign::Center, 2);
-        let mut y = icon_rect.bottom() + 14.0;
+        let mut y = icon_rect.bottom() + 12.0;
         let title_h = title_shaped.height;
         layer.text(title_shaped, px, y, Rgba::opaque(p.text));
-        y += title_h + 4.0;
-        let sub_style = TextStyle::sans(13.5, 500);
+        y += title_h + 3.0;
+        let sub_style = TextStyle::sans(13.0, 500);
         let (_sw, sub_h) = self.draw_text_centered(
             layer,
             &subtitle,
@@ -1054,30 +1334,28 @@ impl<'a> Builder<'a> {
             rect.center_x(),
             y,
         );
-        y += sub_h + 16.0;
+        y += sub_h + 14.0;
         layer.rect(
             RectPrim::solid(Rect::new(px, y, content_w, 1.0), 0.5, p.row_separator)
                 .fill_alpha(0.95),
         );
-        y += 13.0;
+        y += 11.0;
 
         // Metadata rows.
         let rows: Vec<(String, String, Rgba)> = self.inspector_rows(selected);
-        let label_style = TextStyle::sans(13.0, 500);
-        let value_style = TextStyle::mono(12.5, 500);
-        let label_w = 86.0;
+        let label_style = TextStyle::sans(12.5, 500);
+        let value_style = TextStyle::mono(12.0, 500);
         let value_x = px + 92.0;
         let value_w = (px + content_w - value_x).max(40.0);
-        let _ = label_w;
         for (label, value, color) in rows {
-            if y + 28.0 > rect.bottom() - 8.0 {
+            if y + 26.0 > rect.bottom() - 8.0 {
                 break;
             }
             let lshaped = self.shape(&label, label_style);
             let vshaped =
                 self.text
                     .shape_in_width(&value, value_style, value_w, TextAlign::Left, 2);
-            let row_h = lshaped.height.max(vshaped.height) + 14.0;
+            let row_h = lshaped.height.max(vshaped.height) + 12.0;
             if y + row_h > rect.bottom() - 8.0 {
                 break;
             }
@@ -1085,11 +1363,11 @@ impl<'a> Builder<'a> {
             layer.text(vshaped, value_x, y, color);
             layer.rect(
                 RectPrim::solid(
-                    Rect::new(px, y + row_h - 5.0, content_w, 1.0),
+                    Rect::new(px, y + row_h - 4.0, content_w, 1.0),
                     0.5,
                     p.row_separator,
                 )
-                .fill_alpha(0.45),
+                .fill_alpha(0.4),
             );
             y += row_h;
         }
@@ -1101,6 +1379,149 @@ impl<'a> Builder<'a> {
             if y + shaped.height + 8.0 < rect.bottom() - 10.0 {
                 layer.text(shaped, px, y + 8.0, Rgba::opaque(p.text_muted));
             }
+        }
+    }
+
+    fn draw_inspector_multi(
+        &mut self,
+        layer: &mut Layer,
+        rect: Rect,
+        px: f32,
+        content_w: f32,
+        summary: SelectionSummary,
+    ) {
+        let s = self.state;
+        let p = self.p;
+        let icon_size = 64.0;
+        let icon_rect = Rect::new(
+            rect.center_x() - icon_size * 0.5,
+            rect.y + 46.0,
+            icon_size,
+            icon_size,
+        );
+        layer.icon(icon_rect, IconId::Layers, Rgba::opaque(p.accent_bright));
+        let title = format!(
+            "{} {} selected",
+            summary.count,
+            if summary.count == 1 { "item" } else { "items" }
+        );
+        let title_style = TextStyle::sans(17.0, 700);
+        let title_shaped =
+            self.text
+                .shape_in_width(&title, title_style, content_w, TextAlign::Center, 2);
+        let mut y = icon_rect.bottom() + 12.0;
+        let title_h = title_shaped.height;
+        layer.text(title_shaped, px, y, Rgba::opaque(p.text));
+        y += title_h + 3.0;
+        let sub_style = TextStyle::sans(13.0, 500);
+        let (_sw, sub_h) = self.draw_text_centered(
+            layer,
+            "Multiple selection",
+            sub_style,
+            Rgba::opaque(p.text_secondary),
+            rect.center_x(),
+            y,
+        );
+        y += sub_h + 14.0;
+        layer.rect(
+            RectPrim::solid(Rect::new(px, y, content_w, 1.0), 0.5, p.row_separator)
+                .fill_alpha(0.95),
+        );
+        y += 11.0;
+
+        let normal = Rgba::opaque(p.text);
+        let muted = Rgba::opaque(p.text_secondary);
+        let mut kinds = Vec::new();
+        if summary.directories > 0 {
+            kinds.push(format!(
+                "{} {}",
+                summary.directories,
+                if summary.directories == 1 {
+                    "folder"
+                } else {
+                    "folders"
+                }
+            ));
+        }
+        if summary.files > 0 {
+            kinds.push(format!(
+                "{} {}",
+                summary.files,
+                if summary.files == 1 { "file" } else { "files" }
+            ));
+        }
+        if summary.symlinks > 0 {
+            kinds.push(format!(
+                "{} {}",
+                summary.symlinks,
+                if summary.symlinks == 1 {
+                    "symlink"
+                } else {
+                    "symlinks"
+                }
+            ));
+        }
+        if summary.others > 0 {
+            kinds.push(format!(
+                "{} {}",
+                summary.others,
+                if summary.others == 1 {
+                    "other"
+                } else {
+                    "others"
+                }
+            ));
+        }
+        let size = if summary.files == 0 {
+            ("—".to_string(), muted)
+        } else {
+            let mut text = format_size_detail(summary.file_bytes);
+            if summary.unknown_files > 0 {
+                text.push_str(&format!(" + {} unknown", summary.unknown_files));
+            }
+            (text, normal)
+        };
+        let rows: Vec<(String, String, Rgba)> = vec![
+            ("Kinds".to_string(), kinds.join(" · "), normal),
+            (
+                "Location".to_string(),
+                display_path(&s.dir.path, Some(&s.home)),
+                normal,
+            ),
+            ("File size".to_string(), size.0, size.1),
+            (
+                "Selected".to_string(),
+                format!("{} of {} visible", summary.count, s.dir.visible_len()),
+                normal,
+            ),
+        ];
+        let label_style = TextStyle::sans(12.5, 500);
+        let value_style = TextStyle::mono(12.0, 500);
+        let value_x = px + 92.0;
+        let value_w = (px + content_w - value_x).max(40.0);
+        for (label, value, color) in rows {
+            if y + 26.0 > rect.bottom() - 8.0 {
+                break;
+            }
+            let lshaped = self.shape(&label, label_style);
+            let vshaped =
+                self.text
+                    .shape_in_width(&value, value_style, value_w, TextAlign::Left, 2);
+            let row_h = lshaped.height.max(vshaped.height) + 12.0;
+            if y + row_h > rect.bottom() - 8.0 {
+                break;
+            }
+            layer.text(lshaped, px, y + 1.0, Rgba::opaque(p.text_muted));
+            layer.text(vshaped, value_x, y, color);
+            layer.rect(
+                RectPrim::solid(
+                    Rect::new(px, y + row_h - 4.0, content_w, 1.0),
+                    0.5,
+                    p.row_separator,
+                )
+                .fill_alpha(0.4),
+            );
+            y += row_h;
         }
     }
 
@@ -1184,18 +1605,23 @@ impl<'a> Builder<'a> {
                         if s.dir.entries.is_empty() {
                             ("Counting…".to_string(), muted)
                         } else {
-                            (format!("{} items (counting…)", s.dir.entries.len()), muted)
+                            (format!("{} items (counting…)", s.dir.visible_len()), muted)
                         }
                     }
                     DirStatus::Failed(_) => ("Unavailable".to_string(), muted),
                     DirStatus::Loaded => {
-                        let n = s.dir.entries.len();
-                        let word = if n == 1 {
+                        let visible = s.dir.visible_len();
+                        let hidden = s.dir.hidden_count;
+                        let word = if visible == 1 {
                             "1 item".to_string()
                         } else {
-                            format!("{n} items")
+                            format!("{visible} items")
                         };
-                        (word, normal)
+                        if !s.show_hidden && hidden > 0 {
+                            (format!("{word} · {hidden} hidden"), normal)
+                        } else {
+                            (word, normal)
+                        }
                     }
                 };
                 rows.push(("Items".to_string(), items.0, items.1));
@@ -1206,22 +1632,88 @@ impl<'a> Builder<'a> {
 
     fn draw_content(&mut self, layer: &mut Layer, layout: &mut Layout, rect: Rect) {
         let s = self.state;
-        let p = self.p;
         let focused = s.focus == FocusRegion::List;
         layer.rect(self.panel_base(rect, false, focused));
 
+        let visible_len = s.dir.visible_len();
+        match s.view {
+            ViewMode::List => self.draw_list_content(layer, layout, rect, visible_len),
+            ViewMode::Grid => self.draw_grid_content(layer, layout, rect, visible_len),
+        }
+
+        // Empty/loading/error/hidden-only states share one presentation.
+        let show_state = match &s.dir.status {
+            DirStatus::Failed(_) => true,
+            DirStatus::Loading => s.dir.entries.is_empty() || visible_len == 0,
+            DirStatus::Loaded => visible_len == 0,
+        };
+        if show_state {
+            layout.row_first = 0;
+            layout.visible_rows = 1;
+            layout.grid_cols = 1;
+            layout.scrollbar_track = None;
+            layout.scrollbar_thumb = None;
+            let top = match s.view {
+                ViewMode::List => rect.y + CONTENT_HEADER_H + 4.0,
+                ViewMode::Grid => rect.y + 12.0,
+            };
+            let bottom = rect.bottom() - 6.0;
+            self.draw_list_state(layer, rect, top, bottom);
+        }
+        // Silence unused warning when list header path not built in grid tests.
+        let _ = focused;
+    }
+
+    fn partial_banner(&mut self, layer: &mut Layer, rect: Rect, list_bottom: &mut f32) {
+        let Some(err) = &self.state.dir.partial_error else {
+            return;
+        };
+        let banner_h = 28.0;
+        let banner_y = *list_bottom - banner_h;
+        let banner = Rect::new(rect.x + 10.0, banner_y, rect.w - 20.0, banner_h);
+        let p = self.p;
+        layer.rect(
+            RectPrim::solid(banner, 8.0, p.error)
+                .fill_alpha(0.12)
+                .border_rgba(1.0, Rgba::new(p.error, 0.5)),
+        );
+        layer.icon(
+            Rect::new(banner.x + 9.0, banner.center_y() - 7.5, 15.0, 15.0),
+            IconId::Alert,
+            Rgba::opaque(p.error),
+        );
+        let style = TextStyle::sans(12.5, 500);
+        let text = format!("Stopped early: {}", err.message);
+        let shaped = self
+            .text
+            .fit_line(&text, style, (banner.w - 40.0).max(20.0));
+        let ty = banner.center_y() - shaped.height * 0.5;
+        layer.text(shaped, banner.x + 30.0, ty, Rgba::opaque(p.error));
+        *list_bottom = banner_y - 4.0;
+    }
+
+    fn draw_list_content(
+        &mut self,
+        layer: &mut Layer,
+        layout: &mut Layout,
+        rect: Rect,
+        visible_len: usize,
+    ) {
+        let s = self.state;
+        let p = self.p;
         let inner_x = rect.x + 8.0;
         let inner_w = (rect.w - 24.0).max(120.0);
-        let show_modified = inner_w >= 700.0;
-        let show_size = inner_w >= 520.0;
-        let show_type = inner_w >= 400.0;
-        let type_w = if show_type { 150.0 } else { 0.0 };
-        let mod_w = if show_modified { 172.0 } else { 0.0 };
-        let size_w = if show_size { 78.0 } else { 0.0 };
-        let name_w = (inner_w - type_w - mod_w - size_w).max(120.0);
-        let size_x = inner_x + name_w;
-        let mod_x = size_x + size_w;
+
+        let show_modified = inner_w >= 600.0;
+        let show_size = inner_w >= 460.0;
+        let show_type = inner_w >= 340.0;
+        let type_w = if show_type { 164.0 } else { 0.0 };
+        let mod_w = if show_modified { 148.0 } else { 0.0 };
+        let size_w = if show_size { 74.0 } else { 0.0 };
         let type_x = inner_x + inner_w - type_w;
+        let mod_x = if show_size { type_x - mod_w } else { type_x };
+        let size_x = inner_x + inner_w - type_w - mod_w - size_w;
+        let name_w = (inner_w - type_w - mod_w - size_w).max(120.0);
         let name_end = if show_size {
             size_x
         } else if show_modified {
@@ -1237,23 +1729,43 @@ impl<'a> Builder<'a> {
         header_cols.push((
             SortColumn::Name,
             "Name",
-            inner_x + 44.0,
-            name_w - 44.0,
+            inner_x + 40.0,
+            name_w - 40.0,
             inner_x,
         ));
         if show_size {
-            header_cols.push((SortColumn::Size, "Size", size_x, size_w, size_x));
+            header_cols.push((SortColumn::Size, "Size", size_x + 8.0, size_w - 8.0, size_x));
         }
         if show_modified {
-            header_cols.push((SortColumn::Modified, "Modified", mod_x, mod_w, mod_x));
+            header_cols.push((
+                SortColumn::Modified,
+                "Modified",
+                mod_x + 8.0,
+                mod_w - 8.0,
+                mod_x,
+            ));
         }
         if show_type {
-            header_cols.push((SortColumn::Type, "Type", type_x, type_w, type_x));
+            header_cols.push((SortColumn::Type, "Type", type_x + 8.0, type_w - 8.0, type_x));
+        }
+        // Subtle vertical separators in the header echo the Signature list
+        // mockup and keep the columns readable without heavy rules.
+        for sep_x in [size_x, mod_x, type_x] {
+            if sep_x > inner_x + 80.0 && sep_x < inner_x + inner_w - 20.0 {
+                layer.rect(
+                    RectPrim::solid(
+                        Rect::new(sep_x, rect.y + 10.0, 1.0, CONTENT_HEADER_H - 20.0),
+                        0.5,
+                        p.row_separator,
+                    )
+                    .fill_alpha(0.75),
+                );
+            }
         }
         let header_cy = rect.y + CONTENT_HEADER_H * 0.5;
         for (col, label, text_x, text_w, hit_x) in &header_cols {
             let active = s.dir.sort.column == *col;
-            let style = TextStyle::sans(13.0, if active { 700 } else { 500 });
+            let style = TextStyle::sans(12.5, if active { 700 } else { 500 });
             let shaped = self.text.fit_line(label, style, (*text_w).max(20.0));
             let color = if active {
                 Rgba::opaque(p.text)
@@ -1281,8 +1793,9 @@ impl<'a> Builder<'a> {
             } else {
                 *text_w
             };
-            let hit = Rect::new(*hit_x, rect.y, hit_w, CONTENT_HEADER_H);
-            layout.list_header_hits.push((*col, hit));
+            layout
+                .list_header_hits
+                .push((*col, Rect::new(*hit_x, rect.y, hit_w, CONTENT_HEADER_H)));
         }
         layer.rect(
             RectPrim::solid(
@@ -1293,47 +1806,23 @@ impl<'a> Builder<'a> {
             .fill_alpha(0.85),
         );
 
-        let list_y = rect.y + CONTENT_HEADER_H + 5.0;
+        let list_y = rect.y + CONTENT_HEADER_H + 4.0;
         let mut list_bottom = rect.bottom() - 6.0;
-
-        // Partial-error banner reserves a strip at the bottom of the panel.
-        if let Some(err) = &s.dir.partial_error {
-            let banner_h = 28.0;
-            let banner_y = list_bottom - banner_h;
-            let banner = Rect::new(rect.x + 10.0, banner_y, rect.w - 20.0, banner_h);
-            layer.rect(
-                RectPrim::solid(banner, 8.0, p.error)
-                    .fill_alpha(0.12)
-                    .border_rgba(1.0, Rgba::new(p.error, 0.5)),
-            );
-            layer.icon(
-                Rect::new(banner.x + 9.0, banner.center_y() - 7.5, 15.0, 15.0),
-                IconId::Alert,
-                Rgba::opaque(p.error),
-            );
-            let style = TextStyle::sans(12.5, 500);
-            let text = format!("Stopped early: {}", err.message);
-            let shaped = self
-                .text
-                .fit_line(&text, style, (banner.w - 40.0).max(20.0));
-            let bty = banner.center_y() - shaped.height * 0.5;
-            layer.text(shaped, banner.x + 30.0, bty, Rgba::opaque(p.error));
-            list_bottom = banner_y - 4.0;
-        }
-
+        self.partial_banner(layer, rect, &mut list_bottom);
         let list_h = (list_bottom - list_y).max(1.0);
         let visible_rows = ((list_h / ROW_HEIGHT).floor() as usize).max(1);
         layout.list_area = Rect::new(inner_x, list_y, inner_w, list_h);
         layout.visible_rows = visible_rows;
+        layout.grid_cols = 1;
+        layout.grid_cell_w = inner_w;
 
-        let n = s.dir.entries.len();
-        if n > 0 && !matches!(s.dir.status, DirStatus::Failed(_)) {
-            let max_first = n.saturating_sub(visible_rows);
+        if visible_len > 0 && !matches!(s.dir.status, DirStatus::Failed(_)) {
+            let max_first = visible_len.saturating_sub(visible_rows);
             let first = s.dir.scroll_row.min(max_first);
             layout.row_first = first;
-            let end = (first + visible_rows).min(n);
-            for index in first..end {
-                let y = list_y + (index - first) as f32 * ROW_HEIGHT;
+            let end = (first + visible_rows).min(visible_len);
+            for pos in first..end {
+                let y = list_y + (pos - first) as f32 * ROW_HEIGHT;
                 let columns = RowColumns {
                     name_end,
                     show_size,
@@ -1346,82 +1835,183 @@ impl<'a> Builder<'a> {
                     type_x,
                     type_w,
                 };
-                self.draw_row(
+                self.draw_list_row(
                     layer,
-                    index,
+                    pos,
                     Rect::new(inner_x, y, inner_w, ROW_HEIGHT),
                     &columns,
                 );
             }
-            // Scrollbar.
-            if n > visible_rows {
-                let track = Rect::new(
+            if visible_len > visible_rows {
+                self.draw_scrollbar(
+                    layer,
+                    layout,
                     rect.right() - 13.0,
                     list_y + 2.0,
-                    4.0,
                     (list_h - 4.0).max(10.0),
+                    first,
+                    visible_rows,
+                    visible_len,
                 );
-                let ratio = visible_rows as f32 / n as f32;
-                let thumb_h = (track.h * ratio).max(28.0).min(track.h);
-                let travel = (track.h - thumb_h).max(0.0);
-                let pos = if max_first > 0 {
-                    first as f32 / max_first as f32
-                } else {
-                    0.0
-                };
-                let thumb = Rect::new(track.x, track.y + travel * pos, track.w, thumb_h);
-                let hovered = s.hover == Some(Target::ScrollbarTrack);
-                layer.rect(RectPrim::solid(track, 2.0, p.scrollbar).fill_alpha(0.30));
-                layer.rect(RectPrim::solid(
-                    thumb,
-                    2.0,
-                    if hovered {
-                        p.scrollbar_hover
-                    } else {
-                        p.scrollbar
-                    },
-                ));
-                layout.scrollbar_track = Some(Rect::new(track.x - 5.0, track.y, 14.0, track.h));
-                layout.scrollbar_thumb = Some(thumb);
             }
-        } else {
-            layout.row_first = 0;
-            layout.visible_rows = 1;
-            self.draw_list_state(layer, rect, list_y, list_bottom);
         }
     }
 
-    fn draw_row(&mut self, layer: &mut Layer, index: usize, slot: Rect, columns: &RowColumns) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_scrollbar(
+        &mut self,
+        layer: &mut Layer,
+        layout: &mut Layout,
+        x: f32,
+        y: f32,
+        h: f32,
+        first: usize,
+        visible: usize,
+        total: usize,
+    ) {
+        let p = self.p;
+        let track = Rect::new(x, y, 4.0, h);
+        let max_first = total.saturating_sub(visible);
+        let ratio = visible as f32 / total.max(1) as f32;
+        let thumb_h = (track.h * ratio).max(28.0).min(track.h);
+        let travel = (track.h - thumb_h).max(0.0);
+        let pos = if max_first > 0 {
+            first as f32 / max_first as f32
+        } else {
+            0.0
+        };
+        let thumb = Rect::new(track.x, track.y + travel * pos, track.w, thumb_h);
+        let hovered = self.state.hover == Some(Target::ScrollbarTrack);
+        layer.rect(RectPrim::solid(track, 2.0, p.scrollbar).fill_alpha(0.30));
+        layer.rect(RectPrim::solid(
+            thumb,
+            2.0,
+            if hovered {
+                p.scrollbar_hover
+            } else {
+                p.scrollbar
+            },
+        ));
+        layout.scrollbar_track = Some(Rect::new(track.x - 5.0, track.y, 14.0, track.h));
+        layout.scrollbar_thumb = Some(thumb);
+    }
+
+    fn draw_grid_content(
+        &mut self,
+        layer: &mut Layer,
+        layout: &mut Layout,
+        rect: Rect,
+        visible_len: usize,
+    ) {
+        let s = self.state;
+        let grid_y = rect.y + 12.0;
+        let mut grid_bottom = rect.bottom() - 6.0;
+        self.partial_banner(layer, rect, &mut grid_bottom);
+        let grid_x = rect.x + 14.0;
+        let avail_w = (rect.w - 36.0).max(120.0);
+        let cols = (((avail_w + GRID_GAP) / (crate::state::GRID_MIN_CELL_W + GRID_GAP)).floor()
+            as usize)
+            .clamp(1, 8);
+        let cell_w = (avail_w - GRID_GAP * (cols.saturating_sub(1)) as f32) / cols as f32;
+        let grid_h = (grid_bottom - grid_y).max(1.0);
+        let visible_rows = ((grid_h / GRID_ROW_HEIGHT).floor() as usize).max(1);
+        layout.list_area = Rect::new(grid_x, grid_y, avail_w, grid_h);
+        layout.grid_cols = cols;
+        layout.grid_cell_w = cell_w;
+        layout.visible_rows = visible_rows;
+        layout.list_header_hits.clear();
+
+        if visible_len == 0 || matches!(s.dir.status, DirStatus::Failed(_)) {
+            return;
+        }
+        let total_rows = visible_len.div_ceil(cols);
+        let max_first = total_rows.saturating_sub(visible_rows);
+        let first = s.dir.scroll_row.min(max_first);
+        layout.row_first = first;
+        for row_off in 0..visible_rows {
+            let row = first + row_off;
+            if row >= total_rows {
+                break;
+            }
+            for col in 0..cols {
+                let pos = row * cols + col;
+                if pos >= visible_len {
+                    break;
+                }
+                let slot = Rect::new(
+                    grid_x + col as f32 * (cell_w + GRID_GAP),
+                    grid_y + row_off as f32 * GRID_ROW_HEIGHT,
+                    cell_w,
+                    GRID_CARD_H,
+                );
+                self.draw_grid_card(layer, pos, slot);
+            }
+        }
+        if total_rows > visible_rows {
+            self.draw_scrollbar(
+                layer,
+                layout,
+                rect.right() - 13.0,
+                grid_y + 2.0,
+                (grid_h - 4.0).max(10.0),
+                first,
+                visible_rows,
+                total_rows,
+            );
+        }
+    }
+
+    fn draw_grid_card(&mut self, layer: &mut Layer, pos: usize, slot: Rect) {
         let s = self.state;
         let p = self.p;
-        let entry = &s.dir.entries[index];
-        let row = Rect::new(slot.x, slot.y + 1.0, slot.w, ROW_HEIGHT - 2.0);
-        let selected = s.dir.selected_index == Some(index);
-        let hovered = s.hover == Some(Target::Row(index));
-        if selected {
+        let Some(entry) = s.dir.visible_entry(pos) else {
+            return;
+        };
+        let selected = s.dir.is_selected(&entry.name);
+        let primary = s.dir.is_primary(&entry.name);
+        let hovered = s.hover == Some(Target::Item(pos));
+        let card = slot.inset(2.0, 2.0);
+        if primary {
             layer.rect(
                 RectPrim::filled(
-                    row,
-                    9.0,
+                    card,
+                    12.0,
                     Fill::Horizontal(
-                        Rgba::opaque(p.selection_left),
-                        Rgba::opaque(p.selection_right),
+                        Rgba::new(p.selection_left, 0.88),
+                        Rgba::new(p.selection_right, 0.82),
                     ),
                 )
-                .border(1.0, p.selection_border)
-                .glow(3.0, p.selection_glow, 0.30),
+                .border(1.4, p.selection_border)
+                .glow(4.0, p.selection_glow, 0.38),
+            );
+        } else if selected {
+            layer.rect(
+                RectPrim::filled(
+                    card,
+                    12.0,
+                    Fill::Horizontal(
+                        Rgba::new(p.selection_left, 0.72),
+                        Rgba::new(p.selection_right, 0.62),
+                    ),
+                )
+                .border_rgba(1.3, Rgba::new(p.selection_border, 0.92)),
             );
         } else if hovered {
-            layer.rect(RectPrim::solid(row, 9.0, p.row_hover));
+            layer.rect(RectPrim::solid(card, 12.0, p.row_hover));
         }
 
-        // Icon + symlink badge.
+        let icon_size = 88.0;
+        let icon_rect = Rect::new(
+            slot.center_x() - icon_size * 0.5,
+            slot.y + 14.0,
+            icon_size,
+            icon_size,
+        );
         let icon = if entry.kind == EntryKind::Directory {
             IconId::Folder
         } else {
             IconId::File
         };
-        let icon_rect = Rect::new(row.x + 8.0, row.center_y() - 13.0, 26.0, 26.0);
         let tint = if entry.kind == EntryKind::Other {
             Rgba::new(p.text_muted, 1.0)
         } else if entry.meta.is_none() && entry.kind != EntryKind::Directory {
@@ -1432,10 +2022,112 @@ impl<'a> Builder<'a> {
         layer.icon(icon_rect, icon, tint);
         if entry.kind == EntryKind::Symlink {
             let badge = Rect::new(
-                icon_rect.right() - 11.0,
-                icon_rect.bottom() - 11.0,
-                15.0,
-                15.0,
+                icon_rect.right() - 24.0,
+                icon_rect.bottom() - 24.0,
+                26.0,
+                26.0,
+            );
+            layer.rect(RectPrim::solid(badge, 13.0, p.panel).border(1.0, p.panel_border_strong));
+            layer.icon(
+                Rect::new(badge.x + 6.0, badge.y + 6.0, 14.0, 14.0),
+                IconId::Symlink,
+                Rgba::opaque(if selected {
+                    p.selection_text
+                } else {
+                    p.accent_bright
+                }),
+            );
+        }
+
+        let name_style = TextStyle::sans(13.5, if primary { 500 } else { 400 });
+        let name = entry.display_name();
+        let max_w = (slot.w - 20.0).max(24.0);
+        let shaped = self
+            .text
+            .shape_in_width(&name, name_style, max_w, TextAlign::Center, 2);
+        let name_y = icon_rect.bottom() + 9.0;
+        let color = if selected {
+            Rgba::opaque(p.selection_text)
+        } else {
+            Rgba::opaque(p.text)
+        };
+        layer.text(shaped, slot.x + 10.0, name_y, color);
+        if selected && s.dir.selected_count() > 1 {
+            let badge = Rect::new(card.right() - 24.0, card.y + 8.0, 18.0, 18.0);
+            layer.rect(RectPrim::solid(badge, 9.0, p.selection_left));
+            layer.icon(
+                Rect::new(badge.x + 3.5, badge.y + 3.5, 11.0, 11.0),
+                IconId::Check,
+                Rgba::opaque(p.selection_text),
+            );
+        }
+    }
+
+    fn draw_list_row(&mut self, layer: &mut Layer, pos: usize, slot: Rect, columns: &RowColumns) {
+        let s = self.state;
+        let p = self.p;
+        let Some(entry) = s.dir.visible_entry(pos) else {
+            return;
+        };
+        let row = Rect::new(slot.x, slot.y + 1.0, slot.w, ROW_HEIGHT - 2.0);
+        let selected = s.dir.is_selected(&entry.name);
+        let primary = s.dir.is_primary(&entry.name);
+        let hovered = s.hover == Some(Target::Item(pos));
+        if primary {
+            layer.rect(
+                RectPrim::filled(
+                    row,
+                    8.0,
+                    Fill::Horizontal(
+                        Rgba::opaque(p.selection_left),
+                        Rgba::opaque(p.selection_right),
+                    ),
+                )
+                .border(1.0, p.selection_border)
+                .glow(2.5, p.selection_glow, 0.28),
+            );
+        } else if selected {
+            layer.rect(
+                RectPrim::filled(
+                    row,
+                    8.0,
+                    Fill::Horizontal(
+                        Rgba::new(p.selection_left, 0.86),
+                        Rgba::new(p.selection_right, 0.78),
+                    ),
+                )
+                .border_rgba(1.2, Rgba::new(p.selection_border, 0.82)),
+            );
+        } else if hovered {
+            layer.rect(RectPrim::solid(row, 8.0, p.row_hover));
+        }
+
+        let icon = if entry.kind == EntryKind::Directory {
+            IconId::Folder
+        } else {
+            IconId::File
+        };
+        let icon_size = 24.0;
+        let icon_rect = Rect::new(
+            row.x + 8.0,
+            row.center_y() - icon_size * 0.5,
+            icon_size,
+            icon_size,
+        );
+        let tint = if entry.kind == EntryKind::Other {
+            Rgba::new(p.text_muted, 1.0)
+        } else if entry.meta.is_none() && entry.kind != EntryKind::Directory {
+            Rgba::new(WHITE, 0.58)
+        } else {
+            Rgba::opaque(WHITE)
+        };
+        layer.icon(icon_rect, icon, tint);
+        if entry.kind == EntryKind::Symlink {
+            let badge = Rect::new(
+                icon_rect.right() - 10.0,
+                icon_rect.bottom() - 10.0,
+                13.0,
+                13.0,
             );
             layer.icon(
                 badge,
@@ -1449,9 +2141,9 @@ impl<'a> Builder<'a> {
         }
 
         // Name.
-        let name_style = TextStyle::sans(15.0, if selected { 500 } else { 400 });
+        let name_style = TextStyle::sans(14.5, if primary { 500 } else { 400 });
         let name = entry.display_name();
-        let name_x = row.x + 44.0;
+        let name_x = row.x + 40.0;
         let name_max = (columns.name_end - 10.0) - name_x;
         let shaped = self.text.fit_line(&name, name_style, name_max.max(12.0));
         let name_color = if selected {
@@ -1481,9 +2173,9 @@ impl<'a> Builder<'a> {
                     None => ("Unknown".to_string(), true),
                 },
             };
-            let style = TextStyle::mono(13.0, 500);
-            let shaped = self.text.fit_line(&text, style, columns.size_w - 4.0);
-            let x = columns.size_x + columns.size_w - shaped.width - 4.0;
+            let style = TextStyle::mono(12.5, 500);
+            let shaped = self.text.fit_line(&text, style, columns.size_w - 12.0);
+            let x = columns.size_x + columns.size_w - shaped.width - 10.0;
             let sty = row.center_y() - shaped.height * 0.5;
             layer.text(shaped, x, sty, meta_color(unknown));
         }
@@ -1494,20 +2186,20 @@ impl<'a> Builder<'a> {
                 Some(text) => (text, false),
                 None => ("Unknown".to_string(), true),
             };
-            let style = TextStyle::mono(12.5, 500);
-            let shaped = self.text.fit_line(&text, style, columns.mod_w - 8.0);
+            let style = TextStyle::mono(12.0, 500);
+            let shaped = self.text.fit_line(&text, style, columns.mod_w - 16.0);
             let mty = row.center_y() - shaped.height * 0.5;
-            layer.text(shaped, columns.mod_x, mty, meta_color(unknown));
+            layer.text(shaped, columns.mod_x + 8.0, mty, meta_color(unknown));
         }
 
         // Type / kind.
         if columns.show_type {
-            let style = TextStyle::sans(13.5, 400);
+            let style = TextStyle::sans(13.0, 400);
             let shaped = self
                 .text
-                .fit_line(entry.kind_label, style, columns.type_w - 8.0);
+                .fit_line(entry.kind_label, style, columns.type_w - 16.0);
             let tty = row.center_y() - shaped.height * 0.5;
-            layer.text(shaped, columns.type_x, tty, meta_color(false));
+            layer.text(shaped, columns.type_x + 8.0, tty, meta_color(false));
         }
 
         if !selected {
@@ -1517,7 +2209,7 @@ impl<'a> Builder<'a> {
                     0.5,
                     p.row_separator,
                 )
-                .fill_alpha(0.5),
+                .fill_alpha(0.45),
             );
         }
     }
@@ -1533,6 +2225,7 @@ impl<'a> Builder<'a> {
         enum Kind<'a> {
             Loading,
             Error(&'a ScanError),
+            HiddenOnly,
             Empty,
         }
         let kind = match &s.dir.status {
@@ -1540,44 +2233,43 @@ impl<'a> Builder<'a> {
             DirStatus::Loading => Kind::Loading,
             DirStatus::Loaded => match (&s.dir.partial_error, s.dir.entries.is_empty()) {
                 (Some(err), true) => Kind::Error(err),
-                _ => Kind::Empty,
+                _ if s.dir.entries.is_empty() => Kind::Empty,
+                _ => Kind::HiddenOnly,
             },
         };
 
-        // Pre-shape texts to measure the block for vertical centering.
-        let title_style = TextStyle::sans(17.5, 700);
-        let body_style = TextStyle::sans(13.5, 400);
-        let mono_style = TextStyle::mono(12.5, 500);
-        let detail_style = TextStyle::mono(12.0, 400);
+        let title_style = TextStyle::sans(17.0, 700);
+        let body_style = TextStyle::sans(13.0, 400);
+        let mono_style = TextStyle::mono(12.0, 500);
+        let detail_style = TextStyle::mono(11.5, 400);
 
         match kind {
             Kind::Loading => {
-                let title = "Loading folder…";
-                let body = "Reading directory entries";
-                let icon_size = 60.0;
+                let icon_size = 54.0;
                 let gap = 12.0;
-                let title_shape = self.shape(title, TextStyle::sans(16.0, 500));
-                let body_shape = self.shape(body, TextStyle::mono(12.0, 500));
-                let total = icon_size + gap + title_shape.height + 2.0 + body_shape.height;
+                let t_style = TextStyle::sans(15.5, 500);
+                let b_style = TextStyle::mono(11.5, 500);
+                let title_shaped = self.shape("Loading folder…", t_style);
+                let body_shaped = self.shape("Reading directory entries", b_style);
+                let total = icon_size + gap + title_shaped.height + 2.0 + body_shaped.height;
                 let y0 = center_y - total * 0.5;
                 layer.icon(
                     Rect::new(center_x - icon_size * 0.5, y0, icon_size, icon_size),
                     IconId::Folder,
                     Rgba::new(WHITE, 0.45),
                 );
-                let t = TextStyle::sans(16.0, 500);
-                let shaped = self.shape(title, t);
+                let shaped = self.shape("Loading folder…", t_style);
                 layer.text(
                     shaped.clone(),
                     center_x - shaped.width * 0.5,
                     y0 + icon_size + gap,
                     Rgba::opaque(p.text_secondary),
                 );
-                let shaped = self.shape(body, TextStyle::mono(12.0, 500));
+                let shaped = self.shape("Reading directory entries", b_style);
                 layer.text(
                     shaped.clone(),
                     center_x - shaped.width * 0.5,
-                    y0 + icon_size + gap + title_shape.height + 2.0,
+                    y0 + icon_size + gap + title_shaped.height + 2.0,
                     Rgba::opaque(p.text_muted),
                 );
             }
@@ -1591,37 +2283,43 @@ impl<'a> Builder<'a> {
                 let body_shaped = if body_shaped.width <= area_w - 20.0 {
                     body_shaped
                 } else {
-                    self.shape_in_wrap(err.detail(), body_style, area_w - 20.0)
+                    self.text.shape_in_width(
+                        err.detail(),
+                        body_style,
+                        area_w - 20.0,
+                        TextAlign::Center,
+                        2,
+                    )
                 };
                 let path_text = display_path(&s.dir.path, Some(&s.home));
                 let path_shaped = self.text.fit_line(&path_text, mono_style, area_w - 40.0);
                 let raw_shaped = self
                     .text
                     .fit_line(&err.message, detail_style, area_w - 40.0);
-                let icon_size = 44.0;
+                let icon_size = 40.0;
                 let total = icon_size
-                    + 14.0
+                    + 12.0
                     + title_shaped.height
-                    + 6.0
+                    + 5.0
                     + body_shaped.height
                     + 8.0
                     + path_shaped.height
                     + 2.0
                     + raw_shaped.height;
-                let mut y = (center_y - total * 0.5).max(top + 12.0);
+                let mut y = (center_y - total * 0.5).max(top + 10.0);
                 layer.icon(
                     Rect::new(center_x - icon_size * 0.5, y, icon_size, icon_size),
                     icon,
                     Rgba::opaque(p.error),
                 );
-                y += icon_size + 14.0;
+                y += icon_size + 12.0;
                 layer.text(
                     title_shaped.clone(),
                     center_x - title_shaped.width * 0.5,
                     y,
                     Rgba::opaque(p.error),
                 );
-                y += title_shaped.height + 6.0;
+                y += title_shaped.height + 5.0;
                 layer.text(
                     body_shaped.clone(),
                     center_x - body_shaped.width * 0.5,
@@ -1643,8 +2341,40 @@ impl<'a> Builder<'a> {
                     Rgba::opaque(p.text_faint),
                 );
             }
+            Kind::HiddenOnly => {
+                let icon_size = 54.0;
+                let hidden = s.dir.hidden_count;
+                let title = "No visible items";
+                let body = format!(
+                    "{hidden} hidden {} · press Ctrl+H or use the eye toggle",
+                    if hidden == 1 { "item" } else { "items" }
+                );
+                let title_shaped = self.shape(title, title_style);
+                let body_shaped = self.text.fit_line(&body, body_style, area_w - 30.0);
+                let total = icon_size + 12.0 + title_shaped.height + 4.0 + body_shaped.height;
+                let y0 = center_y - total * 0.5;
+                layer.icon(
+                    Rect::new(center_x - icon_size * 0.5, y0, icon_size, icon_size),
+                    IconId::EyeOff,
+                    Rgba::new(p.text_muted, 0.9),
+                );
+                let mut y = y0 + icon_size + 12.0;
+                layer.text(
+                    title_shaped.clone(),
+                    center_x - title_shaped.width * 0.5,
+                    y,
+                    Rgba::opaque(p.text),
+                );
+                y += title_shaped.height + 4.0;
+                layer.text(
+                    body_shaped.clone(),
+                    center_x - body_shaped.width * 0.5,
+                    y,
+                    Rgba::opaque(p.text_secondary),
+                );
+            }
             Kind::Empty => {
-                let icon_size = 60.0;
+                let icon_size = 54.0;
                 let title = "This folder is empty";
                 let body = "There are no items here.";
                 let path_text = display_path(&s.dir.path, Some(&s.home));
@@ -1652,7 +2382,7 @@ impl<'a> Builder<'a> {
                 let body_shaped = self.shape(body, body_style);
                 let path_shaped = self.text.fit_line(&path_text, mono_style, area_w - 40.0);
                 let total = icon_size
-                    + 14.0
+                    + 12.0
                     + title_shaped.height
                     + 4.0
                     + body_shaped.height
@@ -1664,7 +2394,7 @@ impl<'a> Builder<'a> {
                     IconId::Folder,
                     Rgba::new(WHITE, 0.72),
                 );
-                let mut y = y0 + icon_size + 14.0;
+                let mut y = y0 + icon_size + 12.0;
                 layer.text(
                     title_shaped.clone(),
                     center_x - title_shaped.width * 0.5,
@@ -1687,11 +2417,6 @@ impl<'a> Builder<'a> {
                 );
             }
         }
-    }
-
-    fn shape_in_wrap(&mut self, text: &str, style: TextStyle, width: f32) -> Arc<ShapedText> {
-        self.text
-            .shape_in_width(text, style, width, TextAlign::Center, 2)
     }
 
     fn draw_toast_and_dnd(&mut self, layer: &mut Layer, layout: &mut Layout) {
@@ -1746,6 +2471,67 @@ impl<'a> Builder<'a> {
             layer.text(shaped, pill.x + 36.0, tty, Rgba::opaque(p.text));
         }
     }
+
+    fn draw_menu(&mut self, layer: &mut Layer, layout: &mut Layout) {
+        let s = self.state;
+        let p = self.p;
+        let Some(menu) = &s.menu else {
+            return;
+        };
+        if menu.items.is_empty() {
+            return;
+        }
+        let label_style = TextStyle::sans(13.0, 500);
+        let mut max_label = 0.0f32;
+        for item in &menu.items {
+            max_label = max_label.max(self.shape(&item.label, label_style).width);
+        }
+        let vw = layout.viewport.0;
+        let vh = layout.viewport.1;
+        let width = (max_label + 16.0 + 8.0 + 24.0).max(192.0).min(vw - 16.0);
+        let height = menu.items.len() as f32 * MENU_ITEM_H + MENU_PAD * 2.0;
+        let x = menu.anchor.0.clamp(8.0, (vw - width - 8.0).max(8.0));
+        let y = menu.anchor.1.clamp(8.0, (vh - height - 8.0).max(8.0));
+        let panel = Rect::new(x, y, width, height);
+        layer.rect(
+            RectPrim::vertical(panel, 10.0, p.panel, p.panel_bottom)
+                .border(1.0, p.panel_border_strong)
+                .glow(20.0, p.shadow, 0.68),
+        );
+        let mut item_rects = Vec::with_capacity(menu.items.len());
+        for (index, item) in menu.items.iter().enumerate() {
+            let rect = Rect::new(
+                panel.x + MENU_PAD,
+                panel.y + MENU_PAD + index as f32 * MENU_ITEM_H,
+                panel.w - MENU_PAD * 2.0,
+                MENU_ITEM_H,
+            );
+            let hovered = menu.hovered == Some(index) || s.hover == Some(Target::MenuItem(index));
+            if hovered {
+                layer.rect(RectPrim::solid(rect, 6.0, p.button_hover));
+            }
+            layer.icon(
+                Rect::new(rect.x + 8.0, rect.center_y() - 8.0, 16.0, 16.0),
+                item.icon,
+                Rgba::opaque(if hovered { p.accent_bright } else { p.text }),
+            );
+            let shaped = self
+                .text
+                .fit_line(&item.label, label_style, (rect.w - 40.0).max(20.0));
+            let ty = rect.center_y() - shaped.height * 0.5;
+            layer.text(
+                shaped,
+                rect.x + 32.0,
+                ty,
+                Rgba::opaque(if hovered { p.accent_bright } else { p.text }),
+            );
+            item_rects.push(rect);
+        }
+        layout.menu = Some(MenuLayout {
+            rect: panel,
+            items: item_rects,
+        });
+    }
 }
 
 struct RowColumns {
@@ -1768,6 +2554,9 @@ enum StatusTone {
 }
 
 fn status_summary(s: &AppState) -> (String, StatusTone) {
+    if let Some(err) = s.path_edit.as_ref().and_then(|edit| edit.error.as_deref()) {
+        return (format!("Invalid path: {err}"), StatusTone::Error);
+    }
     match &s.dir.status {
         DirStatus::Failed(err) => (
             format!(
@@ -1778,31 +2567,44 @@ fn status_summary(s: &AppState) -> (String, StatusTone) {
             StatusTone::Error,
         ),
         DirStatus::Loading => {
-            let n = s.dir.entries.len();
+            let n = s.dir.visible_len();
             if n == 0 {
                 ("Loading…".to_string(), StatusTone::Normal)
             } else {
-                (format!("{} items · counting…", n), StatusTone::Normal)
+                (format!("{n} items · counting…"), StatusTone::Normal)
             }
         }
         DirStatus::Loaded => {
-            let n = s.dir.entries.len();
-            let items = if n == 1 {
+            let visible = s.dir.visible_len();
+            let hidden = s.dir.hidden_count;
+            let items = if visible == 1 {
                 "1 item".to_string()
             } else {
-                format!("{n} items")
+                format!("{visible} items")
             };
+            let mut base = items;
+            if !s.show_hidden && hidden > 0 {
+                base.push_str(&format!(" · {hidden} hidden"));
+            }
             if let Some(err) = &s.dir.partial_error {
                 (
-                    format!("{items} · stopped: {}", err.message),
+                    format!("{base} · stopped: {}", err.message),
                     StatusTone::Warning,
                 )
-            } else if n == 0 {
+            } else if visible == 0 && s.dir.entries.is_empty() {
                 ("Empty folder".to_string(), StatusTone::Normal)
-            } else if s.dir.selected_index.is_some() {
-                (format!("{items} · 1 selected"), StatusTone::Normal)
+            } else if visible == 0 && hidden > 0 {
+                (
+                    format!("No visible items · {hidden} hidden"),
+                    StatusTone::Normal,
+                )
             } else {
-                (items, StatusTone::Normal)
+                let selected = s.dir.selected_count();
+                if selected > 0 {
+                    (format!("{base} · {selected} selected"), StatusTone::Normal)
+                } else {
+                    (base, StatusTone::Normal)
+                }
             }
         }
     }
@@ -1931,20 +2733,40 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
         b.draw_toast_and_dnd(layer, &mut layout);
     }
 
+    if state.menu.is_some() && state.menu.as_ref().is_some_and(|m| !m.items.is_empty()) {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        b.draw_menu(layer, &mut layout);
+    }
+
     Frame { scene, layout }
 }
+
+/// Exposed for tests/tooling: renderer-ready text shape check for path editor
+/// caret measurement uses the same TextEngine API as the app.
+#[allow(dead_code)]
+fn _path_edit_type_anchor(_: &PathEdit) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fs::places::{Place, PlaceId};
     use crate::fs::{Entry, EntryMeta};
-    use crate::state::{DirState, DirStatus};
+    use crate::state::{AppState, ContextMenuState, DirState, DirStatus};
     use crate::theme::Theme;
     use std::ffi::OsString;
 
     fn palette() -> Palette {
         Palette::signature_dark()
+    }
+
+    fn test_theme() -> Theme {
+        Theme {
+            palette: palette(),
+            origin: crate::theme::ThemeOrigin::Fallback {
+                reason: "test".into(),
+            },
+        }
     }
 
     fn state_with(entries: Vec<Entry>, viewport: (f32, f32)) -> AppState {
@@ -1968,25 +2790,16 @@ mod tests {
         let mut state = AppState::new(
             PathBuf::from("/home/tester"),
             places,
-            Theme {
-                palette: palette(),
-                origin: crate::theme::ThemeOrigin::Fallback {
-                    reason: "test".into(),
-                },
-            },
+            test_theme(),
             PathBuf::from("/home/tester/Projects/zet-files"),
         );
         state.viewport = viewport;
         let mut dir = DirState::new(PathBuf::from("/home/tester/Projects/zet-files"));
-        dir.entries = entries;
         dir.status = DirStatus::Loaded;
-        dir.select_index(entries_len_hack(&dir));
+        dir.generation = 1;
+        dir.append_entries(entries);
         state.dir = dir;
         state
-    }
-
-    fn entries_len_hack(_dir: &DirState) -> Option<usize> {
-        None
     }
 
     fn sample_entries(n: usize) -> Vec<Entry> {
@@ -2019,7 +2832,7 @@ mod tests {
     }
 
     #[test]
-    fn wide_layout_docks_rail_and_inspector_without_overlap() {
+    fn wide_layout_docks_compact_panels_without_overlap() {
         let state = state_with(sample_entries(10), (1440.0, 900.0));
         let mut text = TextEngine::new();
         let frame = build_frame(&state, &mut text, (1440.0, 900.0));
@@ -2034,10 +2847,25 @@ mod tests {
         assert!(rail.y > l.topbar.bottom() && rail.bottom() < l.status.y);
         assert!(l.refresh.is_some());
         assert!(
-            l.visible_rows >= 8,
+            l.content.w > 800.0,
+            "compact side panels leave a generous center: {}",
+            l.content.w
+        );
+        assert!(
+            l.visible_rows >= 10,
             "wide list shows rows: {}",
             l.visible_rows
         );
+        // Full tiling of header controls: back, forward, up, breadcrumb, right controls.
+        assert!(l.back.right() <= l.forward.x);
+        assert!(l.forward.right() <= l.up.x);
+        assert!(l.up.right() < l.breadcrumb.x);
+        assert!(l.breadcrumb.right() < l.view_list.x);
+        assert!(l.view_list.right() < l.view_grid.x);
+        assert!(l.view_grid.right() < l.refresh.unwrap().x);
+        assert!(l.refresh.unwrap().right() < l.hidden_toggle.x);
+        assert!(l.hidden_toggle.right() < l.inspector_toggle.x);
+        assert!(l.inspector_toggle.right() <= 1440.0);
     }
 
     #[test]
@@ -2054,25 +2882,62 @@ mod tests {
         assert!(l.rail_toggle.is_some(), "rail accessible via toggle");
         assert!((l.content.x - OUTER).abs() < 0.01);
         assert!((l.content.right() - (760.0 - OUTER)).abs() < 0.01);
-        assert!(l.visible_rows >= 12);
-        // Every interactive rect stays inside the window.
+        assert!(
+            l.refresh.is_none(),
+            "refresh hidden below 900 to preserve path space"
+        );
+        assert!(
+            l.visible_rows >= 14,
+            "compact rows show more items: {}",
+            l.visible_rows
+        );
+        // Every interactive rect stays inside the window and no horizontal
+        // header controls overlap.
         for r in [
             l.back,
+            l.forward,
             l.up,
             l.inspector_toggle,
+            l.hidden_toggle,
+            l.view_list,
+            l.view_grid,
             l.breadcrumb,
-            l.refresh.unwrap_or(l.breadcrumb),
             l.content,
             l.status,
         ] {
             assert!(
-                r.x >= 0.0 && r.y >= 0.0 && r.right() <= 760.01 && r.bottom() <= 860.01,
+                r.x >= 0.0
+                    && r.y >= 0.0
+                    && r.right() <= 760.01
+                    && r.bottom() <= 860.01
+                    && r.w > 0.0,
                 "{r:?}"
             );
         }
-        assert!(l.back.right() < l.up.x || l.back.y != l.up.y || true);
-        assert!(l.refresh.is_none() || l.refresh.unwrap().right() < l.inspector_toggle.x);
-        assert!(l.breadcrumb.right() < l.inspector_toggle.x);
+        assert!(
+            l.breadcrumb.w >= 180.0,
+            "breadcrumb keeps usable width: {}",
+            l.breadcrumb.w
+        );
+        assert!(l.back.right() <= l.forward.x, "back/forward never overlap");
+        assert!(l.forward.right() <= l.up.x, "forward/up never overlap");
+        assert!(l.up.right() < l.breadcrumb.x, "up before breadcrumb");
+        assert!(
+            l.breadcrumb.right() < l.view_list.x,
+            "breadcrumb before view toggles"
+        );
+        assert!(
+            l.view_list.right() <= l.view_grid.x,
+            "view toggles never overlap"
+        );
+        assert!(
+            l.view_grid.right() < l.hidden_toggle.x,
+            "view toggles before hidden toggle"
+        );
+        assert!(
+            l.hidden_toggle.right() <= l.inspector_toggle.x,
+            "hidden before inspector"
+        );
         assert!(!l.crumbs.is_empty());
         // Open drawers as overlays over the content.
         state.rail_overlay = true;
@@ -2095,35 +2960,113 @@ mod tests {
         let frame = build_frame(&state, &mut text, (560.0, 600.0));
         let l = &frame.layout;
         assert!(l.rail_toggle.is_some());
+        assert!(l.refresh.is_none());
         assert!(l.back.x >= 0.0);
-        assert!(l.back.right() <= l.up.x);
+        assert!(l.back.right() <= l.forward.x);
+        assert!(l.forward.right() <= l.up.x);
         assert!(
             l.up.right() <= l.breadcrumb.x,
             "up {:?} pill {:?}",
             l.up,
             l.breadcrumb
         );
-        assert!(l.breadcrumb.right() <= l.inspector_toggle.x);
+        assert!(
+            l.breadcrumb.w >= 120.0,
+            "breadcrumb width {}",
+            l.breadcrumb.w
+        );
+        assert!(l.breadcrumb.right() <= l.view_list.x);
+        assert!(l.view_list.right() <= l.view_grid.x);
+        assert!(l.view_grid.right() <= l.hidden_toggle.x);
+        assert!(l.hidden_toggle.right() <= l.inspector_toggle.x);
         assert!(l.inspector_toggle.right() <= 560.0);
         assert!(l.status.bottom() <= 600.0);
         assert!(l.content.bottom() <= l.status.y);
+        // List columns prioritize Name, Size, Type at this width.
+        assert!(!l.list_header_hits.is_empty());
+        let cols: Vec<SortColumn> = l.list_header_hits.iter().map(|(c, _)| *c).collect();
+        assert!(cols.contains(&SortColumn::Name));
+        assert!(cols.contains(&SortColumn::Type));
+        assert!(!cols.contains(&SortColumn::Modified));
     }
 
     #[test]
-    fn virtualization_builds_only_visible_rows() {
-        let state = state_with(sample_entries(100_000), (1440.0, 900.0));
+    fn grid_layout_adapts_columns_and_virtualizes_100k_entries() {
+        let mut state = state_with(sample_entries(100_000), (1440.0, 900.0));
+        state.view = ViewMode::Grid;
         let mut text = TextEngine::new();
         let frame = build_frame(&state, &mut text, (1440.0, 900.0));
         let l = &frame.layout;
-        assert!(l.visible_rows < 30, "visible rows {}", l.visible_rows);
-        // Text primitives are proportional to visible rows, never entry count.
+        assert!(l.grid_cols >= 3 && l.grid_cols <= 6, "cols {}", l.grid_cols);
+        assert!(l.visible_rows >= 3, "visible grid rows {}", l.visible_rows);
+        assert!(l.list_header_hits.is_empty(), "grid has no table header");
+        assert!(l.visible_item_capacity(&state) < 60);
         let texts = frame.scene.layers[0].texts.len();
-        assert!(texts < 200, "text primitives {} for 100k entries", texts);
-        assert!(frame.scene.layers[0].rects.len() < 400);
+        assert!(
+            texts < 260,
+            "text primitives {} for 100k grid entries",
+            texts
+        );
+        assert!(frame.scene.layers[0].rects.len() < 500);
+
+        // Grid cells are hit-testable and gap space is not a row target.
+        let cell_rect = l.item_rect(&state, 0).expect("cell 0 rect");
+        assert_eq!(
+            hit_test(l, &state, cell_rect.center_x(), cell_rect.center_y()),
+            Some(Target::Item(0))
+        );
+        let second = l.item_rect(&state, 1).expect("cell 1");
+        assert_eq!(
+            hit_test(l, &state, second.center_x(), second.center_y()),
+            Some(Target::Item(1))
+        );
+        let gap_x = cell_rect.right() + GRID_GAP * 0.5;
+        assert_eq!(hit_test(l, &state, gap_x, cell_rect.center_y()), None);
+
+        // Narrow grid reflows to fewer columns and remains inside the window.
+        let mut narrow = state_with(sample_entries(24), (760.0, 860.0));
+        narrow.view = ViewMode::Grid;
+        let frame = build_frame(&narrow, &mut text, (760.0, 860.0));
+        let nl = &frame.layout;
+        assert!(
+            nl.grid_cols >= 3 && nl.grid_cols <= 4,
+            "narrow cols {}",
+            nl.grid_cols
+        );
+        assert!(nl.list_area.right() <= 760.0 - OUTER);
+        assert!(nl.list_area.bottom() <= nl.status.y);
     }
 
     #[test]
-    fn empty_loading_error_states_are_distinct_scenes() {
+    fn view_toggle_preserves_directory_selection_and_sort() {
+        let mut state = state_with(sample_entries(20), (1440.0, 900.0));
+        state.dir.select_single(Some(3));
+        state.dir.toggle_select(5);
+        state.dir.sort = crate::fs::SortSpec {
+            column: SortColumn::Size,
+            descending: true,
+        };
+        state.view = ViewMode::Grid;
+        let mut text = TextEngine::new();
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        assert!(frame.layout.grid_cols >= 3);
+        assert_eq!(state.dir.selected_count(), 2);
+        assert_eq!(state.dir.primary_pos, Some(5));
+        assert_eq!(
+            state.dir.sort,
+            crate::fs::SortSpec {
+                column: SortColumn::Size,
+                descending: true
+            }
+        );
+        state.view = ViewMode::List;
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        assert!(!frame.layout.list_header_hits.is_empty());
+        assert_eq!(state.dir.selected_count(), 2);
+    }
+
+    #[test]
+    fn empty_hidden_loading_and_error_states_are_distinct_scenes() {
         let mut text = TextEngine::new();
         let mut state = state_with(Vec::new(), (1440.0, 900.0));
         state.dir.status = DirStatus::Loaded;
@@ -2135,6 +3078,34 @@ mod tests {
             message: "Permission denied (os error 13)".into(),
         });
         let error = build_frame(&state, &mut text, (1440.0, 900.0));
+        let hidden = state_with(
+            vec![
+                Entry {
+                    name: OsString::from(".hidden"),
+                    kind: EntryKind::File,
+                    meta: Some(EntryMeta {
+                        len: 1,
+                        modified: None,
+                        mode: 0o644,
+                    }),
+                    kind_label: "File",
+                    link_target: None,
+                },
+                Entry {
+                    name: OsString::from("visible.txt"),
+                    kind: EntryKind::File,
+                    meta: Some(EntryMeta {
+                        len: 2,
+                        modified: None,
+                        mode: 0o644,
+                    }),
+                    kind_label: "Text document",
+                    link_target: None,
+                },
+            ],
+            (1440.0, 900.0),
+        );
+        let hidden_frame = build_frame(&hidden, &mut text, (1440.0, 900.0));
         let text_count = |f: &Frame| f.scene.layers[0].texts.len();
         assert_ne!(text_count(&empty), text_count(&loading));
         assert_ne!(text_count(&empty), text_count(&error));
@@ -2142,12 +3113,35 @@ mod tests {
         assert!(empty.layout.status_text.contains("Empty"));
         assert_eq!(loading.layout.status_text, "Loading…");
         assert!(error.layout.status_text.contains("Permission denied"));
+        assert!(hidden_frame.layout.status_text.contains("1 item"));
+        assert!(hidden_frame.layout.status_text.contains("1 hidden"));
+        // All-hidden directory shows a hidden-only state, not "empty".
+        let mut only_hidden = state_with(
+            vec![Entry {
+                name: OsString::from(".only"),
+                kind: EntryKind::File,
+                meta: None,
+                kind_label: "File",
+                link_target: None,
+            }],
+            (1440.0, 900.0),
+        );
+        only_hidden.dir.show_hidden = false;
+        only_hidden.show_hidden = false;
+        let only_hidden_frame = build_frame(&only_hidden, &mut text, (1440.0, 900.0));
+        assert!(
+            only_hidden_frame
+                .layout
+                .status_text
+                .contains("No visible items")
+        );
+        assert!(only_hidden_frame.layout.status_text.contains("hidden"));
     }
 
     #[test]
-    fn hit_testing_matches_controls_and_rows() {
+    fn hit_testing_matches_controls_menu_and_items() {
         let mut state = state_with(sample_entries(10), (1440.0, 900.0));
-        state.dir.select_index(Some(2));
+        state.dir.select_single(Some(2));
         let mut text = TextEngine::new();
         let frame = build_frame(&state, &mut text, (1440.0, 900.0));
         let l = &frame.layout;
@@ -2156,10 +3150,22 @@ mod tests {
             None,
             "back disabled without history"
         );
+        assert_eq!(
+            hit_test(l, &state, l.forward.center_x(), l.forward.center_y()),
+            None,
+            "forward disabled without history"
+        );
         state.back.push(PathBuf::from("/home/tester"));
+        state.forward.push(PathBuf::from("/home/tester/Documents"));
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        let l = &frame.layout;
         assert_eq!(
             hit_test(l, &state, l.back.center_x(), l.back.center_y()),
             Some(Target::Back)
+        );
+        assert_eq!(
+            hit_test(l, &state, l.forward.center_x(), l.forward.center_y()),
+            Some(Target::Forward)
         );
         assert_eq!(
             hit_test(l, &state, l.up.center_x(), l.up.center_y()),
@@ -2174,22 +3180,98 @@ mod tests {
             ),
             Some(Target::InspectorToggle)
         );
+        assert_eq!(
+            hit_test(
+                l,
+                &state,
+                l.hidden_toggle.center_x(),
+                l.hidden_toggle.center_y()
+            ),
+            Some(Target::HiddenToggle)
+        );
+        assert_eq!(
+            hit_test(l, &state, l.view_grid.center_x(), l.view_grid.center_y()),
+            Some(Target::ViewGrid)
+        );
+        assert_eq!(
+            hit_test(l, &state, l.view_list.center_x(), l.view_list.center_y()),
+            Some(Target::ViewList)
+        );
+        // Clicking breadcrumb background (past the last crumb) edits path.
+        let edit_x = (l
+            .crumbs
+            .last()
+            .map(|c| c.rect.right())
+            .unwrap_or(l.breadcrumb.x)
+            + l.breadcrumb.right())
+            * 0.5;
+        if edit_x
+            > l.crumbs
+                .last()
+                .map(|c| c.rect.right())
+                .unwrap_or(l.breadcrumb.x)
+                + 2.0
+        {
+            assert_eq!(
+                hit_test(l, &state, edit_x, l.breadcrumb.center_y()),
+                Some(Target::EditPath)
+            );
+        }
         let row_y = l.list_area.y + ROW_HEIGHT * 0.5;
         assert_eq!(
             hit_test(l, &state, l.list_area.x + 30.0, row_y),
-            Some(Target::Row(0))
+            Some(Target::Item(0))
         );
         let row2_y = l.list_area.y + ROW_HEIGHT * 2.5;
         assert_eq!(
             hit_test(l, &state, l.list_area.x + 30.0, row2_y),
-            Some(Target::Row(2))
+            Some(Target::Item(2))
         );
-        // Sorting header hit.
         let (col, rect) = l.list_header_hits[0];
         assert_eq!(col, SortColumn::Name);
         assert_eq!(
             hit_test(l, &state, rect.center_x(), rect.center_y()),
             Some(Target::Sort(SortColumn::Name))
         );
+
+        // Context menu modal hit testing.
+        state.menu = Some(ContextMenuState {
+            target: crate::state::MenuTarget::Empty,
+            anchor: (l.content.x + 40.0, l.content.y + 60.0),
+            items: crate::state::build_menu_items(&state, &crate::state::MenuTarget::Empty),
+            hovered: None,
+        });
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        let l = &frame.layout;
+        let menu = l.menu.as_ref().expect("menu layout");
+        assert_eq!(menu.items.len(), state.menu.as_ref().unwrap().items.len());
+        assert_eq!(
+            hit_test(
+                l,
+                &state,
+                menu.items[0].center_x(),
+                menu.items[0].center_y()
+            ),
+            Some(Target::MenuItem(0))
+        );
+        assert_eq!(
+            hit_test(l, &state, l.back.center_x(), l.back.center_y()),
+            Some(Target::CloseMenu),
+            "clicks outside an open menu close it first"
+        );
+    }
+
+    #[test]
+    fn path_editor_and_hidden_only_render_without_panics() {
+        let mut state = state_with(sample_entries(5), (1440.0, 900.0));
+        state.path_edit = Some(PathEdit::new("/home/tester/Projects/zet-files".to_string()));
+        let mut text = TextEngine::new();
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        assert!(frame.layout.path_edit_active);
+        assert!(frame.layout.crumbs.is_empty());
+        state.path_edit.as_mut().unwrap().select_all();
+        state.path_edit.as_mut().unwrap().insert("~/Documents");
+        let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+        assert!(frame.layout.path_edit_active);
     }
 }
