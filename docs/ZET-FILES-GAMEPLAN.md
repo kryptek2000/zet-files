@@ -1,6 +1,6 @@
 # ZET Files — Flagship Game Plan & Delivery Roadmap
 
-**Status:** Proposed for product-owner review — not authorization to implement, install, or release.
+**Status:** Product charter and roadmap approved by Sid Richmond on 2026-12-20. ZF-00 planning authorized; implementation, merge, installation and release require separate owner authorization.
 **Product owner:** Sid Richmond
 **Product:** ZET Files
 **Proposed descriptor:** The Outcome-Aware File Manager (not trademark-cleared).
@@ -92,7 +92,7 @@ No dates promised; advance on evidence, not feature counts.
 | ZF-08 Optional File Intelligence | Opt-in natural-language search, suggestions and dry-run organization plans (local-first; optional BYOK); never an autonomous file operator | Offline core unaffected; explicit egress and approval, prompt-injection tests, user can inspect every proposed mutation |
 | ZF-09 v1.0 flagship release | Security and recovery review, accessibility, packaging, long-running performance, migration, documentation, broader Linux compatibility and external tests | Owner approval, exact-head CI green, independent audit, tested package from reviewed commit, no unresolved critical data-loss/security defects |
 
-Daily-driver milestone is ZF-03; distinctive flagship milestone is ZF-06. Release can be staged earlier if agreed; optional remote/AI features are not allowed to delay core reliability. Phase labels are proposals and can be re-baselined by owner.
+Daily-driver milestone is ZF-03; distinctive flagship milestone is ZF-06. Release can be staged earlier if agreed; optional remote/AI features are not allowed to delay core reliability. Phase labels are approved planning identifiers and can be re-baselined by owner.
 
 ## 7. Performance and verification
 
@@ -106,4 +106,4 @@ Owner: Sid Richmond — final product, major design, scope, merge, install, depl
 
 ## 9. First decision
 
-Approve/revise this charter and roadmap; then start **ZF-00 — Native Foundation & Signature Identity** only. Deliver a native technical spike using real directory metadata and an owner-approved visual reference, a documented decision on shared vs independent UI code, and a benchmark baseline. No file mutations, AI, custom indexing, remote transport or default file manager replacement in the first slice.
+Owner approval recorded; proceed with planning **ZF-00 — Native Foundation & Signature Identity** only. See [ZF-00 execution contract](phases/ZF-00-NATIVE-FOUNDATION.md). Deliver a native technical spike using real directory metadata and an owner-approved visual reference, a documented decision on shared vs independent UI code, and a benchmark baseline. No file mutations, AI, custom indexing, remote transport or default file manager replacement in the first slice.
