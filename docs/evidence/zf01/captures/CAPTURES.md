@@ -56,10 +56,12 @@ Approved reference PNGs under `docs/design/assets/` were not modified (grid SHA-
 - `live-wide-list-hidden-catppuccin.png`
 - `live-wide-list-inspected-catppuccin.png`
 - `live-wide-list-sorted-size-catppuccin.png`
+- `live-wide-menu-copy-folder-path.png`
+- `live-wide-menu-select-all.png`
 - `live-wide-path-edit-catppuccin.png`
 - `live-wide-path-error-catppuccin.png`
 - `live-wide-path-paste-bounded.png`
 - `live-wide-path-pasted-navigation.png`
 - `live-wide-restart-persisted-catppuccin.png`
 
-Live selection in captures uses the real repository directory except `live-*` fixture paths under `/tmp/opencode/zf01-live`; counts and metadata are computed from the real filesystem or fixture files created by the capture script. See `../probes/preferences-navigation-selection.txt` for exact action transcripts.
+Live captures use /tmp/opencode/zf01-live fixtures and the real repository directory for offscreen captures; counts and metadata are computed from the real filesystem. See `../probes/preferences-navigation-selection.txt` for exact action transcripts.

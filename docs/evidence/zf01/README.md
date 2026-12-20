@@ -13,7 +13,7 @@ visual/live acceptance; those gates remain separate.
 
 ## Contents
 
-- [`captures/`](captures/CAPTURES.md) — 52 deterministic native renderer
+- [`captures/`](captures/CAPTURES.md) — 54 native renderer
   captures (list/grid, dark/light/current/fallback themes, hidden, multi-select,
   context menus, 100%/150%/200% scaling, narrow 760×860 and minimum 560×600,
   overlays, empty/hidden-only/permission/missing/hostile states) plus live

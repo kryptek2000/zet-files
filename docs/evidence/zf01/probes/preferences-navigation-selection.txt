@@ -145,3 +145,12 @@ exceeds the allowed size limit"; 300-entry URI list rejected with toast "Drop
 ignored: payload has more than 256 entries"; outgoing drag delivered
 file:///tmp/opencode/zf01-live/alpha-dir/child.txt to a cooperating GTK4 target
 without copying. Captures live-dnd-*.png.
+
+-- Additional empty-area menu actions (final binary session 4) --
+Right-click empty area -> "Copy folder path": wl-paste default type showed the real
+folder path /tmp/opencode/zf01-live; toast screenshot
+docs/evidence/zf01/captures/live-wide-menu-copy-folder-path.png.
+Right-click empty area -> "Select all": status changed from
+"3 items · 2 hidden | 5 entries" to "3 items · 2 hidden · 3 selected | 5 entries";
+screenshot docs/evidence/zf01/captures/live-wide-menu-select-all.png; raw log
+docs/evidence/zf01/probes/live-session-4-menus.log.
