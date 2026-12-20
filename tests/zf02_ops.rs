@@ -12,10 +12,15 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use zet_files::ops::engine::{ConflictChoice, ConflictDecision};
+use zet_files::ops::engine::{ConflictChoice, ConflictDecision, TestFaults};
+use zet_files::ops::fsops::{
+    CopiedNode, lstat_info, verify_and_remove_source_nodes,
+    verify_and_remove_source_nodes_with_hook,
+};
+use zet_files::ops::journal::{load_receipts, recover_journal};
 use zet_files::ops::{
     ConflictPrompt, ItemOutcome, JobState, OpEvent, OperationEngine, OperationReceipt,
-    OperationRequest, list_trash,
+    OperationRequest, list_trash, trash,
 };
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -37,6 +42,7 @@ impl TestEnv {
         let state = tmp.path().join("state");
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(&trash).unwrap();
+        fs::set_permissions(&trash, fs::Permissions::from_mode(0o700)).unwrap();
         fs::create_dir_all(&state).unwrap();
         unsafe {
             std::env::set_var("ZET_FILES_TRASH_DIR", &trash);
@@ -734,6 +740,11 @@ fn move_same_filesystem_and_cross_filesystem_preserve_tree() {
     fs::create_dir_all(&dst_dir).unwrap();
     let data: Vec<u8> = (0..2_000_000).map(|i| (i * 31 % 251) as u8).collect();
     write_file(&src_dir.join("tree/nested/data.bin"), &data);
+    fs::hard_link(
+        src_dir.join("tree/nested/data.bin"),
+        src_dir.join("tree/nested/data-link.bin"),
+    )
+    .unwrap();
     symlink("nested/data.bin", src_dir.join("tree/link")).unwrap();
     let raw_src = raw_path(&src_dir, b"raw-move\xff.txt");
     write_file(&raw_src, b"raw cross");
@@ -751,6 +762,16 @@ fn move_same_filesystem_and_cross_filesystem_preserve_tree() {
     assert!(!src_dir.join("tree").exists());
     assert!(!raw_src.exists());
     assert_eq!(read_file(&dst_dir.join("tree/nested/data.bin")), data);
+    assert_eq!(read_file(&dst_dir.join("tree/nested/data-link.bin")), data);
+    assert_eq!(
+        fs::symlink_metadata(dst_dir.join("tree/nested/data.bin"))
+            .unwrap()
+            .ino(),
+        fs::symlink_metadata(dst_dir.join("tree/nested/data-link.bin"))
+            .unwrap()
+            .ino(),
+        "hardlink preserved across cross-filesystem move"
+    );
     assert_eq!(
         fs::read_link(dst_dir.join("tree/link")).unwrap(),
         PathBuf::from("nested/data.bin")
@@ -1183,4 +1204,748 @@ fn permission_denials_fail_honestly_and_preserve_source() {
     assert_eq!(read_file(&locked), b"locked content");
     assert!(!dest.join("locked.txt").exists());
     assert!(staging_leftovers(&dest).is_empty());
+}
+
+const MIB: u64 = 1024 * 1024;
+
+fn create_sparse_fixture(path: &Path) {
+    let hole = 64 * MIB;
+    let data_len = 96 * MIB;
+    let total = 192 * MIB;
+    let mut file = File::create(path).unwrap();
+    file.set_len(total).unwrap();
+    file.seek(SeekFrom::Start(hole)).unwrap();
+    let chunk = vec![0xA5u8; MIB as usize];
+    for _ in 0..(data_len / MIB) {
+        file.write_all(&chunk).unwrap();
+    }
+    file.sync_all().unwrap();
+}
+
+fn assert_sparse_fixture_content(path: &Path) {
+    let meta = fs::symlink_metadata(path).unwrap();
+    assert_eq!(meta.len(), 192 * MIB);
+    assert!(meta.blocks() * 512 < meta.len(), "fixture remains sparse");
+    let mut file = File::open(path).unwrap();
+    let mut buf = vec![0u8; MIB as usize];
+    for block in 0..192u64 {
+        file.read_exact(&mut buf).unwrap();
+        let expected = if (64..160).contains(&block) {
+            0xA5
+        } else {
+            0x00
+        };
+        assert!(
+            buf.iter().all(|&b| b == expected),
+            "content mismatch in sparse block {block}"
+        );
+    }
+}
+
+fn cancel_job_after_progress(
+    engine: &OperationEngine,
+    job_id: u64,
+    min_done_bytes: u64,
+) -> OperationReceipt {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut cancelled = false;
+    let receipt = loop {
+        assert!(Instant::now() < deadline, "timed out waiting for progress");
+        engine.begin_drain();
+        let mut finished = None;
+        while let Some(event) = engine.try_recv() {
+            match event {
+                OpEvent::JobUpdate(progress)
+                    if progress.job_id == job_id
+                        && progress.done_bytes >= min_done_bytes
+                        && !cancelled =>
+                {
+                    engine.cancel(job_id);
+                    cancelled = true;
+                }
+                OpEvent::JobFinished(receipt) if receipt.job_id == job_id => {
+                    finished = Some(receipt);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(receipt) = finished {
+            break receipt;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(cancelled, "expected to observe progress and cancel");
+    receipt
+}
+
+#[test]
+fn sparse_copy_cancel_is_not_success_and_preserves_source() {
+    let env = TestEnv::new();
+    let src = env.path("sparse-cancel.bin");
+    create_sparse_fixture(&src);
+    let dest = env.path("dest");
+    fs::create_dir_all(&dest).unwrap();
+    let engine = OperationEngine::spawn_for_tests(|| {}, Some(Duration::from_millis(5)), None);
+    let id = engine
+        .submit(OperationRequest::copy(
+            vec![src.clone()],
+            dest.clone(),
+            zet_files::ops::ConflictPolicy::Ask,
+        ))
+        .unwrap();
+    let receipt = cancel_job_after_progress(&engine, id, 64 * MIB);
+    assert_eq!(receipt.state, JobState::Cancelled, "{receipt:?}");
+    assert_eq!(receipt.items[0].outcome, ItemOutcome::Cancelled);
+    assert!(
+        !dest.join("sparse-cancel.bin").exists(),
+        "cancelled sparse copy must not publish an incomplete destination"
+    );
+    assert!(staging_leftovers(&dest).is_empty());
+    assert_sparse_fixture_content(&src);
+}
+
+#[test]
+fn sparse_cross_filesystem_move_cancel_preserves_source_and_never_deletes_it() {
+    let _env = TestEnv::new();
+    let Some((a, b)) = cross_fs_dirs() else {
+        eprintln!("skipping sparse cross-filesystem cancel: no second writable filesystem");
+        return;
+    };
+    let src = a.path().join("sparse-move-cancel.bin");
+    create_sparse_fixture(&src);
+    let dest = b.path().join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    assert_ne!(dev_of(src.parent().unwrap()), dev_of(&dest));
+    let engine = OperationEngine::spawn_for_tests(|| {}, Some(Duration::from_millis(5)), None);
+    let id = engine
+        .submit(OperationRequest::move_items(
+            vec![src.clone()],
+            dest.clone(),
+            zet_files::ops::ConflictPolicy::Ask,
+        ))
+        .unwrap();
+    let receipt = cancel_job_after_progress(&engine, id, 64 * MIB);
+    assert_eq!(receipt.state, JobState::Cancelled, "{receipt:?}");
+    assert_eq!(receipt.items[0].outcome, ItemOutcome::Cancelled);
+    assert!(
+        src.exists(),
+        "cancelled cross-filesystem sparse move must preserve the source"
+    );
+    assert_sparse_fixture_content(&src);
+    assert!(!dest.join("sparse-move-cancel.bin").exists());
+    assert!(staging_leftovers(&dest).is_empty());
+}
+
+#[test]
+fn post_publish_cancel_preserves_source_and_reports_completed_destination() {
+    let _env = TestEnv::new();
+    let Some((a, b)) = cross_fs_dirs() else {
+        eprintln!("skipping post-publish cancel: no second writable filesystem");
+        return;
+    };
+    let src = a.path().join("post-publish.bin");
+    let data: Vec<u8> = (0..2_000_000).map(|i| (i * 13 % 251) as u8).collect();
+    write_file(&src, &data);
+    let dest = b.path().join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    assert_ne!(dev_of(src.parent().unwrap()), dev_of(&dest));
+    let engine = OperationEngine::spawn_for_tests_with_faults(
+        || {},
+        TestFaults {
+            post_publish_delay: Some(Duration::from_millis(500)),
+            ..TestFaults::default()
+        },
+    );
+    let id = engine
+        .submit(OperationRequest::move_items(
+            vec![src.clone()],
+            dest.clone(),
+            zet_files::ops::ConflictPolicy::Ask,
+        ))
+        .unwrap();
+    let target = dest.join("post-publish.bin");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !target.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "destination publication timed out"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    engine.cancel(id);
+    let receipt = drive(&engine, id, |_, _| None);
+    assert_eq!(receipt.state, JobState::Cancelled, "{receipt:?}");
+    assert_eq!(receipt.items[0].outcome, ItemOutcome::Cancelled);
+    assert_eq!(receipt.items[0].target.as_deref(), Some(target.as_path()));
+    assert!(
+        receipt.items[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("complete destination retained") && n.contains("source preserved")),
+        "notes: {:?}",
+        receipt.items[0].notes
+    );
+    assert_eq!(read_file(&src), data, "source remains intact");
+    assert_eq!(
+        read_file(&target),
+        data,
+        "published destination remains complete"
+    );
+    assert!(staging_leftovers(&dest).is_empty());
+}
+
+#[test]
+fn late_cancel_after_copy_publication_keeps_complete_destination() {
+    let env = TestEnv::new();
+    let src = env.path("copy-late-cancel.bin");
+    let data: Vec<u8> = (0..1_500_000).map(|i| (i * 29 % 251) as u8).collect();
+    write_file(&src, &data);
+    let dest = env.path("dest");
+    fs::create_dir_all(&dest).unwrap();
+    let engine = OperationEngine::spawn_for_tests_with_faults(
+        || {},
+        TestFaults {
+            post_publish_delay: Some(Duration::from_millis(500)),
+            ..TestFaults::default()
+        },
+    );
+    let id = engine
+        .submit(OperationRequest::copy(
+            vec![src.clone()],
+            dest.clone(),
+            zet_files::ops::ConflictPolicy::Ask,
+        ))
+        .unwrap();
+    let target = dest.join("copy-late-cancel.bin");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !target.exists() {
+        assert!(Instant::now() < deadline, "copy publication timed out");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    engine.cancel(id);
+    let receipt = drive(&engine, id, |_, _| None);
+    assert_eq!(receipt.state, JobState::Succeeded, "{receipt:?}");
+    assert_eq!(receipt.items[0].outcome, ItemOutcome::Succeeded);
+    assert!(
+        receipt.items[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("after complete destination publication")),
+        "notes: {:?}",
+        receipt.items[0].notes
+    );
+    assert_eq!(read_file(&src), data);
+    assert_eq!(read_file(&target), data);
+    assert!(staging_leftovers(&dest).is_empty());
+}
+
+#[test]
+fn failed_replace_rollback_retains_ambiguous_artifacts_and_reports_paths() {
+    let env = TestEnv::new();
+    let dest = env.path("dest");
+    fs::create_dir_all(&dest).unwrap();
+    let src = env.path("replace-src.txt");
+    write_file(&src, b"new staged data");
+    let existing = dest.join("replace-src.txt");
+    write_file(&existing, b"old target content");
+    let engine = OperationEngine::spawn_for_tests_with_faults(
+        || {},
+        TestFaults {
+            fail_exchange_call: Some(2),
+            simulate_exchange_race: true,
+            ..TestFaults::default()
+        },
+    );
+    let receipt = run(
+        &engine,
+        OperationRequest::copy(
+            vec![src.clone()],
+            dest.clone(),
+            zet_files::ops::ConflictPolicy::ReplaceAuthorized,
+        ),
+    );
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert_eq!(receipt.items[0].outcome, ItemOutcome::Failed);
+    let error = receipt.items[0].error.as_deref().unwrap_or("");
+    assert!(
+        error.contains("rollback failed")
+            && error.contains("ambiguous artifacts retained")
+            && error.contains("manual review"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        receipt.items[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("not removed automatically")),
+        "notes: {:?}",
+        receipt.items[0].notes
+    );
+    assert_eq!(read_file(&src), b"new staged data");
+    let leftovers = staging_leftovers(&dest);
+    assert_eq!(
+        leftovers.len(),
+        1,
+        "ambiguous old destination must be retained at staging path"
+    );
+    let retained = &leftovers[0];
+    assert!(
+        error.contains(retained.file_name().unwrap().to_string_lossy().as_ref()),
+        "error should report retained staging path: {error}"
+    );
+    assert_eq!(
+        read_file(retained),
+        b"old target contentexternally-modified",
+        "retained ambiguous artifact was not deleted"
+    );
+    assert_eq!(read_file(&existing), b"new staged data");
+}
+
+#[test]
+fn failed_rename_replace_rollback_retains_ambiguous_artifacts() {
+    let env = TestEnv::new();
+    let src = env.path("rename-src.txt");
+    let target = env.path("rename-target.txt");
+    write_file(&src, b"new source content");
+    write_file(&target, b"old target content");
+    let engine = OperationEngine::spawn_for_tests_with_faults(
+        || {},
+        TestFaults {
+            fail_exchange_call: Some(2),
+            simulate_exchange_race: true,
+            ..TestFaults::default()
+        },
+    );
+    let mut req = OperationRequest::rename(src.clone(), OsString::from("rename-target.txt"));
+    req.policy = zet_files::ops::ConflictPolicy::ReplaceAuthorized;
+    let receipt = run(&engine, req);
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert_eq!(receipt.items[0].outcome, ItemOutcome::Failed);
+    let error = receipt.items[0].error.as_deref().unwrap_or("");
+    assert!(
+        error.contains("rollback failed")
+            && error.contains("ambiguous artifacts retained")
+            && error.contains("manual review"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        read_file(&src),
+        b"old target contentexternally-modified",
+        "old target retained at original source path"
+    );
+    assert_eq!(
+        read_file(&target),
+        b"new source content",
+        "replacement object retained at target; nothing silently deleted"
+    );
+}
+
+#[test]
+fn self_copy_onto_same_file_identity_is_rejected() {
+    let env = TestEnv::new();
+    let engine = OperationEngine::spawn(|| {});
+    let src = env.path("self.txt");
+    write_file(&src, b"self identity");
+    // Same path copy in the source's own parent.
+    let receipt = run(
+        &engine,
+        OperationRequest::copy(
+            vec![src.clone()],
+            env.root.clone(),
+            zet_files::ops::ConflictPolicy::ReplaceAuthorized,
+        ),
+    );
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert!(
+        receipt.items[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("same file identity"),
+        "{receipt:?}"
+    );
+    assert_eq!(read_file(&src), b"self identity");
+    // Hardlink alias in destination is the same file identity.
+    let dest = env.path("dest");
+    fs::create_dir_all(&dest).unwrap();
+    let alias = dest.join("self.txt");
+    fs::hard_link(&src, &alias).unwrap();
+    let before_meta = fs::symlink_metadata(&src).unwrap();
+    let id = engine
+        .submit(OperationRequest::copy(
+            vec![src.clone()],
+            dest.clone(),
+            zet_files::ops::ConflictPolicy::Ask,
+        ))
+        .unwrap();
+    let mut prompted = false;
+    let receipt = drive(&engine, id, |_, _| {
+        prompted = true;
+        None
+    });
+    assert!(!prompted, "rejected self-copy must not prompt for conflict");
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert!(
+        receipt.items[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("same file identity"),
+        "{receipt:?}"
+    );
+    let after_meta = fs::symlink_metadata(&src).unwrap();
+    assert_eq!(after_meta.ino(), before_meta.ino());
+    assert_eq!(after_meta.nlink(), 2);
+    assert_eq!(
+        fs::symlink_metadata(&alias).unwrap().ino(),
+        before_meta.ino()
+    );
+    assert_eq!(read_file(&src), b"self identity");
+    assert!(staging_leftovers(&dest).is_empty());
+}
+
+#[test]
+fn source_removal_rechecks_each_node_and_refuses_substituted_objects() {
+    let env = TestEnv::new();
+    let a = env.path("a.txt");
+    let b = env.path("b.txt");
+    write_file(&a, b"old a");
+    write_file(&b, b"old b");
+    let nodes = vec![
+        CopiedNode {
+            path: a.clone(),
+            stat: lstat_info(&a).unwrap(),
+        },
+        CopiedNode {
+            path: b.clone(),
+            stat: lstat_info(&b).unwrap(),
+        },
+    ];
+    let b_clone = b.clone();
+    let a_clone = a.clone();
+    let mut substituted = false;
+    let err = verify_and_remove_source_nodes_with_hook(&nodes, |path| {
+        if !substituted && path == b_clone {
+            // Pre-verification has completed; externally substitute a.txt
+            // before its turn to be removed.
+            fs::remove_file(&a_clone).unwrap();
+            write_file(&a_clone, b"new substituted object");
+            substituted = true;
+        }
+    })
+    .expect_err("substituted source object must not be removed");
+    assert!(substituted);
+    assert!(
+        err.contains("changed immediately before removal") && err.contains("not removed"),
+        "unexpected error: {err}"
+    );
+    assert!(!b.exists(), "already verified sibling was removed");
+    assert_eq!(
+        read_file(&a),
+        b"new substituted object",
+        "newly substituted object must survive"
+    );
+
+    // Normal hardlink siblings remain removable without false mismatch.
+    let hard_a = env.path("hard-a.txt");
+    let hard_b = env.path("hard-b.txt");
+    write_file(&hard_a, b"linked data");
+    fs::hard_link(&hard_a, &hard_b).unwrap();
+    let hard_nodes = vec![
+        CopiedNode {
+            path: hard_a.clone(),
+            stat: lstat_info(&hard_a).unwrap(),
+        },
+        CopiedNode {
+            path: hard_b.clone(),
+            stat: lstat_info(&hard_b).unwrap(),
+        },
+    ];
+    verify_and_remove_source_nodes(&hard_nodes).unwrap();
+    assert!(!hard_a.exists() && !hard_b.exists());
+}
+
+#[test]
+fn trash_directories_are_validated_for_ownership_permissions_and_symlink_ancestors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trash-root");
+    fs::create_dir_all(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    let err = trash::ensure_trash_layout(&root).expect_err("permissive Trash root must fail");
+    assert!(err.to_string().contains("0700"), "{err}");
+    assert!(
+        !root.join("files").exists(),
+        "unsafe Trash was not populated"
+    );
+
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    trash::ensure_trash_layout(&root).unwrap();
+    for sub in ["files", "info"] {
+        let meta = fs::symlink_metadata(root.join(sub)).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o700);
+        assert_eq!(meta.uid(), unsafe { libc::geteuid() });
+    }
+    trash::validate_trash_root(&root).unwrap();
+    fs::set_permissions(root.join("files"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        trash::validate_trash_root(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("0700")
+    );
+    fs::set_permissions(root.join("files"), fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Symlinked ancestors and symlinked roots fail closed without creating
+    // anything in the target directory.
+    let real = tmp.path().join("real");
+    fs::create_dir_all(&real).unwrap();
+    let link = tmp.path().join("link");
+    symlink(&real, &link).unwrap();
+    let through_link = link.join("nested-trash");
+    let err =
+        trash::ensure_trash_layout(&through_link).expect_err("symlinked ancestor must be rejected");
+    assert!(err.to_string().contains("symlink"), "{err}");
+    assert!(!real.join("nested-trash").exists());
+    assert!(trash::validate_trash_root(&through_link).is_err());
+    let root_link = tmp.path().join("trash-link");
+    symlink(&root, &root_link).unwrap();
+    assert!(trash::validate_trash_root(&root_link).is_err());
+}
+
+#[test]
+fn trash_operation_fails_closed_for_unsafe_layout_without_touching_source() {
+    let env = TestEnv::new();
+    let engine = OperationEngine::spawn(|| {});
+    let src = env.path("trash-safety.txt");
+    write_file(&src, b"must survive unsafe trash");
+    let bad = env.path("bad-trash");
+    fs::create_dir_all(&bad).unwrap();
+    fs::set_permissions(&bad, fs::Permissions::from_mode(0o755)).unwrap();
+    unsafe {
+        std::env::set_var("ZET_FILES_TRASH_DIR", &bad);
+    }
+    assert!(
+        list_trash()
+            .expect_err("unsafe overridden Trash must fail listing closed")
+            .contains("safety validation")
+    );
+    let receipt = run(
+        &engine,
+        OperationRequest::trash(vec![src.clone()], zet_files::ops::ConflictPolicy::Ask),
+    );
+    unsafe {
+        std::env::set_var("ZET_FILES_TRASH_DIR", &env.trash);
+    }
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert!(
+        receipt.items[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("0700"),
+        "{receipt:?}"
+    );
+    assert_eq!(read_file(&src), b"must survive unsafe trash");
+    assert!(!bad.join("files").exists() && !bad.join("info").exists());
+}
+
+#[test]
+fn journal_intent_persistence_failure_aborts_before_mutation() {
+    let env = TestEnv::new();
+    let engine = OperationEngine::spawn_for_tests_with_faults(
+        || {},
+        TestFaults {
+            fail_journal_call: Some(2),
+            ..TestFaults::default()
+        },
+    );
+    // Copy staging intent failure (call 1 JobStarted, call 2 ItemIntent).
+    let src = env.path("intent-copy.txt");
+    write_file(&src, b"copy source");
+    let dest = env.path("dest");
+    fs::create_dir_all(&dest).unwrap();
+    let receipt = run(
+        &engine,
+        OperationRequest::copy(
+            vec![src.clone()],
+            dest.clone(),
+            zet_files::ops::ConflictPolicy::Ask,
+        ),
+    );
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert!(
+        receipt.items[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("journal intent could not be persisted"),
+        "{receipt:?}"
+    );
+    assert_eq!(read_file(&src), b"copy source");
+    assert!(!dest.join("intent-copy.txt").exists());
+    assert!(staging_leftovers(&dest).is_empty());
+
+    // Rename intent failure happens before the atomic rename.
+    let rename_target = env.path("renamed.txt");
+    let receipt = run(
+        &engine,
+        OperationRequest::rename(src.clone(), OsString::from("renamed.txt")),
+    );
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert!(
+        receipt.items[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("journal intent could not be persisted"),
+        "{receipt:?}"
+    );
+    assert_eq!(read_file(&src), b"copy source");
+    assert!(!rename_target.exists());
+    let text = fs::read_to_string(env.journal()).unwrap();
+    assert!(
+        !text.contains("\"item_intent\""),
+        "failed intents must not leave a durable intent claiming mutation: {text}"
+    );
+}
+
+#[test]
+fn item_result_and_final_receipt_persistence_failures_are_exposed() {
+    let env = TestEnv::new();
+    // Call 1 JobStarted, 2 ItemIntent, 3 ItemResult (injected failure).
+    let engine = OperationEngine::spawn_for_tests_with_faults(
+        || {},
+        TestFaults {
+            fail_journal_call: Some(3),
+            ..TestFaults::default()
+        },
+    );
+    let receipt = run(
+        &engine,
+        OperationRequest::create_file(env.root.clone(), OsString::from("result-note.txt")),
+    );
+    assert_eq!(receipt.state, JobState::Succeeded, "{receipt:?}");
+    assert!(env.path("result-note.txt").is_file());
+    assert!(
+        receipt
+            .notes
+            .iter()
+            .any(|n| n
+                .contains("item result could not be persisted: injected journal write failure")),
+        "receipt notes: {:?}",
+        receipt.notes
+    );
+    assert!(
+        receipt.items[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("item result could not be persisted")),
+        "item notes: {:?}",
+        receipt.items[0].notes
+    );
+
+    // Call 4 JobFinished (final receipt persistence) fails and is exposed in
+    // the returned receipt notes.
+    let engine = OperationEngine::spawn_for_tests_with_faults(
+        || {},
+        TestFaults {
+            fail_journal_call: Some(4),
+            ..TestFaults::default()
+        },
+    );
+    let receipt = run(
+        &engine,
+        OperationRequest::create_file(env.root.clone(), OsString::from("receipt-note.txt")),
+    );
+    assert_eq!(receipt.state, JobState::Succeeded, "{receipt:?}");
+    assert!(env.path("receipt-note.txt").is_file());
+    assert!(
+        receipt
+            .notes
+            .iter()
+            .any(|n| n
+                .contains("final receipt could not be persisted: injected journal write failure")),
+        "receipt notes: {:?}",
+        receipt.notes
+    );
+}
+
+#[test]
+fn concurrent_engine_instances_have_unique_ids_and_do_not_false_recover_active_jobs() {
+    let env = TestEnv::new();
+    let src = env.path("active-src.bin");
+    let data = vec![0x5Au8; 16 * 1024 * 1024];
+    write_file(&src, &data);
+    let dest_a = env.path("dest-a");
+    fs::create_dir_all(&dest_a).unwrap();
+    let engine_a = OperationEngine::spawn_for_tests(|| {}, Some(Duration::from_millis(80)), None);
+    let id_a = engine_a
+        .submit(OperationRequest::copy(
+            vec![src.clone()],
+            dest_a.clone(),
+            zet_files::ops::ConflictPolicy::Ask,
+        ))
+        .unwrap();
+    // Wait until A is visibly running (JobStarted persisted, job lock held).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut running = false;
+    while !running {
+        assert!(
+            Instant::now() < deadline,
+            "engine A never reported progress"
+        );
+        engine_a.begin_drain();
+        while let Some(event) = engine_a.try_recv() {
+            if let OpEvent::JobUpdate(progress) = event
+                && progress.job_id == id_a
+                && progress.done_bytes > 0
+            {
+                running = true;
+            }
+        }
+        if !running {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert!(
+        !load_receipts(&env.journal())
+            .unwrap()
+            .iter()
+            .any(|r| r.job_id == id_a),
+        "engine A should still be active"
+    );
+
+    // Engine B starts while A is active and performs its own mutation.
+    let engine_b = OperationEngine::spawn(|| {});
+    let dest_b = env.path("dest-b");
+    fs::create_dir_all(&dest_b).unwrap();
+    let id_b = engine_b
+        .submit(OperationRequest::create_file(
+            dest_b.clone(),
+            OsString::from("from-b.txt"),
+        ))
+        .unwrap();
+    assert_ne!(id_a, id_b, "concurrent instances must not share job ids");
+    let receipt_b = drive(&engine_b, id_b, |_, _| None);
+    assert_eq!(receipt_b.state, JobState::Succeeded, "{receipt_b:?}");
+
+    // While A is active, recovery must not synthesize an Interrupted receipt.
+    assert!(
+        recover_journal(&env.journal()).unwrap().is_empty(),
+        "active job from another instance must not be falsely recovered"
+    );
+    // Finish A and verify both jobs completed and journal records are valid.
+    let receipt_a = drive(&engine_a, id_a, |_, _| None);
+    assert_eq!(receipt_a.state, JobState::Succeeded, "{receipt_a:?}");
+    assert_eq!(read_file(&dest_a.join("active-src.bin")), data);
+    let receipts = load_receipts(&env.journal()).unwrap();
+    let ids: std::collections::HashSet<u64> = receipts.iter().map(|r| r.job_id).collect();
+    assert!(ids.contains(&id_a) && ids.contains(&id_b), "{receipts:?}");
+    assert!(
+        receipts.iter().all(|r| r.state == JobState::Succeeded),
+        "no active job should be recovered as interrupted: {receipts:?}"
+    );
+    // A's source was a copy; preserved.
+    assert_eq!(read_file(&src), vec![0x5Au8; 16 * 1024 * 1024]);
 }

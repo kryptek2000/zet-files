@@ -194,6 +194,7 @@ fn conflict_dialog_exposes_all_choices_apply_all_and_a11y() {
         anchor: (100.0, 100.0),
         items: build_menu_items(&state, &MenuTarget::Empty),
         hovered: None,
+        revision: 1,
     });
     state.conflict = Some(ConflictUi {
         prompt: ConflictPrompt {

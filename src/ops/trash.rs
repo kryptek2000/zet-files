@@ -11,8 +11,8 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::fsops::{StatInfo, lstat_info};
@@ -119,24 +119,19 @@ pub fn trash_dir_for_source(source: &Path) -> PathBuf {
     let uid = unsafe { libc::geteuid() };
     let shared = topdir.join(".Trash");
     if let Ok(meta) = fs::symlink_metadata(&shared)
-        && meta.file_type().is_dir()
+        && !meta.file_type().is_symlink()
+        && meta.is_dir()
         && meta.mode() & 0o1000 != 0
+        && ensure_no_symlink_ancestors(&shared).is_ok()
     {
         let candidate = shared.join(uid.to_string());
-        if !fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink()) {
-            let _ = fs::create_dir_all(&candidate);
-            if fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_dir()) {
-                return candidate;
-            }
+        if ensure_private_dir(&candidate, "topdir Trash directory").is_ok() {
+            return candidate;
         }
     }
     let candidate = topdir.join(format!(".Trash-{uid}"));
-    if !fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink()) {
-        let _ = fs::create_dir_all(&candidate);
-        if fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_dir()) {
-            let _ = fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700));
-            return candidate;
-        }
+    if ensure_private_dir(&candidate, "topdir Trash directory").is_ok() {
+        return candidate;
     }
     home
 }
@@ -156,7 +151,11 @@ pub fn list_trash_dirs() -> Vec<PathBuf> {
     if trash_override_active() {
         return vec![home_trash_dir()];
     }
-    let mut dirs = vec![home_trash_dir()];
+    let mut dirs = Vec::new();
+    let home = home_trash_dir();
+    if validate_trash_root(&home).is_ok() {
+        dirs.push(home);
+    }
     let uid = unsafe { libc::geteuid() };
     if let Ok(text) = fs::read_to_string("/proc/self/mountinfo") {
         for line in text.lines() {
@@ -165,15 +164,19 @@ pub fn list_trash_dirs() -> Vec<PathBuf> {
                 continue;
             }
             let mount = unescape_mountinfo(fields[4]);
+            let shared = Path::new(&mount).join(".Trash");
+            let shared_ok = fs::symlink_metadata(&shared).is_ok_and(|meta| {
+                !meta.file_type().is_symlink() && meta.is_dir() && meta.mode() & 0o1000 != 0
+            }) && ensure_no_symlink_ancestors(&shared).is_ok();
             let candidates = [
-                Path::new(&mount).join(".Trash").join(uid.to_string()),
+                shared.join(uid.to_string()),
                 Path::new(&mount).join(format!(".Trash-{uid}")),
             ];
-            for candidate in candidates {
-                if let Ok(meta) = fs::symlink_metadata(&candidate)
-                    && meta.is_dir()
-                    && !dirs.contains(&candidate)
-                {
+            for (index, candidate) in candidates.into_iter().enumerate() {
+                if index == 0 && !shared_ok {
+                    continue;
+                }
+                if validate_trash_root(&candidate).is_ok() && !dirs.contains(&candidate) {
                     dirs.push(candidate);
                 }
             }
@@ -205,28 +208,194 @@ fn unescape_mountinfo(field: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-pub fn ensure_trash_layout(trash_dir: &Path) -> io::Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(trash_dir)
-        && meta.file_type().is_symlink()
-    {
+fn ensure_no_symlink_ancestors(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "trash directory must not be a symlink",
+            "Trash path must be absolute",
         ));
     }
-    fs::create_dir_all(trash_dir)?;
-    for sub in ["files", "info"] {
-        let p = trash_dir.join(sub);
-        if let Ok(meta) = fs::symlink_metadata(&p)
-            && meta.file_type().is_symlink()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("trash {sub} directory must not be a symlink"),
-            ));
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir => prefix.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Trash path must not contain '..' or a prefix",
+                ));
+            }
+            Component::Normal(part) => {
+                prefix.push(part);
+                match fs::symlink_metadata(&prefix) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                format!(
+                                    "Trash path contains a symlinked ancestor: {}",
+                                    crate::fs::sanitize_os_str(prefix.as_os_str())
+                                ),
+                            ));
+                        }
+                        if !meta.is_dir() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                format!(
+                                    "Trash path ancestor is not a directory: {}",
+                                    crate::fs::sanitize_os_str(prefix.as_os_str())
+                                ),
+                            ));
+                        }
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+                    Err(err) => return Err(err),
+                }
+            }
         }
-        fs::create_dir_all(&p)?;
     }
+    Ok(())
+}
+
+fn create_dirs_nofollow(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Trash path must be absolute",
+        ));
+    }
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir => prefix.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Trash path must not contain '..' or a prefix",
+                ));
+            }
+            Component::Normal(part) => {
+                prefix.push(part);
+                match fs::symlink_metadata(&prefix) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                format!(
+                                    "Trash ancestor is not a real directory: {}",
+                                    crate::fs::sanitize_os_str(prefix.as_os_str())
+                                ),
+                            ));
+                        }
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        match fs::create_dir(&prefix) {
+                            Ok(()) => {}
+                            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                                let meta = fs::symlink_metadata(&prefix)?;
+                                if meta.file_type().is_symlink() || !meta.is_dir() {
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::InvalidInput,
+                                        format!(
+                                            "Trash ancestor is not a real directory: {}",
+                                            crate::fs::sanitize_os_str(prefix.as_os_str())
+                                        ),
+                                    ));
+                                }
+                            }
+                            Err(err) => return Err(err),
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_private_dir(path: &Path, label: &str) -> io::Result<()> {
+    validate_private_dir_for_uid(path, label, unsafe { libc::geteuid() })
+}
+
+fn validate_private_dir_for_uid(path: &Path, label: &str, expected_uid: u32) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{label} must be a real directory (not a symlink)"),
+        ));
+    }
+    if meta.uid() != expected_uid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{label} is not owned by the current user"),
+        ));
+    }
+    if meta.mode() & 0o777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{label} must have owner-only 0700 permissions"),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_private_dir(path: &Path, label: &str) -> io::Result<()> {
+    ensure_no_symlink_ancestors(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            validate_private_dir(path, label)?;
+            ensure_no_symlink_ancestors(path)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Trash path has no parent")
+            })?;
+            create_dirs_nofollow(parent)?;
+            match fs::DirBuilder::new().mode(0o700).create(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
+            }
+            ensure_no_symlink_ancestors(path)?;
+            validate_private_dir(path, label)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Validate that an existing Trash root (and any existing `files`/`info`
+/// subdirectories) is owned by the current user with owner-only 0700 mode and
+/// has no symlinked ancestors.
+pub fn validate_trash_root(trash_dir: &Path) -> io::Result<()> {
+    ensure_no_symlink_ancestors(trash_dir)?;
+    validate_private_dir(trash_dir, "Trash directory")?;
+    for (sub, label) in [
+        ("files", "Trash files directory"),
+        ("info", "Trash info directory"),
+    ] {
+        let p = trash_dir.join(sub);
+        match fs::symlink_metadata(&p) {
+            Ok(_) => validate_private_dir(&p, label)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    ensure_no_symlink_ancestors(trash_dir)
+}
+
+pub fn ensure_trash_layout(trash_dir: &Path) -> io::Result<()> {
+    ensure_private_dir(trash_dir, "Trash directory")?;
+    for (sub, label) in [
+        ("files", "Trash files directory"),
+        ("info", "Trash info directory"),
+    ] {
+        ensure_private_dir(&trash_dir.join(sub), label)?;
+    }
+    validate_trash_root(trash_dir)?;
     Ok(())
 }
 
@@ -366,6 +535,12 @@ pub fn unique_trash_name(trash_dir: &Path, original_name: &OsStr) -> OsString {
 pub fn list_trash() -> Result<Vec<TrashEntry>, String> {
     let mut result = Vec::new();
     for trash_dir in list_trash_dirs() {
+        if let Err(err) = validate_trash_root(&trash_dir) {
+            if trash_override_active() {
+                return Err(format!("Trash directory failed safety validation: {err}"));
+            }
+            continue;
+        }
         let info_dir = trash_dir.join("info");
         let files_dir = trash_dir.join("files");
         let read = match fs::read_dir(&info_dir) {
@@ -427,4 +602,29 @@ pub fn list_trash() -> Result<Vec<TrashEntry>, String> {
 /// Derive the `files/` path for a trash entry from its name and folder.
 pub fn trash_files_dir(trash_dir: &Path) -> PathBuf {
     trash_dir.join("files")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn private_trash_directory_rejects_foreign_owner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("trash");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let meta = fs::symlink_metadata(&dir).unwrap();
+        let other_uid = if meta.uid() == u32::MAX {
+            meta.uid() - 1
+        } else {
+            meta.uid() + 1
+        };
+        let err = validate_private_dir_for_uid(&dir, "Trash directory", other_uid)
+            .expect_err("foreign-owned Trash directory must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("not owned"), "{err}");
+        validate_private_dir_for_uid(&dir, "Trash directory", meta.uid()).unwrap();
+    }
 }

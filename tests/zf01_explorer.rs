@@ -328,6 +328,7 @@ fn view_switch_grid_virtualization_and_context_menu_actions() {
         anchor: (400.0, 300.0),
         items: build_menu_items(&state, &MenuTarget::Empty),
         hovered: Some(0),
+        revision: 1,
     });
     let frame = build_frame(&state, &mut text, (1440.0, 900.0));
     let menu = frame.layout.menu.expect("menu layout");

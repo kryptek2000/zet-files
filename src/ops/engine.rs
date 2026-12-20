@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -109,10 +109,40 @@ pub struct OperationEngine {
     _worker: JoinHandle<()>,
 }
 
+/// Test-only deterministic fault-injection configuration. Never set by the
+/// real application constructor.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct TestFaults {
+    pub copy_delay: Option<Duration>,
+    pub write_fail_after: Option<u64>,
+    pub fail_journal_call: Option<u32>,
+    pub post_publish_delay: Option<Duration>,
+    pub fail_exchange_call: Option<u32>,
+    pub simulate_exchange_race: bool,
+}
+
 #[derive(Clone, Default)]
 struct EngineConfig {
     copy_delay: Option<Duration>,
     write_fail_after: Option<u64>,
+    fail_journal_call: Option<u32>,
+    post_publish_delay: Option<Duration>,
+    fail_exchange_call: Option<u32>,
+    simulate_exchange_race: bool,
+}
+
+impl From<TestFaults> for EngineConfig {
+    fn from(faults: TestFaults) -> Self {
+        Self {
+            copy_delay: faults.copy_delay,
+            write_fail_after: faults.write_fail_after,
+            fail_journal_call: faults.fail_journal_call,
+            post_publish_delay: faults.post_publish_delay,
+            fail_exchange_call: faults.fail_exchange_call,
+            simulate_exchange_race: faults.simulate_exchange_race,
+        }
+    }
 }
 
 impl OperationEngine {
@@ -133,8 +163,19 @@ impl OperationEngine {
             EngineConfig {
                 copy_delay,
                 write_fail_after,
+                ..EngineConfig::default()
             },
         )
+    }
+
+    /// Deterministic test/probe constructor with additional safety fault
+    /// injection (journal failure, post-publish cancel window, exchange races).
+    #[doc(hidden)]
+    pub fn spawn_for_tests_with_faults(
+        wake: impl Fn() + Send + Sync + 'static,
+        faults: TestFaults,
+    ) -> Self {
+        Self::spawn_with_config(wake, faults.into())
     }
 
     fn spawn_with_config(wake: impl Fn() + Send + Sync + 'static, config: EngineConfig) -> Self {
@@ -163,7 +204,15 @@ impl OperationEngine {
                 )
             })
             .expect("spawn operations worker");
-        let seed = now_unix_ms().saturating_mul(1000);
+        static ENGINE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let sequence = ENGINE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let seed = now_ns.rotate_left(17)
+            ^ ((std::process::id() as u64) << 32)
+            ^ sequence.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         Self {
             commands: cmd_tx,
             events: res_rx,
@@ -342,6 +391,8 @@ struct Runner {
     policy_override: Option<ConflictChoice>,
     next_conflict: u64,
     journal: Option<Journal>,
+    journal_calls: u32,
+    exchange_calls: Cell<u32>,
     items: Vec<ReceiptItem>,
     notes: Vec<String>,
     started_ms: u64,
@@ -372,6 +423,8 @@ impl Runner {
             policy_override: None,
             next_conflict: 1,
             journal: None,
+            journal_calls: 0,
+            exchange_calls: Cell::new(0),
             items: Vec::new(),
             notes: Vec::new(),
             started_ms,
@@ -398,6 +451,36 @@ impl Runner {
         self.cancel.load(Ordering::Acquire)
     }
 
+    fn append_journal(&mut self, record: &JournalRecord) -> io::Result<()> {
+        self.journal_calls = self.journal_calls.wrapping_add(1);
+        if self.config.fail_journal_call == Some(self.journal_calls) {
+            return Err(io::Error::other("injected journal write failure"));
+        }
+        match self.journal.as_mut() {
+            Some(journal) => journal.append(record),
+            None => Err(io::Error::other("operation journal unavailable")),
+        }
+    }
+
+    fn exchange_paths(&self, a: &Path, b: &Path) -> io::Result<()> {
+        let call = self.exchange_calls.get().saturating_add(1);
+        self.exchange_calls.set(call);
+        if self.config.fail_exchange_call == Some(call) {
+            return Err(io::Error::other("injected atomic exchange failure"));
+        }
+        fsops::rename_exchange(a, b)
+    }
+
+    fn maybe_mutate_exchanged_destination(&self, old_destination_path: &Path) {
+        if self.config.simulate_exchange_race
+            && let Ok(mut file) = fs::OpenOptions::new()
+                .append(true)
+                .open(old_destination_path)
+        {
+            let _ = file.write_all(b"externally-modified");
+        }
+    }
+
     fn emit_progress(&mut self, force: bool) {
         if !force && self.last_emit.elapsed() < PROGRESS_INTERVAL {
             return;
@@ -417,6 +500,33 @@ impl Runner {
 
     fn run(mut self) {
         let jpath = super::journal_path();
+        let _job_lock = match journal::JobLock::acquire(&jpath, self.job_id) {
+            Ok(lock) => lock,
+            Err(err) => {
+                let receipt = OperationReceipt {
+                    job_id: self.job_id,
+                    kind: self.request.kind,
+                    state: JobState::Failed,
+                    started_ms: self.started_ms,
+                    finished_ms: now_unix_ms(),
+                    items: Vec::new(),
+                    total_bytes: 0,
+                    attempted_bytes: 0,
+                    summary: format!(
+                        "{} failed before mutation: operation journal job lock unavailable: {err}",
+                        self.request.kind.label()
+                    ),
+                    notes: vec![
+                        "No filesystem mutation was attempted because durable journal ownership was unavailable."
+                            .to_string(),
+                    ],
+                    recovered: false,
+                };
+                self.emit_progress_terminal(&receipt);
+                let _ = self.emitter.send(OpEvent::JobFinished(receipt));
+                return;
+            }
+        };
         let journal = match Journal::open(&jpath) {
             Ok(j) => j,
             Err(err) => {
@@ -474,24 +584,22 @@ impl Runner {
         self.emit_progress(true);
 
         let started_summary = self.request_summary();
-        if let Some(journal) = self.journal.as_mut() {
-            let record = JournalRecord::JobStarted {
-                job_id: self.job_id,
-                time_ms: self.started_ms,
-                kind: self.request.kind,
-                policy: self.request.policy,
-                summary: started_summary,
-            };
-            if let Err(err) = journal.append(&record) {
-                let summary = format!(
-                    "{} failed before mutation: journal write failed: {err}",
-                    self.request.kind.label()
-                );
-                let receipt = self.finish_receipt(JobState::Failed, summary, 0);
-                self.emit_progress_terminal(&receipt);
-                let _ = self.emitter.send(OpEvent::JobFinished(receipt));
-                return;
-            }
+        let record = JournalRecord::JobStarted {
+            job_id: self.job_id,
+            time_ms: self.started_ms,
+            kind: self.request.kind,
+            policy: self.request.policy,
+            summary: started_summary,
+        };
+        if let Err(err) = self.append_journal(&record) {
+            let summary = format!(
+                "{} failed before mutation: journal write failed: {err}",
+                self.request.kind.label()
+            );
+            let receipt = self.finish_receipt(JobState::Failed, summary, 0);
+            self.emit_progress_terminal(&receipt);
+            let _ = self.emitter.send(OpEvent::JobFinished(receipt));
+            return;
         }
 
         let mut cancelled_at: Option<usize> = None;
@@ -516,18 +624,22 @@ impl Runner {
             self.items.push(receipt_item.clone());
             self.progress.completed_items += 1;
             self.emit_progress(false);
-            if let Some(journal) = self.journal.as_mut() {
-                let record = JournalRecord::ItemResult {
-                    job_id: self.job_id,
-                    item_id: item.index as u64,
-                    source: encode_path(&receipt_item.source),
-                    target: receipt_item.target.as_ref().map(|p| encode_path(p)),
-                    outcome: receipt_item.outcome,
-                    error: receipt_item.error.clone(),
-                    bytes: receipt_item.bytes,
-                    notes: receipt_item.notes.clone(),
-                };
-                let _ = journal.append(&record);
+            let record = JournalRecord::ItemResult {
+                job_id: self.job_id,
+                item_id: item.index as u64,
+                source: encode_path(&receipt_item.source),
+                target: receipt_item.target.as_ref().map(|p| encode_path(p)),
+                outcome: receipt_item.outcome,
+                error: receipt_item.error.clone(),
+                bytes: receipt_item.bytes,
+                notes: receipt_item.notes.clone(),
+            };
+            if let Err(err) = self.append_journal(&record) {
+                let note = format!("item result could not be persisted: {err}");
+                if let Some(last) = self.items.last_mut() {
+                    last.notes.push(note.clone());
+                }
+                self.notes.push(note);
             }
             self.last_emit = Instant::now();
         }
@@ -622,7 +734,7 @@ impl Runner {
         summary: String,
         total_bytes: u64,
     ) -> OperationReceipt {
-        let receipt = OperationReceipt {
+        let mut receipt = OperationReceipt {
             job_id: self.job_id,
             kind: self.request.kind,
             state,
@@ -635,16 +747,15 @@ impl Runner {
             notes: self.notes.clone(),
             recovered: false,
         };
-        if let Some(journal) = self.journal.as_mut() {
-            let stored = super::StoredReceipt::from_receipt(&receipt);
-            let record = JournalRecord::JobFinished {
-                receipt: stored,
-                recovered: false,
-            };
-            if let Err(err) = journal.append(&record) {
-                self.notes
-                    .push(format!("final receipt could not be persisted: {err}"));
-            }
+        let stored = super::StoredReceipt::from_receipt(&receipt);
+        let record = JournalRecord::JobFinished {
+            receipt: stored,
+            recovered: false,
+        };
+        if let Err(err) = self.append_journal(&record) {
+            let note = format!("final receipt could not be persisted: {err}");
+            self.notes.push(note.clone());
+            receipt.notes.push(note);
         }
         receipt
     }
@@ -846,6 +957,15 @@ impl Runner {
                                     .to_string(),
                             );
                         }
+                        if lstat_info(&target)
+                            .ok()
+                            .is_some_and(|existing| stat.same_object(&existing))
+                        {
+                            plan_error.get_or_insert_with(|| {
+                                "source and destination are the same file identity; self-copy or self-move is rejected"
+                                    .to_string()
+                            });
+                        }
                         if req.kind == OperationKind::Move && target == *source {
                             plan_error.get_or_insert_with(|| {
                                 "source and destination are the same path".to_string()
@@ -1006,6 +1126,9 @@ impl Runner {
                 else {
                     return Err("source is not inside a Trash files folder".to_string());
                 };
+                if let Err(err) = trash::validate_trash_root(&trash_dir) {
+                    return Err(format!("Trash directory failed safety validation: {err}"));
+                }
                 let Some(name) = source.file_name().map(|n| n.to_os_string()) else {
                     return Err("trashed item has no filename".to_string());
                 };
@@ -1188,9 +1311,6 @@ impl Runner {
                 if target == source {
                     return Err("cannot replace a source item with itself".to_string());
                 }
-                if !existing_stat.same_object(&existing_stat) {
-                    return Err("destination changed during conflict resolution".to_string());
-                }
                 Ok(ConflictPlan::Replace(target.to_path_buf(), existing_stat))
             }
         }
@@ -1231,19 +1351,19 @@ impl Runner {
         target: Option<&Path>,
         temp: Option<&Path>,
         note: &str,
-    ) {
-        if let Some(journal) = self.journal.as_mut() {
-            let record = JournalRecord::ItemIntent {
-                job_id: self.job_id,
-                item_id: item_id as u64,
-                kind: self.request.kind,
-                source: encode_path(source),
-                target: target.map(encode_path),
-                temp: temp.map(encode_path),
-                note: note.to_string(),
-            };
-            let _ = journal.append(&record);
-        }
+    ) -> Result<(), String> {
+        let record = JournalRecord::ItemIntent {
+            job_id: self.job_id,
+            item_id: item_id as u64,
+            kind: self.request.kind,
+            source: encode_path(source),
+            target: target.map(encode_path),
+            temp: temp.map(encode_path),
+            note: note.to_string(),
+        };
+        self.append_journal(&record).map_err(|err| {
+            format!("operation journal intent could not be persisted; no mutation performed: {err}")
+        })
     }
 
     fn exec_create(
@@ -1295,15 +1415,19 @@ impl Runner {
             .ok_or_else(|| "destination has no parent".to_string())?
             .to_path_buf();
         if folder {
-            let (temp, _) = fsops::create_temp_dir(&parent)
-                .map_err(|e| format!("cannot create staging folder: {e}"))?;
-            self.journal_intent(
-                index,
-                Path::new(""),
-                Some(&final_target),
-                Some(&temp),
-                "create folder staging",
-            );
+            let (temp, _) = {
+                let mut prepare = |path: &Path| {
+                    self.journal_intent(
+                        index,
+                        Path::new(""),
+                        Some(&final_target),
+                        Some(path),
+                        "create folder staging",
+                    )
+                };
+                fsops::create_temp_dir_with_prepare(&parent, &mut prepare)
+            }
+            .map_err(|e| format!("cannot create staging folder: {e}"))?;
             if self.cancelled() {
                 let _ = fsops::remove_any(&temp);
                 return Ok(ItemExec {
@@ -1314,7 +1438,7 @@ impl Runner {
                     notes: Vec::new(),
                 });
             }
-            match self.publish_temp(&temp, &final_target, replace_stat.as_ref(), false) {
+            match self.publish_temp(&temp, &final_target, replace_stat.as_ref()) {
                 Ok(published) => Ok(ItemExec {
                     outcome: if replace_stat.is_some() {
                         ItemOutcome::Replaced
@@ -1328,21 +1452,22 @@ impl Runner {
                     error: published.cleanup_error,
                     notes: published.notes,
                 }),
-                Err(err) => {
-                    let _ = fsops::remove_any(&temp);
-                    Err(err)
-                }
+                Err(err) => self.publish_failure_exec(&temp, &final_target, err, 0),
             }
         } else {
-            let (temp, _name, _file) = fsops::create_temp_file(&parent, 0o666)
-                .map_err(|e| format!("cannot create new file: {e}"))?;
-            self.journal_intent(
-                index,
-                Path::new(""),
-                Some(&final_target),
-                Some(&temp),
-                "create file staging",
-            );
+            let (temp, _name, _file) = {
+                let mut prepare = |path: &Path| {
+                    self.journal_intent(
+                        index,
+                        Path::new(""),
+                        Some(&final_target),
+                        Some(path),
+                        "create file staging",
+                    )
+                };
+                fsops::create_temp_file_with_prepare(&parent, 0o666, &mut prepare)
+            }
+            .map_err(|e| format!("cannot create new file: {e}"))?;
             drop(_file);
             if self.cancelled() {
                 let _ = fsops::remove_any(&temp);
@@ -1354,7 +1479,7 @@ impl Runner {
                     notes: Vec::new(),
                 });
             }
-            match self.publish_temp(&temp, &final_target, replace_stat.as_ref(), false) {
+            match self.publish_temp(&temp, &final_target, replace_stat.as_ref()) {
                 Ok(published) => Ok(ItemExec {
                     outcome: if replace_stat.is_some() {
                         ItemOutcome::Replaced
@@ -1368,11 +1493,34 @@ impl Runner {
                     error: published.cleanup_error,
                     notes: published.notes,
                 }),
-                Err(err) => {
-                    let _ = fsops::remove_any(&temp);
-                    Err(err)
-                }
+                Err(err) => self.publish_failure_exec(&temp, &final_target, err, 0),
             }
+        }
+    }
+
+    fn publish_failure_exec(
+        &self,
+        temp: &Path,
+        target: &Path,
+        failure: PublishFailure,
+        bytes: u64,
+    ) -> Result<ItemExec, String> {
+        if !failure.retain_temp {
+            let _ = fsops::remove_any(temp);
+        }
+        if failure.retain_temp {
+            Ok(ItemExec {
+                outcome: ItemOutcome::Failed,
+                target: Some(target.to_path_buf()),
+                bytes,
+                error: Some(failure.message),
+                notes: vec![
+                    "ambiguous replacement artifacts retained and not removed automatically; manual review needed"
+                        .to_string(),
+                ],
+            })
+        } else {
+            Err(failure.message)
         }
     }
 
@@ -1443,7 +1591,7 @@ impl Runner {
                 );
             }
         }
-        self.journal_intent(index, source, Some(&final_target), None, "rename");
+        self.journal_intent(index, source, Some(&final_target), None, "rename")?;
         if self.cancelled() {
             return Ok(ItemExec {
                 outcome: ItemOutcome::Cancelled,
@@ -1509,7 +1657,7 @@ impl Runner {
                 }
                 Err(err) => return Err(format!("inspect destination: {err}")),
             }
-            match fsops::rename_exchange(source, target) {
+            match self.exchange_paths(source, target) {
                 Ok(()) => {}
                 Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {
                     return Err(format!("EXDEV:{}", err));
@@ -1517,20 +1665,23 @@ impl Runner {
                 Err(err) => return Err(format!("rename exchange failed: {err}")),
             }
             let mut notes = vec!["explicitly authorized replacement".to_string()];
-            match lstat_info(source) {
-                Ok(old) if expected.same_content(&old) => {}
-                Ok(_) => {
-                    let _ = fsops::rename_exchange(source, target);
-                    return Err(
-                        "destination changed during replacement; exchanged back".to_string()
-                    );
-                }
-                Err(_) => {
-                    let _ = fsops::rename_exchange(source, target);
-                    return Err(
-                        "replaced destination could not be verified; exchanged back".to_string()
-                    );
-                }
+            self.maybe_mutate_exchanged_destination(source);
+            let verification = match lstat_info(source) {
+                Ok(old) if expected.same_content(&old) => Ok(()),
+                Ok(_) => Err("destination changed during replacement"),
+                Err(_) => Err("replaced destination could not be verified"),
+            };
+            if let Err(reason) = verification {
+                return match self.exchange_paths(source, target) {
+                    Ok(()) => Err(format!(
+                        "{reason} during atomic replacement; exchanged back"
+                    )),
+                    Err(rollback_err) => Err(format!(
+                        "{reason} during atomic replacement and rollback failed; ambiguous artifacts retained: target {} and original source path {}; manual review needed: {rollback_err}",
+                        crate::fs::sanitize_os_str(target.as_os_str()),
+                        crate::fs::sanitize_os_str(source.as_os_str())
+                    )),
+                };
             }
             let cleanup_error = match fsops::remove_any(source) {
                 Ok(()) => None,
@@ -1608,6 +1759,15 @@ impl Runner {
         if is_move && target == source {
             return Err("source and destination are the same path".to_string());
         }
+        if lstat_info(target)
+            .ok()
+            .is_some_and(|existing| cur_source.same_object(&existing))
+        {
+            return Err(
+                "source and destination are the same file identity; self-copy or self-move is rejected"
+                    .to_string(),
+            );
+        }
         let plan = self.plan_conflict(
             index,
             self.progress.total_items,
@@ -1656,7 +1816,7 @@ impl Runner {
             && lstat_info(source_parent).ok().map(|s| s.dev)
                 == lstat_info(&parent).ok().map(|s| s.dev)
         {
-            self.journal_intent(index, source, Some(&target), None, "move rename");
+            self.journal_intent(index, source, Some(&target), None, "move rename")?;
             if self.cancelled() {
                 return Ok(ItemExec {
                     outcome: ItemOutcome::Cancelled,
@@ -1753,14 +1913,18 @@ impl Runner {
         let kind = self.request.kind;
         let source_hex = encode_path(source);
         let target_hex = encode_path(target);
-        let source_path = source.to_path_buf();
-        let target_path = target.to_path_buf();
-        let mut journal_ref = self.journal.as_mut();
-        let mut intent_written = false;
-        let mut on_temp = |temp: &Path| {
-            if let Some(journal) = journal_ref.as_deref_mut()
-                && !intent_written
-            {
+        let mut journal_ref = self.journal.take();
+        let mut journal_calls = self.journal_calls;
+        let fail_journal_call = self.config.fail_journal_call;
+        let mut on_temp = |temp: &Path| -> Result<(), String> {
+            if let Some(journal) = journal_ref.as_mut() {
+                journal_calls = journal_calls.wrapping_add(1);
+                if fail_journal_call == Some(journal_calls) {
+                    return Err(
+                        "operation journal intent could not be persisted; no mutation performed: injected journal write failure"
+                            .to_string(),
+                    );
+                }
                 let record = JournalRecord::ItemIntent {
                     job_id,
                     item_id: index as u64,
@@ -1774,9 +1938,13 @@ impl Runner {
                         "copy staging".to_string()
                     },
                 };
-                let _ = journal.append(&record);
+                journal.append(&record).map_err(|err| {
+                    format!(
+                        "operation journal intent could not be persisted; no mutation performed: {err}"
+                    )
+                })?;
             }
-            intent_written = true;
+            Ok(())
         };
         let faults = FaultConfig {
             write_fail_after: self.config.write_fail_after,
@@ -1794,35 +1962,37 @@ impl Runner {
             &faults,
             &mut on_temp,
         );
+        self.journal = journal_ref;
+        self.journal_calls = journal_calls;
         self.tracker = tracker;
         self.progress.done_bytes = done_cell.get();
-        if !intent_written && staged.is_err() {
-            self.tracker = std::mem::take(&mut self.tracker);
-            let _ = &source_path;
-            let _ = &target_path;
-        }
         let staged = match staged {
             Ok(s) => s,
-            Err(err) if err == "cancelled" || self.cancelled() => {
+            Err(err) if err == "cancelled" => {
                 return Ok(ItemExec {
                     outcome: ItemOutcome::Cancelled,
                     target: Some(target.to_path_buf()),
                     bytes: 0,
                     error: None,
-                    notes: vec!["cancelled; source preserved".to_string()],
+                    notes: vec!["cancelled before publication; source preserved".to_string()],
                 });
             }
             Err(err) => return Err(err),
         };
         let temp = staged.temp.clone();
-        let durable = remove_source_after;
-        let publish = self.publish_temp(&temp, target, replace_stat, durable);
-        let published = match publish {
+        if self.cancelled() {
+            let _ = fsops::remove_any(&temp);
+            return Ok(ItemExec {
+                outcome: ItemOutcome::Cancelled,
+                target: Some(target.to_path_buf()),
+                bytes: 0,
+                error: None,
+                notes: vec!["cancelled before destination publication; staging removed and source preserved".to_string()],
+            });
+        }
+        let published = match self.publish_temp(&temp, target, replace_stat) {
             Ok(p) => p,
-            Err(err) => {
-                let _ = fsops::remove_any(&temp);
-                return Err(err);
-            }
+            Err(err) => return self.publish_failure_exec(&temp, target, err, 0),
         };
         fsops::rebase_tracker(&mut self.tracker, &temp, target);
         let mut notes = staged.notes.clone();
@@ -1835,6 +2005,28 @@ impl Runner {
         } else {
             ItemOutcome::Succeeded
         };
+        if let Some(delay) = self.config.post_publish_delay {
+            thread::sleep(delay);
+        }
+        if self.cancelled() {
+            if remove_source_after {
+                notes.push(
+                    "cancellation requested after destination publication; complete destination retained and source preserved"
+                        .to_string(),
+                );
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(target.to_path_buf()),
+                    bytes: staged.bytes,
+                    error: None,
+                    notes,
+                });
+            }
+            notes.push(
+                "cancellation arrived after complete destination publication; complete destination retained"
+                    .to_string(),
+            );
+        }
         if remove_source_after {
             // Durability barrier before any source removal.
             if let Err(err) = fsops::sync_tree(target) {
@@ -1861,8 +2053,27 @@ impl Runner {
                     notes,
                 });
             }
+            if self.cancelled() {
+                notes.push(
+                    "cancellation requested before source removal; complete destination retained and source preserved"
+                        .to_string(),
+                );
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(target.to_path_buf()),
+                    bytes: staged.bytes,
+                    error: None,
+                    notes,
+                });
+            }
             match fsops::verify_and_remove_source_nodes(&nodes) {
                 Ok(()) => {
+                    if self.cancelled() {
+                        notes.push(
+                            "cancellation arrived after source removal commit; operation completed"
+                                .to_string(),
+                        );
+                    }
                     notes.push(
                         "cross-filesystem move: destination published, synced and verified before source removal"
                             .to_string(),
@@ -1940,17 +2151,17 @@ impl Runner {
             == lstat_info(&trash::trash_files_dir(&trash_dir))
                 .ok()
                 .map(|s| s.dev);
-        self.journal_intent(index, source, Some(&dest), None, "move to trash");
-        if self.cancelled() {
-            return Ok(ItemExec {
-                outcome: ItemOutcome::Cancelled,
-                target: Some(dest),
-                bytes: 0,
-                error: None,
-                notes: Vec::new(),
-            });
-        }
         if same_dev {
+            self.journal_intent(index, source, Some(&dest), None, "move to trash")?;
+            if self.cancelled() {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(dest),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["cancelled before Trash mutation; source preserved".to_string()],
+                });
+            }
             // Write info atomically first, then rename source; rollback info
             // if the rename fails so no orphan metadata is left.
             write_info_atomic(&trash_dir, &info_path, info_text.as_bytes())?;
@@ -1980,7 +2191,37 @@ impl Runner {
             let cancel = move || cancel_flag.load(Ordering::Acquire);
             let mut progress_cb = |_delta: u64| {};
             let mut nodes = Vec::new();
-            let mut on_temp = |_p: &Path| {};
+            let source_hex = encode_path(source);
+            let dest_hex = encode_path(&dest);
+            let mut journal_ref = self.journal.take();
+            let mut journal_calls = self.journal_calls;
+            let fail_journal_call = self.config.fail_journal_call;
+            let mut on_temp = |temp: &Path| -> Result<(), String> {
+                if let Some(journal) = journal_ref.as_mut() {
+                    journal_calls = journal_calls.wrapping_add(1);
+                    if fail_journal_call == Some(journal_calls) {
+                        return Err(
+                            "operation journal intent could not be persisted; no mutation performed: injected journal write failure"
+                                .to_string(),
+                        );
+                    }
+                    let record = JournalRecord::ItemIntent {
+                        job_id: self.job_id,
+                        item_id: index as u64,
+                        kind: self.request.kind,
+                        source: source_hex.clone(),
+                        target: Some(dest_hex.clone()),
+                        temp: Some(encode_path(temp)),
+                        note: "cross-filesystem trash staging".to_string(),
+                    };
+                    journal.append(&record).map_err(|err| {
+                        format!(
+                            "operation journal intent could not be persisted; no mutation performed: {err}"
+                        )
+                    })?;
+                }
+                Ok(())
+            };
             let faults = FaultConfig {
                 write_fail_after: self.config.write_fail_after,
                 chunk_delay: self.config.copy_delay,
@@ -1997,27 +2238,39 @@ impl Runner {
                 &faults,
                 &mut on_temp,
             );
+            self.journal = journal_ref;
+            self.journal_calls = journal_calls;
             self.tracker = tracker;
             let staged = match staged {
                 Ok(s) => s,
-                Err(err) if err == "cancelled" || self.cancelled() => {
+                Err(err) if err == "cancelled" => {
                     return Ok(ItemExec {
                         outcome: ItemOutcome::Cancelled,
                         target: Some(dest),
                         bytes: 0,
                         error: None,
-                        notes: vec!["cancelled; source preserved".to_string()],
+                        notes: vec!["cancelled before publication; source preserved".to_string()],
                     });
                 }
                 Err(err) => return Err(err),
             };
             let temp = staged.temp.clone();
-            let published = match self.publish_temp(&temp, &dest, None, false) {
+            if self.cancelled() {
+                let _ = fsops::remove_any(&temp);
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(dest),
+                    bytes: 0,
+                    error: None,
+                    notes: vec![
+                        "cancelled before Trash publication; staging removed and source preserved"
+                            .to_string(),
+                    ],
+                });
+            }
+            let published = match self.publish_temp(&temp, &dest, None) {
                 Ok(p) => p,
-                Err(err) => {
-                    let _ = fsops::remove_any(&temp);
-                    return Err(err);
-                }
+                Err(err) => return self.publish_failure_exec(&temp, &dest, err, 0),
             };
             if let Err(err) = write_info_atomic(&trash_dir, &info_path, info_text.as_bytes()) {
                 let _ = fsops::remove_any(&dest);
@@ -2032,19 +2285,43 @@ impl Runner {
                     "Trash copy durability failed; source preserved: {err}"
                 ));
             }
+            if let Some(delay) = self.config.post_publish_delay {
+                thread::sleep(delay);
+            }
             let mut notes = staged.notes;
             notes.extend(published.notes);
-            notes.push(
-                "cross-filesystem Trash copy verified and synced before source removal".to_string(),
-            );
-            match fsops::verify_and_remove_source_nodes(&nodes) {
-                Ok(()) => Ok(ItemExec {
-                    outcome: ItemOutcome::Succeeded,
+            if self.cancelled() {
+                notes.push(
+                    "cancellation requested after Trash publication; complete Trash copy and metadata retained and source preserved"
+                        .to_string(),
+                );
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
                     target: Some(dest),
                     bytes: staged.bytes,
                     error: None,
                     notes,
-                }),
+                });
+            }
+            notes.push(
+                "cross-filesystem Trash copy verified and synced before source removal".to_string(),
+            );
+            match fsops::verify_and_remove_source_nodes(&nodes) {
+                Ok(()) => {
+                    if self.cancelled() {
+                        notes.push(
+                            "cancellation arrived after source removal commit; operation completed"
+                                .to_string(),
+                        );
+                    }
+                    Ok(ItemExec {
+                        outcome: ItemOutcome::Succeeded,
+                        target: Some(dest),
+                        bytes: staged.bytes,
+                        error: None,
+                        notes,
+                    })
+                }
                 Err(err) => Ok(ItemExec {
                     outcome: ItemOutcome::Failed,
                     target: Some(dest),
@@ -2121,6 +2398,9 @@ impl Runner {
             .trash_dir
             .clone()
             .unwrap_or_else(|| trash::trash_dir_for_source(source));
+        if let Err(err) = trash::validate_trash_root(&trash_dir) {
+            return Err(format!("Trash directory failed safety validation: {err}"));
+        }
         let same_dev = lstat_info(source.parent().unwrap_or(source))
             .ok()
             .map(|s| s.dev)
@@ -2128,7 +2408,7 @@ impl Runner {
                 .ok()
                 .map(|s| s.dev);
         let mut exec_result = if same_dev {
-            self.journal_intent(index, source, Some(&final_target), None, "restore rename");
+            self.journal_intent(index, source, Some(&final_target), None, "restore rename")?;
             if self.cancelled() {
                 return Ok(ItemExec {
                     outcome: ItemOutcome::Cancelled,
@@ -2202,46 +2482,52 @@ impl Runner {
         temp: &Path,
         target: &Path,
         replace: Option<&StatInfo>,
-        durable: bool,
-    ) -> Result<Published, String> {
-        let parent = target
-            .parent()
-            .ok_or_else(|| "target has no parent folder".to_string())?;
+    ) -> Result<Published, PublishFailure> {
         let mut notes = Vec::new();
         let cleanup_error;
         if let Some(expected) = replace {
             match lstat_info(target) {
-                Ok(cur) if expected.same_object(&cur) => {}
+                Ok(cur) if expected.unchanged(&cur) => {}
                 Ok(_) => {
-                    return Err(
-                        "destination changed before replacement; operation cancelled".to_string(),
-                    );
+                    return Err(PublishFailure::new(
+                        "destination changed before replacement; operation cancelled",
+                    ));
                 }
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     fsops::rename_noreplace(temp, target)
-                        .map_err(|e| format!("publish failed: {e}"))?;
-                    if durable {
-                        fsops::fsync_dir(parent).map_err(|e| format!("sync folder: {e}"))?;
-                    }
+                        .map_err(|e| PublishFailure::new(format!("publish failed: {e}")))?;
                     return Ok(Published {
                         notes: vec!["destination disappeared before publish".to_string()],
                         cleanup_error: None,
                     });
                 }
-                Err(err) => return Err(format!("inspect destination: {err}")),
-            }
-            match fsops::rename_exchange(temp, target) {
-                Ok(()) => {}
-                Err(err) => return Err(format!("atomic replacement failed: {err}")),
-            }
-            match lstat_info(temp) {
-                Ok(old) if expected.same_content(&old) => {}
-                Ok(_) | Err(_) => {
-                    let _ = fsops::rename_exchange(temp, target);
-                    return Err(
-                        "destination changed during atomic replacement; exchanged back".to_string(),
-                    );
+                Err(err) => {
+                    return Err(PublishFailure::new(format!("inspect destination: {err}")));
                 }
+            }
+            match self.exchange_paths(temp, target) {
+                Ok(()) => {}
+                Err(err) => {
+                    return Err(PublishFailure::new(format!(
+                        "atomic replacement failed: {err}"
+                    )));
+                }
+            }
+            self.maybe_mutate_exchanged_destination(temp);
+            let verification = match lstat_info(temp) {
+                Ok(old) if expected.same_content(&old) => Ok(()),
+                Ok(_) => Err("destination changed during atomic replacement"),
+                Err(_) => Err("replaced destination could not be verified"),
+            };
+            if let Err(reason) = verification {
+                return match self.exchange_paths(temp, target) {
+                    Ok(()) => Err(PublishFailure::new(format!("{reason}; exchanged back"))),
+                    Err(rollback_err) => Err(PublishFailure::retained(format!(
+                        "{reason} and rollback failed; ambiguous artifacts retained: target {} and staging {}; manual review needed: {rollback_err}",
+                        crate::fs::sanitize_os_str(target.as_os_str()),
+                        crate::fs::sanitize_os_str(temp.as_os_str())
+                    ))),
+                };
             }
             cleanup_error = match fsops::remove_any(temp) {
                 Ok(()) => None,
@@ -2261,20 +2547,39 @@ impl Runner {
             match fsops::rename_noreplace(temp, target) {
                 Ok(()) => cleanup_error = None,
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                    return Err(
-                        "destination appeared before publication; operation cancelled".to_string(),
-                    );
+                    return Err(PublishFailure::new(
+                        "destination appeared before publication; operation cancelled",
+                    ));
                 }
-                Err(err) => return Err(format!("publish failed: {err}")),
+                Err(err) => {
+                    return Err(PublishFailure::new(format!("publish failed: {err}")));
+                }
             }
-        }
-        if durable {
-            fsops::fsync_dir(parent).map_err(|e| format!("sync folder: {e}"))?;
         }
         Ok(Published {
             notes,
             cleanup_error,
         })
+    }
+}
+
+struct PublishFailure {
+    message: String,
+    retain_temp: bool,
+}
+
+impl PublishFailure {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retain_temp: false,
+        }
+    }
+    fn retained(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retain_temp: true,
+        }
     }
 }
 

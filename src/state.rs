@@ -961,6 +961,9 @@ pub struct ContextMenuState {
     pub anchor: (f32, f32),
     pub items: Vec<MenuItem>,
     pub hovered: Option<usize>,
+    /// Monotonic per-open revision encoded into accessibility menu item
+    /// node ids so stale queued actions are rejected.
+    pub revision: u64,
 }
 
 /// Build the context menu actions appropriate to a target. Only functional
@@ -1239,6 +1242,7 @@ pub struct AppState {
     pub clipboard: Option<FileClipboard>,
     pub ops: OpsUiState,
     pub ops_request_seq: u64,
+    menu_revision_seq: u64,
 }
 
 impl AppState {
@@ -1277,7 +1281,13 @@ impl AppState {
             clipboard: None,
             ops: OpsUiState::default(),
             ops_request_seq: 0,
+            menu_revision_seq: 0,
         }
+    }
+
+    pub fn next_menu_revision(&mut self) -> u64 {
+        self.menu_revision_seq = self.menu_revision_seq.wrapping_add(1);
+        self.menu_revision_seq
     }
 
     pub fn is_trash(&self) -> bool {

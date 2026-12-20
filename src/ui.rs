@@ -4213,6 +4213,7 @@ mod tests {
             anchor: (l.content.x + 40.0, l.content.y + 60.0),
             items: crate::state::build_menu_items(&state, &crate::state::MenuTarget::Empty),
             hovered: None,
+            revision: 1,
         });
         let frame = build_frame(&state, &mut text, (1440.0, 900.0));
         let l = &frame.layout;

@@ -31,11 +31,11 @@ use crate::ops::{
     OperationRequest,
 };
 use crate::platform::a11y::{
-    A11yBridge, A11yEvent, BACK, CRUMB_BASE, CRUMB_SLOTS, DIALOG_APPLY_ALL, DIALOG_BUTTON_BASE,
-    DIALOG_BUTTON_SLOTS, DIALOG_FIELD, EDIT_PATH, FORWARD, HIDDEN_TOGGLE, INSPECTOR_COLLAPSE,
-    INSPECTOR_TOGGLE, MENU_ITEM_BASE, MENU_ITEM_SLOTS, OPS_CANCEL_BASE, OPS_CANCEL_SLOTS,
-    OPS_CLOSE, OPS_TOGGLE, RAIL_COLLAPSE, RAIL_ITEM_BASE, RAIL_ITEM_SLOTS, RAIL_TOGGLE, REFRESH,
-    UP, VIEW_GRID, VIEW_LIST,
+    A11Y_TOKEN_SLOTS, A11yBridge, A11yEvent, BACK, CRUMB_BASE, CRUMB_SLOTS, DIALOG_APPLY_ALL,
+    DIALOG_BUTTON_BASE, DIALOG_BUTTON_SLOTS, DIALOG_FIELD, EDIT_PATH, FORWARD, HIDDEN_TOGGLE,
+    INSPECTOR_COLLAPSE, INSPECTOR_TOGGLE, MENU_ITEM_BASE, MENU_ITEM_SLOTS, OPS_CANCEL_BASE,
+    OPS_CANCEL_SLOTS, OPS_CLOSE, OPS_TOGGLE, RAIL_COLLAPSE, RAIL_ITEM_BASE, RAIL_ITEM_SLOTS,
+    RAIL_TOGGLE, REFRESH, UP, VIEW_GRID, VIEW_LIST,
 };
 use crate::platform::data::{
     MAX_PATH_PASTE_BYTES, MAX_PAYLOAD_BYTES, parse_plain_paths_bytes, parse_uri_list_bytes,
@@ -2002,11 +2002,13 @@ impl App {
         if items.is_empty() {
             self.state.menu = None;
         } else {
+            let revision = self.state.next_menu_revision();
             self.state.menu = Some(ContextMenuState {
                 target,
                 anchor: (x, y),
                 items,
                 hovered: None,
+                revision,
             });
             self.state.hover = None;
         }
@@ -3269,20 +3271,30 @@ impl App {
                 self.state.focus = FocusRegion::Rail;
                 self.mark_dirty();
             }
-            _ if (CRUMB_BASE..CRUMB_BASE + CRUMB_SLOTS).contains(&id) => {
-                let index = (id - CRUMB_BASE) as usize;
-                if let Some(crumb) = self.layout.crumbs.get(index) {
+            _ if id >= CRUMB_BASE
+                && id < CRUMB_BASE + CRUMB_SLOTS.saturating_mul(A11Y_TOKEN_SLOTS) =>
+            {
+                if let Some(index) = crate::platform::a11y::resolve_crumb_action(
+                    &self.state,
+                    &self.layout,
+                    request.target_node,
+                ) && let Some(crumb) = self.layout.crumbs.get(index)
+                {
                     let path = crumb.path.clone();
                     if path != self.state.dir.path {
                         self.navigate_to(path, true, true);
                     }
+                } else {
+                    self.mark_dirty();
                 }
             }
             _ if (RAIL_ITEM_BASE..RAIL_ITEM_BASE + RAIL_ITEM_SLOTS).contains(&id) => {
                 let index = (id - RAIL_ITEM_BASE) as usize;
                 self.activate_place(index, false);
             }
-            _ if (MENU_ITEM_BASE..MENU_ITEM_BASE + MENU_ITEM_SLOTS).contains(&id) => {
+            _ if id >= MENU_ITEM_BASE
+                && id < MENU_ITEM_BASE + MENU_ITEM_SLOTS.saturating_mul(A11Y_TOKEN_SLOTS) =>
+            {
                 if let Some(index) =
                     crate::platform::a11y::resolve_menu_action(&self.state, request.target_node)
                     && let Some(menu) = self.state.menu.take()
@@ -3409,11 +3421,13 @@ impl App {
             };
             let items = build_menu_items(&self.state, &target);
             if !items.is_empty() {
+                let revision = self.state.next_menu_revision();
                 self.state.menu = Some(ContextMenuState {
                     target,
                     anchor,
                     items,
                     hovered: None,
+                    revision,
                 });
                 frame = build_frame(&self.state, &mut self.text, viewport);
             }

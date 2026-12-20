@@ -7,7 +7,7 @@
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -314,6 +314,73 @@ pub fn create_temp_symlink(parent: &Path, target: &OsStr) -> io::Result<(PathBuf
     ))
 }
 
+/// Allocate a private staging directory. `prepare` runs under the planned
+/// path before the directory is created so the caller can persist a durable
+/// journal intent before any staging artifact exists.
+pub fn create_temp_dir_with_prepare(
+    parent: &Path,
+    mut prepare: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(PathBuf, OsString), String> {
+    for _ in 0..64 {
+        let name = temp_name("staging-dir");
+        let path = parent.join(&name);
+        prepare(&path)?;
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok((path, name)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("could not allocate unique staging directory".to_string())
+}
+
+/// Allocate a private staging file. `prepare` runs under the planned path
+/// before the file is created so the journal intent is durable before the
+/// staging artifact or any data mutation exists.
+pub fn create_temp_file_with_prepare(
+    parent: &Path,
+    mode: u32,
+    mut prepare: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(PathBuf, OsString, File), String> {
+    for _ in 0..64 {
+        let name = temp_name("staging-file");
+        let path = parent.join(&name);
+        prepare(&path)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .read(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path);
+        match file {
+            Ok(file) => return Ok((path, name, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("could not allocate unique staging file".to_string())
+}
+
+/// Allocate a staging symlink after persisting the planned-path intent.
+pub fn create_temp_symlink_with_prepare(
+    parent: &Path,
+    target: &OsStr,
+    mut prepare: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(PathBuf, OsString), String> {
+    for _ in 0..64 {
+        let name = temp_name("staging-link");
+        let path = parent.join(&name);
+        prepare(&path)?;
+        match std::os::unix::fs::symlink(target, &path) {
+            Ok(()) => return Ok((path, name)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("could not allocate unique staging symlink".to_string())
+}
+
 fn cpath(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))
@@ -340,21 +407,30 @@ pub fn renameat2(src: &Path, dst: &Path, flags: u32) -> io::Result<()> {
     }
 }
 
-pub fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
-    match renameat2(src, dst, RENAME_NOREPLACE) {
+fn rename_noreplace_with<F>(src: &Path, dst: &Path, call: F) -> io::Result<()>
+where
+    F: FnOnce(&Path, &Path, u32) -> io::Result<()>,
+{
+    match call(src, dst, RENAME_NOREPLACE) {
         Ok(()) => Ok(()),
-        Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => {
-            if fs::symlink_metadata(dst).is_ok() {
-                Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "destination exists",
-                ))
-            } else {
-                fs::rename(src, dst)
-            }
+        Err(err)
+            if err.raw_os_error().is_some_and(|code| {
+                code == libc::ENOSYS || code == libc::ENOTSUP || code == libc::EOPNOTSUPP
+            }) =>
+        {
+            // A check-then-rename fallback is racy and could overwrite a
+            // concurrent destination. Fail closed instead.
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "atomic no-overwrite rename unavailable (renameat2 RENAME_NOREPLACE unsupported); refusing non-atomic publication",
+            ))
         }
         Err(err) => Err(err),
     }
+}
+
+pub fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+    rename_noreplace_with(src, dst, renameat2)
 }
 
 pub fn rename_exchange(a: &Path, b: &Path) -> io::Result<()> {
@@ -619,7 +695,7 @@ pub fn stage_copy(
     done_bytes: &mut u64,
     nodes: Option<&mut Vec<CopiedNode>>,
     faults: &FaultConfig,
-    on_temp: &mut dyn FnMut(&Path),
+    on_temp: &mut dyn FnMut(&Path) -> Result<(), String>,
 ) -> Result<StagedCopy, String> {
     let mut buffer = vec![0u8; COPY_BUF];
     let mut notes = Vec::new();
@@ -653,7 +729,7 @@ fn stage_entry(
     done_bytes: &mut u64,
     mut nodes: Option<&mut Vec<CopiedNode>>,
     faults: &FaultConfig,
-    on_temp: &mut dyn FnMut(&Path),
+    on_temp: &mut dyn FnMut(&Path) -> Result<(), String>,
     buffer: &mut [u8],
     notes: &mut Vec<String>,
     file_bytes: &mut u64,
@@ -678,9 +754,9 @@ fn stage_entry(
                 for _ in 0..64 {
                     let name = temp_name("staging-link");
                     let temp = temp_parent.join(&name);
+                    on_temp(&temp)?;
                     match fs::hard_link(&existing, &temp) {
                         Ok(()) => {
-                            on_temp(&temp);
                             *file_bytes = file_bytes.saturating_add(stat.size);
                             progress(stat.size);
                             *done_bytes = done_bytes.saturating_add(stat.size);
@@ -697,9 +773,9 @@ fn stage_entry(
                     }
                 }
             }
-            let (temp, _name, dest_file) = create_temp_file(temp_parent, 0o600)
-                .map_err(|e| format!("cannot create staging file: {e}"))?;
-            on_temp(&temp);
+            let (temp, _name, dest_file) =
+                create_temp_file_with_prepare(temp_parent, 0o600, |path| on_temp(path))
+                    .map_err(|e| format!("cannot create staging file: {e}"))?;
             match copy_regular_to_file(
                 source,
                 &stat,
@@ -735,9 +811,8 @@ fn stage_entry(
             }
         }
         libc::S_IFDIR => {
-            let (temp, _name) = create_temp_dir(temp_parent)
+            let (temp, _name) = create_temp_dir_with_prepare(temp_parent, |path| on_temp(path))
                 .map_err(|e| format!("cannot create staging folder: {e}"))?;
-            on_temp(&temp);
             if let Err(err) = copy_dir_children(
                 source,
                 &stat,
@@ -770,9 +845,11 @@ fn stage_entry(
         }
         libc::S_IFLNK => {
             let target = fs::read_link(source).map_err(|e| format!("read symlink: {e}"))?;
-            let (temp, _name) = create_temp_symlink(temp_parent, target.as_os_str())
+            let (temp, _name) =
+                create_temp_symlink_with_prepare(temp_parent, target.as_os_str(), |path| {
+                    on_temp(path)
+                })
                 .map_err(|e| format!("cannot create staging symlink: {e}"))?;
-            on_temp(&temp);
             preserve_metadata(&stat, source, &temp, true, notes);
             let still = fs::read_link(source).ok();
             if still.as_deref() != Some(target.as_path()) {
@@ -952,6 +1029,13 @@ fn copy_dir_children(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SparseCopyOutcome {
+    Copied,
+    Unsupported,
+    Cancelled,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn copy_regular_to_file(
     source: &Path,
@@ -974,28 +1058,38 @@ fn copy_regular_to_file(
     if !expected.same_object(&fd_stat) || !expected.unchanged(&fd_stat) {
         return Err("source changed before reading".to_string());
     }
-    let sparse = expected.size > 0 && expected.blocks.saturating_mul(512) < expected.size;
+    let sparse_candidate = expected.size > 0 && expected.blocks.saturating_mul(512) < expected.size;
     let mut written_total = 0u64;
-    let mut progress_total = 0u64;
-    let source_fd = src.as_raw_fd();
-    let dest_fd = dest.as_raw_fd();
-    if sparse
-        && copy_sparse(
-            source_fd,
-            dest_fd,
+    let mut sparse_copy_used = false;
+    if sparse_candidate {
+        match copy_sparse(
+            src.as_raw_fd(),
+            dest.as_raw_fd(),
             expected.size,
             cancel,
-            &mut |delta| {
-                progress_total = progress_total.saturating_add(delta);
-                progress(delta);
-            },
+            &mut |delta| progress(delta),
             faults,
             &mut written_total,
-        )
-    {
-        // sparse copy succeeded
-    } else {
-        // regular buffered copy (also fallback if SEEK_DATA not supported)
+        )? {
+            SparseCopyOutcome::Copied => {
+                sparse_copy_used = true;
+            }
+            SparseCopyOutcome::Cancelled => return Err("cancelled".to_string()),
+            SparseCopyOutcome::Unsupported => {
+                if cancel() {
+                    return Err("cancelled".to_string());
+                }
+                // Explicitly reset the destination before a regular fallback.
+                dest.set_len(0)
+                    .map_err(|e| format!("reset destination after sparse fallback: {e}"))?;
+                written_total = 0;
+            }
+        }
+    }
+    if !sparse_copy_used {
+        if cancel() {
+            return Err("cancelled".to_string());
+        }
         drop(src);
         let mut src = OpenOptions::new()
             .read(true)
@@ -1003,6 +1097,9 @@ fn copy_regular_to_file(
             .open(source)
             .map_err(|e| format!("open source file: {e}"))?;
         let mut dest_mut = dest;
+        dest_mut
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| format!("reset destination offset: {e}"))?;
         loop {
             if cancel() {
                 return Err("cancelled".to_string());
@@ -1028,11 +1125,10 @@ fn copy_regular_to_file(
             progress(n as u64);
             *done_bytes = done_bytes.saturating_add(n as u64);
         }
-        let _ = progress_total;
     }
     dest.set_len(expected.size)
         .map_err(|e| format!("set destination length: {e}"))?;
-    if written_total != expected.size && !sparse {
+    if !sparse_copy_used && written_total != expected.size {
         if let Ok(after) = lstat_info(source)
             && !expected.unchanged(&after)
         {
@@ -1054,98 +1150,158 @@ fn copy_sparse(
     progress: &mut dyn FnMut(u64),
     faults: &FaultConfig,
     written_total: &mut u64,
-) -> bool {
+) -> Result<SparseCopyOutcome, String> {
+    if cancel() {
+        return Ok(SparseCopyOutcome::Cancelled);
+    }
     if unsafe { libc::ftruncate(dst_fd, size as libc::off_t) } != 0 {
-        return false;
+        return Err(format!(
+            "set sparse destination length: {}",
+            io::Error::last_os_error()
+        ));
     }
     let mut offset = 0i64;
     let end = size as i64;
     let mut buf = vec![0u8; COPY_BUF];
-    let mut progressed = 0u64;
     while offset < end {
         if cancel() {
-            return true; // caller checks cancel again on return? treat as cancelled
+            return Ok(SparseCopyOutcome::Cancelled);
         }
         let data = unsafe { libc::lseek(src_fd, offset, libc::SEEK_DATA) };
         if data < 0 {
             let err = io::Error::last_os_error();
             if err.raw_os_error() == Some(libc::ENXIO) {
-                // hole to EOF
+                // Hole to EOF.
                 let remain = (end - offset) as u64;
                 if remain > 0 {
                     progress(remain);
                 }
-                return true;
+                return Ok(SparseCopyOutcome::Copied);
             }
-            // ENOTSUP/EINVAL: fall back to regular copy
-            let _ = unsafe { libc::ftruncate(dst_fd, 0) };
-            return false;
+            if err.raw_os_error().is_some_and(|code| {
+                code == libc::ENOTSUP || code == libc::EINVAL || code == libc::EOPNOTSUPP
+            }) {
+                let _ = unsafe { libc::ftruncate(dst_fd, 0) };
+                return Ok(SparseCopyOutcome::Unsupported);
+            }
+            return Err(format!("seek sparse source data: {err}"));
+        }
+        if data >= end {
+            let remain = (end - offset) as u64;
+            if remain > 0 {
+                progress(remain);
+            }
+            return Ok(SparseCopyOutcome::Copied);
         }
         let hole = unsafe { libc::lseek(src_fd, data, libc::SEEK_HOLE) };
-        let hole = if hole < 0 { end } else { hole.min(end) };
+        let hole = if hole < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error().is_some_and(|code| {
+                code == libc::ENOTSUP || code == libc::EINVAL || code == libc::EOPNOTSUPP
+            }) {
+                let _ = unsafe { libc::ftruncate(dst_fd, 0) };
+                return Ok(SparseCopyOutcome::Unsupported);
+            }
+            end
+        } else {
+            hole.min(end)
+        };
         let gap = (data - offset) as u64;
         if gap > 0 {
             progress(gap);
-            progressed += gap;
         }
         if unsafe { libc::lseek(src_fd, data, libc::SEEK_SET) } < 0 {
-            return false;
+            return Err(format!(
+                "position sparse source: {}",
+                io::Error::last_os_error()
+            ));
         }
         let mut cur = data;
         while cur < hole {
             if cancel() {
-                return true;
+                return Ok(SparseCopyOutcome::Cancelled);
             }
             let want = ((hole - cur) as usize).min(buf.len());
             let n = unsafe { libc::read(src_fd, buf.as_mut_ptr() as *mut libc::c_void, want) };
             if n < 0 {
-                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-                return false;
+                return Err(format!("read sparse source: {err}"));
             }
             if n == 0 {
-                break;
+                return Err(
+                    "source changed while copying sparse file (unexpected end of data)".to_string(),
+                );
             }
+            let n = n as usize;
             if let Some(limit) = faults.write_fail_after
                 && *written_total + n as u64 > limit
             {
-                // signal injected failure by returning false; caller fallback
-                // would incorrectly retry, so truncate and return false is not
-                // enough here. We cap by failing through a marker.
                 let _ = unsafe { libc::ftruncate(dst_fd, 0) };
-                return false;
+                return Err("No space left on device (injected ENOSPC)".to_string());
             }
-            if unsafe { libc::lseek(dst_fd, cur, libc::SEEK_SET) } < 0 {
-                return false;
-            }
-            let w = unsafe { libc::write(dst_fd, buf.as_ptr() as *const libc::c_void, n as usize) };
-            if w != n {
-                return false;
+            let mut written = 0usize;
+            while written < n {
+                if cancel() {
+                    return Ok(SparseCopyOutcome::Cancelled);
+                }
+                if unsafe { libc::lseek(dst_fd, cur + written as i64, libc::SEEK_SET) } < 0 {
+                    return Err(format!(
+                        "position sparse destination: {}",
+                        io::Error::last_os_error()
+                    ));
+                }
+                let w = unsafe {
+                    libc::write(
+                        dst_fd,
+                        buf[written..n].as_ptr() as *const libc::c_void,
+                        n - written,
+                    )
+                };
+                if w < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(format!("write sparse destination: {err}"));
+                }
+                if w == 0 {
+                    return Err("write sparse destination made no progress".to_string());
+                }
+                written += w as usize;
             }
             if let Some(delay) = faults.chunk_delay {
                 std::thread::sleep(delay);
             }
             cur += n as i64;
             *written_total += n as u64;
-            progressed += n as u64;
             progress(n as u64);
         }
         let hole_gap = (hole - cur) as u64;
         if hole_gap > 0 {
             progress(hole_gap);
-            progressed += hole_gap;
         }
         offset = hole;
     }
-    let _ = progressed;
-    true
+    Ok(SparseCopyOutcome::Copied)
 }
 
 /// Verify all copied source snapshots are unchanged and remove them in
 /// post-order. Used only for cross-filesystem moves after destination
 /// publication + durability. Never follows symlinks.
 pub fn verify_and_remove_source_nodes(nodes: &[CopiedNode]) -> Result<(), String> {
+    verify_and_remove_source_nodes_with_hook(nodes, |_| {})
+}
+
+/// Same as [`verify_and_remove_source_nodes`] with a test-only seam invoked
+/// immediately before each node's revalidation/removal.
+#[doc(hidden)]
+pub fn verify_and_remove_source_nodes_with_hook(
+    nodes: &[CopiedNode],
+    mut before_remove: impl FnMut(&Path),
+) -> Result<(), String> {
     // Full pre-verification so external changes abort before deleting anything.
     for node in nodes {
         match lstat_info(&node.path) {
@@ -1172,7 +1328,51 @@ pub fn verify_and_remove_source_nodes(nodes: &[CopiedNode]) -> Result<(), String
             .cmp(&a.path.components().count())
             .then_with(|| b.path.cmp(&a.path))
     });
+    let mut removed_links: std::collections::HashMap<(u64, u64), u64> =
+        std::collections::HashMap::new();
     for node in ordered {
+        before_remove(&node.path);
+        // Revalidate immediately before each unlink/rmdir so an externally
+        // substituted or modified object is never removed.
+        let cur = match lstat_info(&node.path) {
+            Ok(cur) => cur,
+            Err(err) => {
+                return Err(format!(
+                    "source unavailable immediately before removal; not removed ({}): {err}",
+                    crate::fs::sanitize_os_str(node.path.as_os_str())
+                ));
+            }
+        };
+        let valid = if node.stat.is_dir() {
+            // Child removals legitimately update directory timestamps; object
+            // identity and type must still match and remove_dir verifies empty.
+            node.stat.same_object(&cur) && cur.is_dir()
+        } else if node.stat.nlink > 1 && node.stat.is_regular() {
+            // Our own earlier removals of hardlink siblings decrement nlink
+            // and update ctime for the shared inode.
+            let removed = removed_links
+                .get(&(node.stat.dev, node.stat.ino))
+                .copied()
+                .unwrap_or(0);
+            let expected_nlink = node.stat.nlink.saturating_sub(removed);
+            let base_ok = if removed == 0 {
+                node.stat.unchanged(&cur)
+            } else {
+                node.stat.same_object(&cur)
+                    && cur.size == node.stat.size
+                    && cur.mtime_sec == node.stat.mtime_sec
+                    && cur.mtime_nsec == node.stat.mtime_nsec
+            };
+            base_ok && cur.nlink == expected_nlink
+        } else {
+            node.stat.unchanged(&cur)
+        };
+        if !valid {
+            return Err(format!(
+                "source changed immediately before removal; substituted or modified object not removed: {}",
+                crate::fs::sanitize_os_str(node.path.as_os_str())
+            ));
+        }
         let result = if node.stat.is_dir() {
             fs::remove_dir(&node.path)
         } else {
@@ -1183,6 +1383,11 @@ pub fn verify_and_remove_source_nodes(nodes: &[CopiedNode]) -> Result<(), String
                 "destination published but source removal was incomplete at {}: {err}",
                 crate::fs::sanitize_os_str(node.path.as_os_str())
             ));
+        }
+        if !node.stat.is_dir() {
+            *removed_links
+                .entry((node.stat.dev, node.stat.ino))
+                .or_insert(0) += 1;
         }
     }
     Ok(())
@@ -1250,4 +1455,35 @@ pub fn sync_tree(root: &Path) -> io::Result<()> {
         fsync_dir(root)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_noreplace_fails_closed_when_atomic_rename_unavailable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("source.txt");
+        let dst = tmp.path().join("target.txt");
+        fs::write(&src, b"source").unwrap();
+        fs::write(&dst, b"existing target").unwrap();
+        let err = rename_noreplace_with(&src, &dst, |_, _, _| {
+            Err(io::Error::from_raw_os_error(libc::ENOSYS))
+        })
+        .expect_err("must not fall back to non-atomic rename");
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(fs::read(&src).unwrap(), b"source");
+        assert_eq!(fs::read(&dst).unwrap(), b"existing target");
+
+        // A missing destination is also left untouched (no fallback rename).
+        let missing = tmp.path().join("missing.txt");
+        let err = rename_noreplace_with(&src, &missing, |_, _, _| {
+            Err(io::Error::from_raw_os_error(libc::ENOSYS))
+        })
+        .expect_err("must fail closed for missing destination too");
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert!(src.exists());
+        assert!(!missing.exists());
+    }
 }
