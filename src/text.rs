@@ -471,6 +471,14 @@ fn locale() -> String {
 mod tests {
     use super::*;
 
+    /// Mirrors the fallback loading order in `FALLBACK_FONTS`: a group is
+    /// available when its first existing candidate path is present.
+    fn fallback_group_loaded(group: usize) -> bool {
+        FALLBACK_FONTS[group]
+            .iter()
+            .any(|path| Path::new(path).is_file())
+    }
+
     #[test]
     fn bundled_fonts_load_fast_and_shape_latin() {
         let start = std::time::Instant::now();
@@ -572,15 +580,15 @@ mod tests {
             "नमस्ते",
             "😀 emoji",
         ];
-        let has_fallback = engine.fallback_loaded() > 0;
+        // Shaping any script must never panic, even when the host has no
+        // fallback face covering it.
         for text in host_scripts {
-            let shaped = engine.shape(text, style);
-            if has_fallback {
-                assert!(!shaped.glyphs.is_empty(), "{text} produced no glyphs");
-                assert!(shaped.width > 0.0, "{text} has zero width");
-            }
+            let _ = engine.shape(text, style);
         }
-        if has_fallback {
+        // Capability-specific assertions only run when the matching system
+        // fallback face was actually loaded; CI containers often ship only a
+        // subset of Noto (for example emoji without CJK or Arabic).
+        if fallback_group_loaded(0) {
             let cjk = engine.shape("日本語のファイル", style);
             let primary_fonts: Vec<fontdb::ID> = engine
                 .shape("abc", style)
@@ -594,21 +602,37 @@ mod tests {
                     .any(|g| !primary_fonts.contains(&g.font_id)),
                 "CJK falls back to a loaded fallback face"
             );
-            let arabic = engine.shape("مرحبا", style);
-            assert!(!arabic.glyphs.is_empty());
+        }
+        if fallback_group_loaded(2) {
+            let shaped = engine.shape("مرحبا بالعالم", style);
+            assert!(!shaped.glyphs.is_empty(), "Arabic produced no glyphs");
+            assert!(shaped.width > 0.0, "Arabic has zero width");
+        }
+        if fallback_group_loaded(3) {
+            let shaped = engine.shape("עברית שלום", style);
+            assert!(!shaped.glyphs.is_empty(), "Hebrew produced no glyphs");
+            assert!(shaped.width > 0.0, "Hebrew has zero width");
+        }
+        if fallback_group_loaded(1) {
+            let emoji = engine.shape("😀 emoji", style);
+            assert!(!emoji.glyphs.is_empty(), "emoji produced no glyphs");
         }
     }
 
     #[test]
     fn rtl_text_is_reordered_by_bidi_shaping() {
         let mut engine = TextEngine::new();
-        if engine.fallback_loaded() == 0 {
+        let sample = if fallback_group_loaded(2) {
+            "abc مرحبا"
+        } else if fallback_group_loaded(3) {
+            "abc שלום"
+        } else {
             // No RTL-capable fallback face on this host (e.g. minimal CI
             // container); bidi reordering is only meaningful with real glyphs.
-            eprintln!("skipping RTL reorder assertion: no fallback font loaded");
+            eprintln!("skipping RTL reorder assertion: no RTL fallback font loaded");
             return;
-        }
-        let mixed = engine.shape("abc مرحبا", TextStyle::sans(15.0, 400));
+        };
+        let mixed = engine.shape(sample, TextStyle::sans(15.0, 400));
         let xs: Vec<f32> = mixed.glyphs.iter().map(|g| g.x).collect();
         assert!(
             xs.windows(2).any(|w| w[1] < w[0]),
