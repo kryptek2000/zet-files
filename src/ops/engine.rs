@@ -1,0 +1,2378 @@
+//! Asynchronous safe operation engine: bounded queue + single operation
+//! worker thread, persistent journal, conflict resolution, progress events.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use super::fsops::{
+    self, FaultConfig, StagedCopy, StatInfo, lstat_info, path_is_within, unique_name,
+    validate_new_name,
+};
+use super::journal::{self, Journal};
+use super::trash;
+use super::{
+    ConflictPolicy, ItemOutcome, JobProgress, JobState, JournalRecord, OpEvent, OperationKind,
+    OperationReceipt, OperationRequest, ReceiptItem, encode_path, now_unix_ms, state_dir,
+};
+
+const COMMAND_QUEUE_CAPACITY: usize = 64;
+const EVENT_QUEUE_CAPACITY: usize = 512;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictChoice {
+    Replace,
+    Skip,
+    KeepBoth,
+}
+
+impl ConflictChoice {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Replace => "Replace",
+            Self::Skip => "Skip",
+            Self::KeepBoth => "Keep Both",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConflictDecision {
+    pub choice: ConflictChoice,
+    pub apply_to_remaining: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConflictPrompt {
+    pub job_id: u64,
+    pub conflict_id: u64,
+    pub item_index: usize,
+    pub total_items: usize,
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub source_is_dir: bool,
+    pub source_label: String,
+    pub target_label: String,
+    pub kind: OperationKind,
+}
+
+enum WorkerCommand {
+    Submit {
+        job_id: u64,
+        request: OperationRequest,
+    },
+    ListTrash {
+        request_id: u64,
+    },
+}
+
+#[derive(Clone)]
+struct Emitter {
+    results: SyncSender<OpEvent>,
+    wake_pending: Arc<AtomicBool>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Emitter {
+    fn send(&self, event: OpEvent) -> bool {
+        if self.results.send(event).is_err() {
+            return false;
+        }
+        if !self.wake_pending.swap(true, Ordering::AcqRel) {
+            (self.wake)();
+        }
+        true
+    }
+}
+
+type ConflictRegistry = Arc<(Mutex<HashMap<(u64, u64), ConflictDecision>>, Condvar)>;
+
+/// UI-side handle to the operations worker. All methods are non-blocking;
+/// submissions are rejected honestly when the bounded queue is full.
+pub struct OperationEngine {
+    commands: SyncSender<WorkerCommand>,
+    events: Receiver<OpEvent>,
+    next_job: AtomicU64,
+    cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    conflicts: ConflictRegistry,
+    wake_pending: Arc<AtomicBool>,
+    _worker: JoinHandle<()>,
+}
+
+#[derive(Clone, Default)]
+struct EngineConfig {
+    copy_delay: Option<Duration>,
+    write_fail_after: Option<u64>,
+}
+
+impl OperationEngine {
+    pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::spawn_with_config(wake, EngineConfig::default())
+    }
+
+    /// Deterministic test/probe constructor that slows copy chunks and/or
+    /// injects an ENOSPC write failure after N bytes. Never used by the app.
+    #[doc(hidden)]
+    pub fn spawn_for_tests(
+        wake: impl Fn() + Send + Sync + 'static,
+        copy_delay: Option<Duration>,
+        write_fail_after: Option<u64>,
+    ) -> Self {
+        Self::spawn_with_config(
+            wake,
+            EngineConfig {
+                copy_delay,
+                write_fail_after,
+            },
+        )
+    }
+
+    fn spawn_with_config(wake: impl Fn() + Send + Sync + 'static, config: EngineConfig) -> Self {
+        let (cmd_tx, cmd_rx) = sync_channel::<WorkerCommand>(COMMAND_QUEUE_CAPACITY);
+        let (res_tx, res_rx) = sync_channel::<OpEvent>(EVENT_QUEUE_CAPACITY);
+        let wake_pending = Arc::new(AtomicBool::new(false));
+        let cancels = Arc::new(Mutex::new(HashMap::new()));
+        let conflicts: ConflictRegistry = Arc::new((Mutex::new(HashMap::new()), Condvar::new()));
+        let emitter = Emitter {
+            results: res_tx,
+            wake_pending: Arc::clone(&wake_pending),
+            wake: Arc::new(wake),
+        };
+        let worker_emitter = emitter;
+        let worker_cancels = Arc::clone(&cancels);
+        let worker_conflicts = Arc::clone(&conflicts);
+        let worker = thread::Builder::new()
+            .name("zet-files-ops".to_string())
+            .spawn(move || {
+                worker_loop(
+                    cmd_rx,
+                    worker_emitter,
+                    worker_cancels,
+                    worker_conflicts,
+                    config,
+                )
+            })
+            .expect("spawn operations worker");
+        let seed = now_unix_ms().saturating_mul(1000);
+        Self {
+            commands: cmd_tx,
+            events: res_rx,
+            next_job: AtomicU64::new(seed),
+            cancels,
+            conflicts,
+            wake_pending,
+            _worker: worker,
+        }
+    }
+
+    /// Queue an operation. The worker plans and executes it asynchronously;
+    /// `ConflictPolicy::Ask` pauses on conflicts until `resolve_conflict`.
+    pub fn submit(&self, request: OperationRequest) -> Result<u64, String> {
+        let job_id = self.next_job.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut map) = self.cancels.lock() {
+            map.insert(job_id, cancel);
+        }
+        match self
+            .commands
+            .try_send(WorkerCommand::Submit { job_id, request })
+        {
+            Ok(()) => Ok(job_id),
+            Err(TrySendError::Full(_)) => {
+                if let Ok(mut map) = self.cancels.lock() {
+                    map.remove(&job_id);
+                }
+                Err("Operation queue is full; wait for current jobs to finish".to_string())
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                Err("Operation worker is unavailable".to_string())
+            }
+        }
+    }
+
+    pub fn cancel(&self, job_id: u64) {
+        if let Ok(map) = self.cancels.lock()
+            && let Some(flag) = map.get(&job_id)
+        {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn resolve_conflict(&self, job_id: u64, conflict_id: u64, decision: ConflictDecision) {
+        let (lock, cv) = &*self.conflicts;
+        if let Ok(mut map) = lock.lock() {
+            map.insert((job_id, conflict_id), decision);
+            cv.notify_all();
+        }
+    }
+
+    pub fn list_trash(&self, request_id: u64) -> Result<(), String> {
+        self.commands
+            .try_send(WorkerCommand::ListTrash { request_id })
+            .map_err(|_| "Operation worker queue is full".to_string())
+    }
+
+    pub fn begin_drain(&self) {
+        self.wake_pending.store(false, Ordering::Release);
+    }
+
+    pub fn try_recv(&self) -> Option<OpEvent> {
+        self.events.try_recv().ok()
+    }
+}
+
+fn worker_loop(
+    commands: Receiver<WorkerCommand>,
+    emitter: Emitter,
+    cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    conflicts: ConflictRegistry,
+    config: EngineConfig,
+) {
+    let jpath = journal::journal_file_path();
+    match journal::recover_journal(&jpath) {
+        Ok(recovered) => {
+            let all = journal::load_receipts(&jpath).unwrap_or_else(|_| recovered.clone());
+            if !all.is_empty() {
+                let _ = emitter.send(OpEvent::Recovered(all));
+            } else if !recovered.is_empty() {
+                let _ = emitter.send(OpEvent::Recovered(recovered));
+            }
+        }
+        Err(err) => {
+            eprintln!(
+                "zet-files: operations journal recovery unavailable ({}): {err}",
+                crate::fs::sanitize_os_str(jpath.as_os_str())
+            );
+        }
+    }
+    while let Ok(command) = commands.recv() {
+        match command {
+            WorkerCommand::Submit { job_id, request } => {
+                let cancel = cancels
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&job_id).cloned())
+                    .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+                let runner = Runner::new(
+                    job_id,
+                    request,
+                    cancel,
+                    emitter.clone(),
+                    conflicts.clone(),
+                    config.clone(),
+                );
+                runner.run();
+                if let Ok(mut map) = cancels.lock() {
+                    map.remove(&job_id);
+                }
+            }
+            WorkerCommand::ListTrash { request_id } => {
+                let result = trash::list_trash();
+                let _ = emitter.send(OpEvent::TrashList { request_id, result });
+            }
+        }
+    }
+}
+
+struct PlanStats {
+    bytes: u64,
+    entries: u64,
+}
+
+struct PlanItem {
+    index: usize,
+    source: PathBuf,
+    target: Option<PathBuf>,
+    source_stat: Option<StatInfo>,
+    stats: PlanStats,
+    plan_error: Option<String>,
+    trash_dir: Option<PathBuf>,
+    restore_original: Option<PathBuf>,
+}
+
+struct JobPlan {
+    items: Vec<PlanItem>,
+    dest_dir: Option<(PathBuf, StatInfo)>,
+    total_bytes: u64,
+}
+
+enum ConflictPlan {
+    Normal(PathBuf),
+    KeptBoth(PathBuf),
+    Replace(PathBuf, StatInfo),
+    Skip,
+}
+
+struct ItemExec {
+    outcome: ItemOutcome,
+    target: Option<PathBuf>,
+    bytes: u64,
+    error: Option<String>,
+    notes: Vec<String>,
+}
+
+impl ItemExec {
+    fn failed(error: impl Into<String>) -> Self {
+        Self {
+            outcome: ItemOutcome::Failed,
+            target: None,
+            bytes: 0,
+            error: Some(error.into()),
+            notes: Vec::new(),
+        }
+    }
+}
+
+struct Runner {
+    job_id: u64,
+    request: OperationRequest,
+    cancel: Arc<AtomicBool>,
+    emitter: Emitter,
+    conflicts: ConflictRegistry,
+    policy_override: Option<ConflictChoice>,
+    next_conflict: u64,
+    journal: Option<Journal>,
+    items: Vec<ReceiptItem>,
+    notes: Vec<String>,
+    started_ms: u64,
+    progress: JobProgress,
+    last_emit: Instant,
+    tracker: HashMap<(u64, u64), PathBuf>,
+    dest_dir: Option<(PathBuf, StatInfo)>,
+    config: EngineConfig,
+}
+
+impl Runner {
+    fn new(
+        job_id: u64,
+        request: OperationRequest,
+        cancel: Arc<AtomicBool>,
+        emitter: Emitter,
+        conflicts: ConflictRegistry,
+        config: EngineConfig,
+    ) -> Self {
+        let started_ms = now_unix_ms();
+        let kind = request.kind;
+        Self {
+            job_id,
+            request,
+            cancel,
+            emitter,
+            conflicts,
+            policy_override: None,
+            next_conflict: 1,
+            journal: None,
+            items: Vec::new(),
+            notes: Vec::new(),
+            started_ms,
+            progress: JobProgress {
+                job_id,
+                kind,
+                state: JobState::Planning,
+                total_items: 0,
+                completed_items: 0,
+                total_bytes: 0,
+                done_bytes: 0,
+                current: Some("Planning…".to_string()),
+                started_ms,
+                errors: Vec::new(),
+            },
+            last_emit: Instant::now() - PROGRESS_INTERVAL,
+            tracker: HashMap::new(),
+            dest_dir: None,
+            config,
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+
+    fn emit_progress(&mut self, force: bool) {
+        if !force && self.last_emit.elapsed() < PROGRESS_INTERVAL {
+            return;
+        }
+        self.last_emit = Instant::now();
+        let _ = self.emitter.send(OpEvent::JobUpdate(self.progress.clone()));
+    }
+
+    fn progress_sink(&self) -> (Emitter, JobProgress, Cell<u64>, Cell<Instant>) {
+        (
+            self.emitter.clone(),
+            self.progress.clone(),
+            Cell::new(self.progress.done_bytes),
+            Cell::new(Instant::now() - PROGRESS_INTERVAL),
+        )
+    }
+
+    fn run(mut self) {
+        let jpath = super::journal_path();
+        let journal = match Journal::open(&jpath) {
+            Ok(j) => j,
+            Err(err) => {
+                let receipt = OperationReceipt {
+                    job_id: self.job_id,
+                    kind: self.request.kind,
+                    state: JobState::Failed,
+                    started_ms: self.started_ms,
+                    finished_ms: now_unix_ms(),
+                    items: Vec::new(),
+                    total_bytes: 0,
+                    attempted_bytes: 0,
+                    summary: format!(
+                        "{} failed before mutation: operation journal unavailable: {err}",
+                        self.request.kind.label()
+                    ),
+                    notes: vec![
+                        "No filesystem mutation was attempted because durable receipting was unavailable."
+                            .to_string(),
+                    ],
+                    recovered: false,
+                };
+                self.emit_progress_terminal(&receipt);
+                let _ = self.emitter.send(OpEvent::JobFinished(receipt));
+                return;
+            }
+        };
+        self.journal = Some(journal);
+        self.emit_progress(true);
+
+        let plan = match self.build_plan() {
+            Ok(plan) => plan,
+            Err(err) => {
+                let (state, summary) = if err == "cancelled" {
+                    (
+                        JobState::Cancelled,
+                        format!("{} cancelled during planning", self.request.kind.label()),
+                    )
+                } else {
+                    (
+                        JobState::Failed,
+                        format!("{} failed: {err}", self.request.kind.label()),
+                    )
+                };
+                let receipt = self.finish_receipt(state, summary, 0);
+                self.emit_progress_terminal(&receipt);
+                let _ = self.emitter.send(OpEvent::JobFinished(receipt));
+                return;
+            }
+        };
+        self.progress.total_items = plan.items.len();
+        self.progress.total_bytes = plan.total_bytes;
+        self.dest_dir = plan.dest_dir.clone();
+        self.progress.state = JobState::Running;
+        self.emit_progress(true);
+
+        let started_summary = self.request_summary();
+        if let Some(journal) = self.journal.as_mut() {
+            let record = JournalRecord::JobStarted {
+                job_id: self.job_id,
+                time_ms: self.started_ms,
+                kind: self.request.kind,
+                policy: self.request.policy,
+                summary: started_summary,
+            };
+            if let Err(err) = journal.append(&record) {
+                let summary = format!(
+                    "{} failed before mutation: journal write failed: {err}",
+                    self.request.kind.label()
+                );
+                let receipt = self.finish_receipt(JobState::Failed, summary, 0);
+                self.emit_progress_terminal(&receipt);
+                let _ = self.emitter.send(OpEvent::JobFinished(receipt));
+                return;
+            }
+        }
+
+        let mut cancelled_at: Option<usize> = None;
+        for (index, item) in plan.items.iter().enumerate() {
+            if self.cancelled() {
+                cancelled_at = Some(index);
+                break;
+            }
+            self.progress.current = Some(item_label(&item.source, &item.target));
+            let exec = self.execute_item(index, item);
+            let receipt_item = ReceiptItem {
+                source: item.source.clone(),
+                target: exec.target.clone().or_else(|| item.target.clone()),
+                outcome: exec.outcome,
+                error: exec.error.clone(),
+                bytes: exec.bytes,
+                notes: exec.notes.clone(),
+            };
+            if let Some(err) = &exec.error {
+                self.progress.errors.push(err.clone());
+            }
+            self.items.push(receipt_item.clone());
+            self.progress.completed_items += 1;
+            self.emit_progress(false);
+            if let Some(journal) = self.journal.as_mut() {
+                let record = JournalRecord::ItemResult {
+                    job_id: self.job_id,
+                    item_id: item.index as u64,
+                    source: encode_path(&receipt_item.source),
+                    target: receipt_item.target.as_ref().map(|p| encode_path(p)),
+                    outcome: receipt_item.outcome,
+                    error: receipt_item.error.clone(),
+                    bytes: receipt_item.bytes,
+                    notes: receipt_item.notes.clone(),
+                };
+                let _ = journal.append(&record);
+            }
+            self.last_emit = Instant::now();
+        }
+        if let Some(start) = cancelled_at {
+            for item in &plan.items[start..] {
+                self.items.push(ReceiptItem {
+                    source: item.source.clone(),
+                    target: item.target.clone(),
+                    outcome: ItemOutcome::Cancelled,
+                    error: Some("cancelled before starting".to_string()),
+                    bytes: 0,
+                    notes: Vec::new(),
+                });
+            }
+            self.progress.completed_items = plan.items.len();
+        }
+
+        let (state, summary) = self.summarize_state();
+        let receipt = self.finish_receipt(state, summary, plan.total_bytes);
+        self.emit_progress_terminal(&receipt);
+        let _ = self.emitter.send(OpEvent::JobFinished(receipt));
+    }
+
+    fn emit_progress_terminal(&mut self, receipt: &OperationReceipt) {
+        self.progress.state = receipt.state;
+        self.progress.done_bytes = self.progress.done_bytes.min(self.progress.total_bytes);
+        self.progress.current = None;
+        self.progress.errors = receipt
+            .items
+            .iter()
+            .filter_map(|i| i.error.clone())
+            .take(8)
+            .collect();
+        self.emit_progress(true);
+    }
+
+    fn summarize_state(&self) -> (JobState, String) {
+        let total = self.items.len();
+        let success = self.items.iter().filter(|i| i.outcome.is_success()).count();
+        let skipped = self
+            .items
+            .iter()
+            .filter(|i| i.outcome == ItemOutcome::Skipped)
+            .count();
+        let cancelled = self
+            .items
+            .iter()
+            .filter(|i| i.outcome == ItemOutcome::Cancelled)
+            .count();
+        let failed = self
+            .items
+            .iter()
+            .filter(|i| matches!(i.outcome, ItemOutcome::Failed | ItemOutcome::Interrupted))
+            .count();
+        let state = if cancelled > 0 {
+            JobState::Cancelled
+        } else if failed == 0 {
+            JobState::Succeeded
+        } else if success == 0 && skipped == 0 {
+            JobState::Failed
+        } else {
+            JobState::Partial
+        };
+        let bytes = self.items.iter().map(|i| i.bytes).sum::<u64>();
+        let mut summary = format!(
+            "{}: {} done, {} skipped, {} failed{} ({})",
+            self.request.kind.label(),
+            success,
+            skipped,
+            failed,
+            if cancelled > 0 {
+                format!(", {cancelled} cancelled")
+            } else {
+                String::new()
+            },
+            crate::fs::format_size_detail(bytes)
+        );
+        if let Some(error) = self.items.iter().find_map(|i| {
+            i.error
+                .as_ref()
+                .filter(|_| i.outcome == ItemOutcome::Failed)
+        }) {
+            summary.push_str(&format!(" — {error}"));
+        }
+        let _ = total;
+        (state, summary)
+    }
+
+    fn finish_receipt(
+        &mut self,
+        state: JobState,
+        summary: String,
+        total_bytes: u64,
+    ) -> OperationReceipt {
+        let receipt = OperationReceipt {
+            job_id: self.job_id,
+            kind: self.request.kind,
+            state,
+            started_ms: self.started_ms,
+            finished_ms: now_unix_ms(),
+            items: self.items.clone(),
+            total_bytes,
+            attempted_bytes: self.items.iter().map(|i| i.bytes).sum(),
+            summary,
+            notes: self.notes.clone(),
+            recovered: false,
+        };
+        if let Some(journal) = self.journal.as_mut() {
+            let stored = super::StoredReceipt::from_receipt(&receipt);
+            let record = JournalRecord::JobFinished {
+                receipt: stored,
+                recovered: false,
+            };
+            if let Err(err) = journal.append(&record) {
+                self.notes
+                    .push(format!("final receipt could not be persisted: {err}"));
+            }
+        }
+        receipt
+    }
+
+    fn request_summary(&self) -> String {
+        match self.request.kind {
+            OperationKind::CreateFile | OperationKind::CreateFolder => format!(
+                "{} in {}",
+                crate::fs::sanitize_os_str(self.request.name.as_deref().unwrap_or_default()),
+                crate::fs::sanitize_os_str(
+                    self.request
+                        .destination
+                        .as_deref()
+                        .unwrap_or(Path::new(""))
+                        .as_os_str()
+                )
+            ),
+            OperationKind::Rename => format!(
+                "Rename {} -> {}",
+                crate::fs::sanitize_os_str(
+                    self.request
+                        .sources
+                        .first()
+                        .map(|p| p.as_os_str())
+                        .unwrap_or_default()
+                ),
+                crate::fs::sanitize_os_str(self.request.name.as_deref().unwrap_or_default())
+            ),
+            OperationKind::Copy | OperationKind::Move => format!(
+                "{} {} item(s) to {}",
+                self.request.kind.label(),
+                self.request.sources.len(),
+                crate::fs::sanitize_os_str(
+                    self.request
+                        .destination
+                        .as_deref()
+                        .unwrap_or(Path::new(""))
+                        .as_os_str()
+                )
+            ),
+            OperationKind::Trash => format!("Move {} item(s) to Trash", self.request.sources.len()),
+            OperationKind::Restore => format!(
+                "Restore {} from Trash",
+                self.request
+                    .sources
+                    .first()
+                    .map(|p| crate::fs::sanitize_os_str(p.as_os_str()))
+                    .unwrap_or_default()
+            ),
+        }
+    }
+
+    fn normalize_request(&self) -> OperationRequest {
+        let mut req = self.request.clone();
+        req.sources = req
+            .sources
+            .iter()
+            .map(|p| fsops::lexical_absolute(p))
+            .collect();
+        req.destination = req.destination.as_ref().map(|p| fsops::lexical_absolute(p));
+        req.restore_to = req.restore_to.as_ref().map(|p| fsops::lexical_absolute(p));
+        req
+    }
+
+    fn build_plan(&mut self) -> Result<JobPlan, String> {
+        let req = self.normalize_request();
+        match req.kind {
+            OperationKind::CreateFile | OperationKind::CreateFolder => {
+                let dest = req
+                    .destination
+                    .clone()
+                    .ok_or_else(|| "destination folder missing".to_string())?;
+                let dest_stat = lstat_info(&dest)
+                    .map_err(|e| format!("destination folder unavailable: {e}"))?;
+                if !dest_stat.is_dir() {
+                    return Err("destination is not a folder".to_string());
+                }
+                let name = req.name.clone().unwrap_or_default();
+                let mut plan_error = None;
+                if let Err(err) = validate_new_name(&name) {
+                    plan_error = Some(err);
+                }
+                let target = Some(dest.join(&name));
+                Ok(JobPlan {
+                    items: vec![PlanItem {
+                        index: 0,
+                        source: PathBuf::new(),
+                        target,
+                        source_stat: None,
+                        stats: PlanStats {
+                            bytes: 0,
+                            entries: 1,
+                        },
+                        plan_error,
+                        trash_dir: None,
+                        restore_original: None,
+                    }],
+                    dest_dir: Some((dest, dest_stat)),
+                    total_bytes: 0,
+                })
+            }
+            OperationKind::Rename => {
+                if req.sources.len() != 1 {
+                    return Err("rename requires exactly one source".to_string());
+                }
+                let source = req.sources[0].clone();
+                let name = req.name.clone().unwrap_or_default();
+                let mut plan_error = None;
+                if let Err(err) = validate_new_name(&name) {
+                    plan_error = Some(err);
+                }
+                let Some(parent) = source.parent() else {
+                    return Err("source has no parent folder".to_string());
+                };
+                let parent = parent.to_path_buf();
+                let parent_stat =
+                    lstat_info(&parent).map_err(|e| format!("source folder unavailable: {e}"))?;
+                if !parent_stat.is_dir() {
+                    return Err("source parent is not a folder".to_string());
+                }
+                let target = parent.join(&name);
+                let source_stat = match lstat_info(&source) {
+                    Ok(s) => Some(s),
+                    Err(err) => {
+                        if plan_error.is_none() {
+                            plan_error = Some(format!("source unavailable: {err}"));
+                        }
+                        None
+                    }
+                };
+                if source_stat.is_some() && target == source && plan_error.is_none() {
+                    plan_error = Some("new name is the same as the current name".to_string());
+                }
+                Ok(JobPlan {
+                    items: vec![PlanItem {
+                        index: 0,
+                        source,
+                        target: Some(target),
+                        source_stat,
+                        stats: PlanStats {
+                            bytes: 0,
+                            entries: 1,
+                        },
+                        plan_error,
+                        trash_dir: None,
+                        restore_original: None,
+                    }],
+                    dest_dir: Some((parent, parent_stat)),
+                    total_bytes: 0,
+                })
+            }
+            OperationKind::Copy | OperationKind::Move => {
+                if req.sources.is_empty() {
+                    return Err("no items selected".to_string());
+                }
+                let dest = req
+                    .destination
+                    .clone()
+                    .ok_or_else(|| "destination folder missing".to_string())?;
+                let dest_stat = lstat_info(&dest)
+                    .map_err(|e| format!("destination folder unavailable: {e}"))?;
+                if !dest_stat.is_dir() {
+                    return Err("destination is not a folder".to_string());
+                }
+                let mut items = Vec::with_capacity(req.sources.len());
+                let mut total_bytes = 0u64;
+                for (index, source) in req.sources.iter().enumerate() {
+                    let Some(name) = source.file_name() else {
+                        items.push(PlanItem {
+                            index,
+                            source: source.clone(),
+                            target: None,
+                            source_stat: None,
+                            stats: PlanStats {
+                                bytes: 0,
+                                entries: 0,
+                            },
+                            plan_error: Some("source has no filename".to_string()),
+                            trash_dir: None,
+                            restore_original: None,
+                        });
+                        continue;
+                    };
+                    let target = dest.join(name);
+                    let mut plan_error = None;
+                    let source_stat = match lstat_info(source) {
+                        Ok(s) => Some(s),
+                        Err(err) => {
+                            plan_error = Some(format!("source unavailable: {err}"));
+                            None
+                        }
+                    };
+                    if let Some(stat) = &source_stat {
+                        if stat.mode & libc::S_IFMT == libc::S_IFDIR
+                            && path_is_within(source, &target)
+                        {
+                            plan_error = Some(
+                                "cannot copy or move a folder into itself or its descendants"
+                                    .to_string(),
+                            );
+                        }
+                        if req.kind == OperationKind::Move && target == *source {
+                            plan_error.get_or_insert_with(|| {
+                                "source and destination are the same path".to_string()
+                            });
+                        }
+                    }
+                    let stats = if plan_error.is_none()
+                        && source_stat.as_ref().is_some_and(|s| s.is_dir())
+                    {
+                        match measure_source(source, &self.cancel) {
+                            Ok(s) => s,
+                            Err(err) if err == "cancelled" => return Err("cancelled".to_string()),
+                            Err(err) => {
+                                plan_error = Some(err);
+                                PlanStats {
+                                    bytes: 0,
+                                    entries: 0,
+                                }
+                            }
+                        }
+                    } else if let Some(stat) = &source_stat {
+                        match stat.mode & libc::S_IFMT {
+                            libc::S_IFREG => PlanStats {
+                                bytes: stat.size,
+                                entries: 1,
+                            },
+                            libc::S_IFLNK | libc::S_IFDIR => PlanStats {
+                                bytes: 0,
+                                entries: 1,
+                            },
+                            _ => {
+                                plan_error.get_or_insert_with(|| {
+                                    format!(
+                                        "unsupported special file type ({}) — not operated on",
+                                        stat.kind_name()
+                                    )
+                                });
+                                PlanStats {
+                                    bytes: 0,
+                                    entries: 0,
+                                }
+                            }
+                        }
+                    } else {
+                        PlanStats {
+                            bytes: 0,
+                            entries: 0,
+                        }
+                    };
+                    if plan_error.is_none() {
+                        total_bytes = total_bytes.saturating_add(stats.bytes);
+                    }
+                    items.push(PlanItem {
+                        index,
+                        source: source.clone(),
+                        target: Some(target),
+                        source_stat,
+                        stats,
+                        plan_error,
+                        trash_dir: None,
+                        restore_original: None,
+                    });
+                }
+                Ok(JobPlan {
+                    items,
+                    dest_dir: Some((dest, dest_stat)),
+                    total_bytes,
+                })
+            }
+            OperationKind::Trash => {
+                if req.sources.is_empty() {
+                    return Err("no items selected".to_string());
+                }
+                let mut items = Vec::with_capacity(req.sources.len());
+                let mut total_bytes = 0u64;
+                for (index, source) in req.sources.iter().enumerate() {
+                    let trash_dir = trash::trash_dir_for_source(source);
+                    let mut plan_error = None;
+                    let source_stat = match lstat_info(source) {
+                        Ok(s) => Some(s),
+                        Err(err) => {
+                            plan_error = Some(format!("source unavailable: {err}"));
+                            None
+                        }
+                    };
+                    if let Some(stat) = &source_stat {
+                        if !matches!(
+                            stat.mode & libc::S_IFMT,
+                            libc::S_IFREG | libc::S_IFDIR | libc::S_IFLNK
+                        ) {
+                            plan_error = Some(format!(
+                                "unsupported special file type ({}) — not trashed",
+                                stat.kind_name()
+                            ));
+                        }
+                        if stat.is_dir() && path_is_within(source, &trash_dir) {
+                            plan_error = Some(
+                                "cannot move a folder that contains the Trash into Trash"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    let stats = if plan_error.is_none()
+                        && source_stat.as_ref().is_some_and(|s| s.is_dir())
+                    {
+                        match measure_source(source, &self.cancel) {
+                            Ok(s) => s,
+                            Err(err) if err == "cancelled" => return Err("cancelled".to_string()),
+                            Err(err) => {
+                                plan_error = Some(err);
+                                PlanStats {
+                                    bytes: 0,
+                                    entries: 0,
+                                }
+                            }
+                        }
+                    } else if let Some(stat) = &source_stat {
+                        PlanStats {
+                            bytes: if stat.is_regular() { stat.size } else { 0 },
+                            entries: 1,
+                        }
+                    } else {
+                        PlanStats {
+                            bytes: 0,
+                            entries: 0,
+                        }
+                    };
+                    if plan_error.is_none() {
+                        total_bytes = total_bytes.saturating_add(stats.bytes);
+                    }
+                    items.push(PlanItem {
+                        index,
+                        source: source.clone(),
+                        target: None,
+                        source_stat,
+                        stats,
+                        plan_error,
+                        trash_dir: Some(trash_dir),
+                        restore_original: None,
+                    });
+                }
+                Ok(JobPlan {
+                    items,
+                    dest_dir: None,
+                    total_bytes,
+                })
+            }
+            OperationKind::Restore => {
+                if req.sources.len() != 1 {
+                    return Err("restore requires exactly one trashed item per request".to_string());
+                }
+                let source = req.sources[0].clone();
+                let Some(trash_dir) = source
+                    .parent()
+                    .filter(|p| p.file_name() == Some(std::ffi::OsStr::new("files")))
+                    .and_then(|p| p.parent())
+                    .map(Path::to_path_buf)
+                else {
+                    return Err("source is not inside a Trash files folder".to_string());
+                };
+                let Some(name) = source.file_name().map(|n| n.to_os_string()) else {
+                    return Err("trashed item has no filename".to_string());
+                };
+                let mut info_name = name.as_bytes().to_vec();
+                info_name.extend_from_slice(b".trashinfo");
+                let info_path = trash_dir
+                    .join("info")
+                    .join(std::ffi::OsString::from_vec(info_name));
+                let mut plan_error = None;
+                let source_stat = match lstat_info(&source) {
+                    Ok(s) => Some(s),
+                    Err(err) => {
+                        plan_error = Some(format!("trashed item unavailable: {err}"));
+                        None
+                    }
+                };
+                let original = match trash::read_trash_info(&info_path) {
+                    Ok((path, _)) => Some(path),
+                    Err(err) => {
+                        plan_error
+                            .get_or_insert_with(|| format!("trash metadata unavailable: {err}"));
+                        None
+                    }
+                };
+                let target = req.restore_to.clone().or(original.clone());
+                if target.is_none() && plan_error.is_none() {
+                    plan_error = Some("original location unknown".to_string());
+                }
+                if source_stat.as_ref().is_some_and(|s| {
+                    !matches!(
+                        s.mode & libc::S_IFMT,
+                        libc::S_IFREG | libc::S_IFDIR | libc::S_IFLNK
+                    )
+                }) {
+                    plan_error = Some("unsupported special file type in Trash".to_string());
+                }
+                let stats =
+                    if plan_error.is_none() && source_stat.as_ref().is_some_and(|s| s.is_dir()) {
+                        match measure_source(&source, &self.cancel) {
+                            Ok(s) => s,
+                            Err(err) if err == "cancelled" => return Err("cancelled".to_string()),
+                            Err(err) => {
+                                plan_error = Some(err);
+                                PlanStats {
+                                    bytes: 0,
+                                    entries: 0,
+                                }
+                            }
+                        }
+                    } else if let Some(stat) = &source_stat {
+                        PlanStats {
+                            bytes: if stat.is_regular() { stat.size } else { 0 },
+                            entries: 1,
+                        }
+                    } else {
+                        PlanStats {
+                            bytes: 0,
+                            entries: 0,
+                        }
+                    };
+                let total_bytes = if plan_error.is_none() { stats.bytes } else { 0 };
+                Ok(JobPlan {
+                    items: vec![PlanItem {
+                        index: 0,
+                        source,
+                        target,
+                        source_stat,
+                        stats,
+                        plan_error,
+                        trash_dir: Some(trash_dir),
+                        restore_original: original,
+                    }],
+                    dest_dir: None,
+                    total_bytes,
+                })
+            }
+        }
+    }
+
+    fn wait_conflict(
+        &mut self,
+        item_index: usize,
+        total_items: usize,
+        source: &Path,
+        target: &Path,
+        source_is_dir: bool,
+    ) -> Option<ConflictChoice> {
+        if let Some(choice) = self.policy_override {
+            return Some(choice);
+        }
+        let initial = match self.request.policy {
+            ConflictPolicy::Ask => None,
+            ConflictPolicy::Skip => Some(ConflictChoice::Skip),
+            ConflictPolicy::KeepBoth => Some(ConflictChoice::KeepBoth),
+            ConflictPolicy::ReplaceAuthorized => Some(ConflictChoice::Replace),
+        };
+        if let Some(choice) = initial {
+            return Some(choice);
+        }
+        let conflict_id = self.next_conflict;
+        self.next_conflict += 1;
+        let prompt = ConflictPrompt {
+            job_id: self.job_id,
+            conflict_id,
+            item_index,
+            total_items,
+            source: source.to_path_buf(),
+            target: target.to_path_buf(),
+            source_is_dir,
+            source_label: crate::fs::sanitize_os_str(source.as_os_str()),
+            target_label: crate::fs::sanitize_os_str(target.as_os_str()),
+            kind: self.request.kind,
+        };
+        let _ = self.emitter.send(OpEvent::Conflict(prompt));
+        self.progress.state = JobState::WaitingConflict;
+        self.progress.current = Some(format!(
+            "Waiting for conflict decision: {}",
+            crate::fs::sanitize_os_str(target.as_os_str())
+        ));
+        self.emit_progress(true);
+        let (lock, cv) = &*self.conflicts;
+        loop {
+            if self.cancelled() {
+                self.progress.state = JobState::Running;
+                return None;
+            }
+            let mut map = match lock.lock() {
+                Ok(map) => map,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some(decision) = map.remove(&(self.job_id, conflict_id)) {
+                if decision.apply_to_remaining {
+                    self.policy_override = Some(decision.choice);
+                }
+                drop(map);
+                self.progress.state = JobState::Running;
+                self.emit_progress(true);
+                return Some(decision.choice);
+            }
+            let (new_map, _timeout) = match cv.wait_timeout(map, Duration::from_millis(25)) {
+                Ok(result) => result,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            drop(new_map);
+        }
+    }
+
+    fn plan_conflict(
+        &mut self,
+        item_index: usize,
+        total_items: usize,
+        source: &Path,
+        target: &Path,
+        source_is_dir: bool,
+    ) -> Result<ConflictPlan, String> {
+        let existing = match lstat_info(target) {
+            Ok(stat) => Some(stat),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(format!("cannot inspect destination: {err}")),
+        };
+        let Some(existing_stat) = existing else {
+            return Ok(ConflictPlan::Normal(target.to_path_buf()));
+        };
+        let choice = self
+            .wait_conflict(item_index, total_items, source, target, source_is_dir)
+            .ok_or_else(|| "cancelled".to_string())?;
+        match choice {
+            ConflictChoice::Skip => Ok(ConflictPlan::Skip),
+            ConflictChoice::KeepBoth => {
+                let parent = target
+                    .parent()
+                    .ok_or_else(|| "destination has no parent".to_string())?;
+                let name = target
+                    .file_name()
+                    .ok_or_else(|| "destination has no filename".to_string())?;
+                let unique = unique_name(parent, name);
+                Ok(ConflictPlan::KeptBoth(parent.join(unique)))
+            }
+            ConflictChoice::Replace => {
+                if target == source {
+                    return Err("cannot replace a source item with itself".to_string());
+                }
+                if !existing_stat.same_object(&existing_stat) {
+                    return Err("destination changed during conflict resolution".to_string());
+                }
+                Ok(ConflictPlan::Replace(target.to_path_buf(), existing_stat))
+            }
+        }
+    }
+
+    fn execute_item(&mut self, index: usize, item: &PlanItem) -> ItemExec {
+        if let Some(err) = &item.plan_error {
+            return ItemExec::failed(err.clone());
+        }
+        let _planned_entries = item.stats.entries;
+        let result = match self.request.kind {
+            OperationKind::CreateFile => self.exec_create(index, item, false),
+            OperationKind::CreateFolder => self.exec_create(index, item, true),
+            OperationKind::Rename => self.exec_rename(index, item),
+            OperationKind::Copy | OperationKind::Move => self.exec_copy_move(index, item),
+            OperationKind::Trash => self.exec_trash(index, item),
+            OperationKind::Restore => self.exec_restore(index, item),
+        };
+        result.unwrap_or_else(|err| {
+            if err == "cancelled" || self.cancelled() && err.contains("cancelled") {
+                ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: item.target.clone(),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["cancelled; source preserved".to_string()],
+                }
+            } else {
+                ItemExec::failed(err)
+            }
+        })
+    }
+
+    fn journal_intent(
+        &mut self,
+        item_id: usize,
+        source: &Path,
+        target: Option<&Path>,
+        temp: Option<&Path>,
+        note: &str,
+    ) {
+        if let Some(journal) = self.journal.as_mut() {
+            let record = JournalRecord::ItemIntent {
+                job_id: self.job_id,
+                item_id: item_id as u64,
+                kind: self.request.kind,
+                source: encode_path(source),
+                target: target.map(encode_path),
+                temp: temp.map(encode_path),
+                note: note.to_string(),
+            };
+            let _ = journal.append(&record);
+        }
+    }
+
+    fn exec_create(
+        &mut self,
+        index: usize,
+        item: &PlanItem,
+        folder: bool,
+    ) -> Result<ItemExec, String> {
+        let (dest, dest_stat) = self.dest_dir_ref()?.clone();
+        // Revalidate destination directory immediately before mutation.
+        match lstat_info(&dest) {
+            Ok(cur) if dest_stat.same_object(&cur) => {}
+            _ => return Err("destination folder changed; operation cancelled".to_string()),
+        }
+        let target = item
+            .target
+            .clone()
+            .ok_or_else(|| "destination missing".to_string())?;
+        let plan = self.plan_conflict(
+            index,
+            self.progress.total_items,
+            Path::new(""),
+            &target,
+            folder,
+        )?;
+        let (final_target, replace_stat, kept_both, skipped) = match plan {
+            ConflictPlan::Skip => {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Skipped,
+                    target: Some(target),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["existing destination skipped".to_string()],
+                });
+            }
+            ConflictPlan::Normal(t) => (t, None, false, false),
+            ConflictPlan::KeptBoth(t) => (t, None, true, false),
+            ConflictPlan::Replace(t, s) => (t, Some(s), false, false),
+        };
+        let _ = skipped;
+        match lstat_info(&dest) {
+            Ok(cur) if dest_stat.same_object(&cur) => {}
+            Ok(_) | Err(_) => {
+                return Err("destination folder changed while waiting for conflict decision; operation cancelled".to_string());
+            }
+        }
+        let parent = final_target
+            .parent()
+            .ok_or_else(|| "destination has no parent".to_string())?
+            .to_path_buf();
+        if folder {
+            let (temp, _) = fsops::create_temp_dir(&parent)
+                .map_err(|e| format!("cannot create staging folder: {e}"))?;
+            self.journal_intent(
+                index,
+                Path::new(""),
+                Some(&final_target),
+                Some(&temp),
+                "create folder staging",
+            );
+            if self.cancelled() {
+                let _ = fsops::remove_any(&temp);
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(final_target),
+                    bytes: 0,
+                    error: None,
+                    notes: Vec::new(),
+                });
+            }
+            match self.publish_temp(&temp, &final_target, replace_stat.as_ref(), false) {
+                Ok(published) => Ok(ItemExec {
+                    outcome: if replace_stat.is_some() {
+                        ItemOutcome::Replaced
+                    } else if kept_both {
+                        ItemOutcome::KeptBoth
+                    } else {
+                        ItemOutcome::Succeeded
+                    },
+                    target: Some(final_target),
+                    bytes: 0,
+                    error: published.cleanup_error,
+                    notes: published.notes,
+                }),
+                Err(err) => {
+                    let _ = fsops::remove_any(&temp);
+                    Err(err)
+                }
+            }
+        } else {
+            let (temp, _name, _file) = fsops::create_temp_file(&parent, 0o666)
+                .map_err(|e| format!("cannot create new file: {e}"))?;
+            self.journal_intent(
+                index,
+                Path::new(""),
+                Some(&final_target),
+                Some(&temp),
+                "create file staging",
+            );
+            drop(_file);
+            if self.cancelled() {
+                let _ = fsops::remove_any(&temp);
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(final_target),
+                    bytes: 0,
+                    error: None,
+                    notes: Vec::new(),
+                });
+            }
+            match self.publish_temp(&temp, &final_target, replace_stat.as_ref(), false) {
+                Ok(published) => Ok(ItemExec {
+                    outcome: if replace_stat.is_some() {
+                        ItemOutcome::Replaced
+                    } else if kept_both {
+                        ItemOutcome::KeptBoth
+                    } else {
+                        ItemOutcome::Succeeded
+                    },
+                    target: Some(final_target),
+                    bytes: 0,
+                    error: published.cleanup_error,
+                    notes: published.notes,
+                }),
+                Err(err) => {
+                    let _ = fsops::remove_any(&temp);
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    fn dest_dir_ref(&self) -> Result<&(PathBuf, StatInfo), String> {
+        self.dest_dir
+            .as_ref()
+            .ok_or_else(|| "destination folder missing".to_string())
+    }
+
+    fn exec_rename(&mut self, index: usize, item: &PlanItem) -> Result<ItemExec, String> {
+        let source = &item.source;
+        let target = item
+            .target
+            .clone()
+            .ok_or_else(|| "rename target missing".to_string())?;
+        let plan_source = item
+            .source_stat
+            .ok_or_else(|| "source unavailable".to_string())?;
+        let parent = target
+            .parent()
+            .ok_or_else(|| "rename target has no parent".to_string())?
+            .to_path_buf();
+        let (plan_parent, parent_stat) = self.dest_dir_ref()?.clone();
+        if parent != *plan_parent {
+            return Err("rename parent changed; operation cancelled".to_string());
+        }
+        match lstat_info(&parent) {
+            Ok(cur) if parent_stat.same_object(&cur) => {}
+            _ => return Err("destination folder changed; operation cancelled".to_string()),
+        }
+        let cur_source = lstat_info(source).map_err(|e| format!("source unavailable: {e}"))?;
+        if !plan_source.same_object(&cur_source) {
+            return Err("source changed since planning; operation cancelled".to_string());
+        }
+        let plan = self.plan_conflict(
+            index,
+            self.progress.total_items,
+            source,
+            &target,
+            plan_source.is_dir(),
+        )?;
+        let (final_target, replace_stat, kept_both) = match plan {
+            ConflictPlan::Skip => {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Skipped,
+                    target: Some(target),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["existing destination skipped".to_string()],
+                });
+            }
+            ConflictPlan::Normal(t) => (t, None, false),
+            ConflictPlan::KeptBoth(t) => (t, None, true),
+            ConflictPlan::Replace(t, s) => (t, Some(s), false),
+        };
+        match lstat_info(&parent) {
+            Ok(now) if parent_stat.same_object(&now) => {}
+            Ok(_) | Err(_) => {
+                return Err("destination folder changed while waiting for conflict decision; operation cancelled".to_string());
+            }
+        }
+        match lstat_info(source) {
+            Ok(now) if plan_source.same_object(&now) => {}
+            Ok(_) | Err(_) => {
+                return Err(
+                    "source changed while waiting for conflict decision; operation cancelled"
+                        .to_string(),
+                );
+            }
+        }
+        self.journal_intent(index, source, Some(&final_target), None, "rename");
+        if self.cancelled() {
+            return Ok(ItemExec {
+                outcome: ItemOutcome::Cancelled,
+                target: Some(final_target),
+                bytes: 0,
+                error: None,
+                notes: Vec::new(),
+            });
+        }
+        match self.rename_with_conflict(source, &final_target, replace_stat.as_ref()) {
+            Ok((replaced, notes, cleanup_error)) => Ok(ItemExec {
+                outcome: if replaced {
+                    ItemOutcome::Replaced
+                } else if kept_both {
+                    ItemOutcome::KeptBoth
+                } else {
+                    ItemOutcome::Succeeded
+                },
+                target: Some(final_target),
+                bytes: 0,
+                error: cleanup_error,
+                notes,
+            }),
+            Err(err) if err.starts_with("EXDEV:") => {
+                // Rare (bind mount inside same folder); fall back to verified
+                // cross-filesystem move semantics.
+                self.cross_fs_transfer(
+                    index,
+                    source,
+                    &final_target,
+                    replace_stat.as_ref(),
+                    kept_both,
+                    true,
+                    None,
+                )
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn rename_with_conflict(
+        &self,
+        source: &Path,
+        target: &Path,
+        replace: Option<&StatInfo>,
+    ) -> Result<(bool, Vec<String>, Option<String>), String> {
+        if let Some(expected) = replace {
+            match lstat_info(target) {
+                Ok(cur) if expected.unchanged(&cur) => {}
+                Ok(_) => {
+                    return Err(
+                        "destination changed before replacement; operation cancelled".to_string(),
+                    );
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    fsops::rename_noreplace(source, target)
+                        .map_err(|e| format!("rename failed: {e}"))?;
+                    return Ok((
+                        false,
+                        vec!["destination disappeared before publish".to_string()],
+                        None,
+                    ));
+                }
+                Err(err) => return Err(format!("inspect destination: {err}")),
+            }
+            match fsops::rename_exchange(source, target) {
+                Ok(()) => {}
+                Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {
+                    return Err(format!("EXDEV:{}", err));
+                }
+                Err(err) => return Err(format!("rename exchange failed: {err}")),
+            }
+            let mut notes = vec!["explicitly authorized replacement".to_string()];
+            match lstat_info(source) {
+                Ok(old) if expected.same_content(&old) => {}
+                Ok(_) => {
+                    let _ = fsops::rename_exchange(source, target);
+                    return Err(
+                        "destination changed during replacement; exchanged back".to_string()
+                    );
+                }
+                Err(_) => {
+                    let _ = fsops::rename_exchange(source, target);
+                    return Err(
+                        "replaced destination could not be verified; exchanged back".to_string()
+                    );
+                }
+            }
+            let cleanup_error = match fsops::remove_any(source) {
+                Ok(()) => None,
+                Err(err) => Some(format!(
+                    "destination replaced but old destination could not be removed at source path: {err}"
+                )),
+            };
+            if cleanup_error.is_none() {
+                notes.push("old destination removed after atomic exchange".to_string());
+            } else {
+                notes.push(
+                    "old destination remains at source path; manual review needed".to_string(),
+                );
+            }
+            Ok((true, notes, cleanup_error))
+        } else {
+            match fsops::rename_noreplace(source, target) {
+                Ok(()) => Ok((false, Vec::new(), None)),
+                Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {
+                    Err(format!("EXDEV:{}", err))
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    Err("destination appeared before publish; operation cancelled".to_string())
+                }
+                Err(err) => Err(format!("rename failed: {err}")),
+            }
+        }
+    }
+
+    fn exec_copy_move(&mut self, index: usize, item: &PlanItem) -> Result<ItemExec, String> {
+        let source = item.source.clone();
+        let target = item
+            .target
+            .clone()
+            .ok_or_else(|| "destination missing".to_string())?;
+        let is_move = self.request.kind == OperationKind::Move;
+        self.exec_copy_move_impl(index, item, &source, &target, is_move)
+    }
+
+    fn exec_copy_move_impl(
+        &mut self,
+        index: usize,
+        item: &PlanItem,
+        source: &Path,
+        target: &Path,
+        is_move: bool,
+    ) -> Result<ItemExec, String> {
+        let dest_dir = self.dest_dir_ref()?.clone();
+        match lstat_info(&dest_dir.0) {
+            Ok(cur) if dest_dir.1.same_object(&cur) => {}
+            _ => return Err("destination folder changed; operation cancelled".to_string()),
+        }
+        if !dest_dir.1.is_dir() {
+            return Err("destination is not a folder".to_string());
+        }
+        let plan_source = item
+            .source_stat
+            .ok_or_else(|| "source unavailable".to_string())?;
+        let cur_source = lstat_info(source).map_err(|e| format!("source unavailable: {e}"))?;
+        if !plan_source.same_object(&cur_source) {
+            return Err("source changed since planning; operation cancelled".to_string());
+        }
+        match cur_source.mode & libc::S_IFMT {
+            libc::S_IFREG | libc::S_IFDIR | libc::S_IFLNK => {}
+            _ => {
+                return Err(format!(
+                    "unsupported special file type ({}) — not operated on",
+                    cur_source.kind_name()
+                ));
+            }
+        }
+        if cur_source.is_dir() && path_is_within(source, target) {
+            return Err("cannot copy or move a folder into itself or its descendants".to_string());
+        }
+        if is_move && target == source {
+            return Err("source and destination are the same path".to_string());
+        }
+        let plan = self.plan_conflict(
+            index,
+            self.progress.total_items,
+            source,
+            target,
+            cur_source.is_dir(),
+        )?;
+        let (final_target, replace_stat, kept_both) = match plan {
+            ConflictPlan::Skip => {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Skipped,
+                    target: Some(target.to_path_buf()),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["existing destination skipped".to_string()],
+                });
+            }
+            ConflictPlan::Normal(t) => (t, None, false),
+            ConflictPlan::KeptBoth(t) => (t, None, true),
+            ConflictPlan::Replace(t, s) => (t, Some(s), false),
+        };
+        match lstat_info(&dest_dir.0) {
+            Ok(now) if dest_dir.1.same_object(&now) => {}
+            Ok(_) | Err(_) => {
+                return Err("destination folder changed while waiting for conflict decision; operation cancelled".to_string());
+            }
+        }
+        match lstat_info(source) {
+            Ok(now) if plan_source.same_object(&now) => {}
+            Ok(_) | Err(_) => {
+                return Err(
+                    "source changed while waiting for conflict decision; operation cancelled"
+                        .to_string(),
+                );
+            }
+        }
+        let target = final_target;
+        let parent = target
+            .parent()
+            .ok_or_else(|| "destination has no parent".to_string())?
+            .to_path_buf();
+        let source_parent = source.parent().unwrap_or(source);
+
+        // Same-filesystem move: atomic rename(s).
+        if is_move
+            && lstat_info(source_parent).ok().map(|s| s.dev)
+                == lstat_info(&parent).ok().map(|s| s.dev)
+        {
+            self.journal_intent(index, source, Some(&target), None, "move rename");
+            if self.cancelled() {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(target),
+                    bytes: 0,
+                    error: None,
+                    notes: Vec::new(),
+                });
+            }
+            return match self.rename_with_conflict(source, &target, replace_stat.as_ref()) {
+                Ok((replaced, mut notes, cleanup_error)) => {
+                    if cleanup_error.is_some() {
+                        Ok(ItemExec {
+                            outcome: ItemOutcome::Replaced,
+                            target: Some(target),
+                            bytes: 0,
+                            error: cleanup_error,
+                            notes,
+                        })
+                    } else {
+                        notes.push("atomic same-filesystem move".to_string());
+                        Ok(ItemExec {
+                            outcome: if replaced {
+                                ItemOutcome::Replaced
+                            } else if kept_both {
+                                ItemOutcome::KeptBoth
+                            } else {
+                                ItemOutcome::Succeeded
+                            },
+                            target: Some(target),
+                            bytes: 0,
+                            error: None,
+                            notes,
+                        })
+                    }
+                }
+                Err(err) if err.starts_with("EXDEV:") => {
+                    // fall through to cross-filesystem copy/verify/remove
+                    self.cross_fs_transfer(
+                        index,
+                        source,
+                        &target,
+                        replace_stat.as_ref(),
+                        kept_both,
+                        true,
+                        Some(&cur_source),
+                    )
+                }
+                Err(err) => Err(err),
+            };
+        }
+        self.cross_fs_transfer(
+            index,
+            source,
+            &target,
+            replace_stat.as_ref(),
+            kept_both,
+            is_move,
+            Some(&cur_source),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cross_fs_transfer(
+        &mut self,
+        index: usize,
+        source: &Path,
+        target: &Path,
+        replace_stat: Option<&StatInfo>,
+        kept_both: bool,
+        remove_source_after: bool,
+        _expected_source: Option<&StatInfo>,
+    ) -> Result<ItemExec, String> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| "destination has no parent".to_string())?
+            .to_path_buf();
+        let mut nodes: Vec<fsops::CopiedNode> = Vec::new();
+        let mut done_bytes = 0u64;
+        let mut tracker = std::mem::take(&mut self.tracker);
+        let cancel_flag = Arc::clone(&self.cancel);
+        let cancel = move || cancel_flag.load(Ordering::Acquire);
+        let (emitter, mut progress_snapshot, done_cell, last_cell) = self.progress_sink();
+        let mut progress_cb = |delta: u64| {
+            let val = done_cell.get().saturating_add(delta);
+            done_cell.set(val);
+            progress_snapshot.done_bytes = val;
+            if last_cell.get().elapsed() >= PROGRESS_INTERVAL {
+                let _ = emitter.send(OpEvent::JobUpdate(progress_snapshot.clone()));
+                last_cell.set(Instant::now());
+            }
+        };
+        let job_id = self.job_id;
+        let kind = self.request.kind;
+        let source_hex = encode_path(source);
+        let target_hex = encode_path(target);
+        let source_path = source.to_path_buf();
+        let target_path = target.to_path_buf();
+        let mut journal_ref = self.journal.as_mut();
+        let mut intent_written = false;
+        let mut on_temp = |temp: &Path| {
+            if let Some(journal) = journal_ref.as_deref_mut()
+                && !intent_written
+            {
+                let record = JournalRecord::ItemIntent {
+                    job_id,
+                    item_id: index as u64,
+                    kind,
+                    source: source_hex.clone(),
+                    target: Some(target_hex.clone()),
+                    temp: Some(encode_path(temp)),
+                    note: if remove_source_after {
+                        "cross-filesystem move staging".to_string()
+                    } else {
+                        "copy staging".to_string()
+                    },
+                };
+                let _ = journal.append(&record);
+            }
+            intent_written = true;
+        };
+        let faults = FaultConfig {
+            write_fail_after: self.config.write_fail_after,
+            chunk_delay: self.config.copy_delay,
+        };
+        let staged: Result<StagedCopy, String> = fsops::stage_copy(
+            source,
+            &parent,
+            &mut tracker,
+            &cancel,
+            &mut progress_cb,
+            self.progress.total_bytes,
+            &mut done_bytes,
+            Some(&mut nodes),
+            &faults,
+            &mut on_temp,
+        );
+        self.tracker = tracker;
+        self.progress.done_bytes = done_cell.get();
+        if !intent_written && staged.is_err() {
+            self.tracker = std::mem::take(&mut self.tracker);
+            let _ = &source_path;
+            let _ = &target_path;
+        }
+        let staged = match staged {
+            Ok(s) => s,
+            Err(err) if err == "cancelled" || self.cancelled() => {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(target.to_path_buf()),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["cancelled; source preserved".to_string()],
+                });
+            }
+            Err(err) => return Err(err),
+        };
+        let temp = staged.temp.clone();
+        let durable = remove_source_after;
+        let publish = self.publish_temp(&temp, target, replace_stat, durable);
+        let published = match publish {
+            Ok(p) => p,
+            Err(err) => {
+                let _ = fsops::remove_any(&temp);
+                return Err(err);
+            }
+        };
+        fsops::rebase_tracker(&mut self.tracker, &temp, target);
+        let mut notes = staged.notes.clone();
+        notes.extend(published.notes);
+        let mut error = published.cleanup_error;
+        let outcome_base = if replace_stat.is_some() {
+            ItemOutcome::Replaced
+        } else if kept_both {
+            ItemOutcome::KeptBoth
+        } else {
+            ItemOutcome::Succeeded
+        };
+        if remove_source_after {
+            // Durability barrier before any source removal.
+            if let Err(err) = fsops::sync_tree(target) {
+                error = Some(format!(
+                    "destination published but durability sync failed; source preserved: {err}"
+                ));
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Failed,
+                    target: Some(target.to_path_buf()),
+                    bytes: staged.bytes,
+                    error,
+                    notes,
+                });
+            }
+            if let Err(err) = fsops::fsync_dir(&parent) {
+                error = Some(format!(
+                    "destination published but parent sync failed; source preserved: {err}"
+                ));
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Failed,
+                    target: Some(target.to_path_buf()),
+                    bytes: staged.bytes,
+                    error,
+                    notes,
+                });
+            }
+            match fsops::verify_and_remove_source_nodes(&nodes) {
+                Ok(()) => {
+                    notes.push(
+                        "cross-filesystem move: destination published, synced and verified before source removal"
+                            .to_string(),
+                    );
+                    Ok(ItemExec {
+                        outcome: outcome_base,
+                        target: Some(target.to_path_buf()),
+                        bytes: staged.bytes,
+                        error,
+                        notes,
+                    })
+                }
+                Err(err) => Ok(ItemExec {
+                    outcome: ItemOutcome::Failed,
+                    target: Some(target.to_path_buf()),
+                    bytes: staged.bytes,
+                    error: Some(format!(
+                        "destination published; source preservation outcome: {err}"
+                    )),
+                    notes: {
+                        notes.push(
+                            "destination copy is intact; source may remain at original path"
+                                .to_string(),
+                        );
+                        notes
+                    },
+                }),
+            }
+        } else {
+            Ok(ItemExec {
+                outcome: outcome_base,
+                target: Some(target.to_path_buf()),
+                bytes: staged.bytes,
+                error,
+                notes,
+            })
+        }
+    }
+
+    fn exec_trash(&mut self, index: usize, item: &PlanItem) -> Result<ItemExec, String> {
+        let source = &item.source;
+        let plan_source = item
+            .source_stat
+            .ok_or_else(|| "source unavailable".to_string())?;
+        let cur = lstat_info(source).map_err(|e| format!("source unavailable: {e}"))?;
+        if !plan_source.same_object(&cur) {
+            return Err("source changed since planning; operation cancelled".to_string());
+        }
+        let trash_dir = item
+            .trash_dir
+            .clone()
+            .unwrap_or_else(|| trash::trash_dir_for_source(source));
+        // Recompute actual trash dir/ensure layout (may differ if filesystem
+        // changed since planning).
+        trash::ensure_trash_layout(&trash_dir).map_err(|e| format!("cannot prepare Trash: {e}"))?;
+        let name = source
+            .file_name()
+            .ok_or_else(|| "source has no filename".to_string())?;
+        let unique = trash::unique_trash_name(&trash_dir, name);
+        let dest = trash::trash_files_dir(&trash_dir).join(&unique);
+        if cur.is_dir() && path_is_within(source, &trash_dir) {
+            return Err("cannot move a folder that contains the Trash into Trash".to_string());
+        }
+        let info_path = {
+            let mut bytes = unique.as_bytes().to_vec();
+            bytes.extend_from_slice(b".trashinfo");
+            trash_dir
+                .join("info")
+                .join(std::ffi::OsString::from_vec(bytes))
+        };
+        let info_text = trash::format_trash_info(source, &trash::utc_timestamp());
+        let same_dev = lstat_info(source.parent().unwrap_or(source))
+            .ok()
+            .map(|s| s.dev)
+            == lstat_info(&trash::trash_files_dir(&trash_dir))
+                .ok()
+                .map(|s| s.dev);
+        self.journal_intent(index, source, Some(&dest), None, "move to trash");
+        if self.cancelled() {
+            return Ok(ItemExec {
+                outcome: ItemOutcome::Cancelled,
+                target: Some(dest),
+                bytes: 0,
+                error: None,
+                notes: Vec::new(),
+            });
+        }
+        if same_dev {
+            // Write info atomically first, then rename source; rollback info
+            // if the rename fails so no orphan metadata is left.
+            write_info_atomic(&trash_dir, &info_path, info_text.as_bytes())?;
+            if let Err(err) = fsops::rename_noreplace(source, &dest) {
+                let _ = fs::remove_file(&info_path);
+                return Err(format!("move to Trash failed: {err}"));
+            }
+            let _ = fsops::fsync_dir(&trash::trash_files_dir(&trash_dir));
+            let _ = fsops::fsync_dir(&trash_dir.join("info"));
+            Ok(ItemExec {
+                outcome: ItemOutcome::Succeeded,
+                target: Some(dest),
+                bytes: 0,
+                error: None,
+                notes: vec![format!(
+                    "moved atomically to {}",
+                    crate::fs::sanitize_os_str(trash_dir.as_os_str())
+                )],
+            })
+        } else {
+            // Cross-filesystem trash: copy into trash staging, publish, write
+            // info, sync, then remove source after verification.
+            let files_dir = trash::trash_files_dir(&trash_dir);
+            let mut done = 0u64;
+            let mut tracker = std::mem::take(&mut self.tracker);
+            let cancel_flag = Arc::clone(&self.cancel);
+            let cancel = move || cancel_flag.load(Ordering::Acquire);
+            let mut progress_cb = |_delta: u64| {};
+            let mut nodes = Vec::new();
+            let mut on_temp = |_p: &Path| {};
+            let faults = FaultConfig {
+                write_fail_after: self.config.write_fail_after,
+                chunk_delay: self.config.copy_delay,
+            };
+            let staged = fsops::stage_copy(
+                source,
+                &files_dir,
+                &mut tracker,
+                &cancel,
+                &mut progress_cb,
+                self.progress.total_bytes,
+                &mut done,
+                Some(&mut nodes),
+                &faults,
+                &mut on_temp,
+            );
+            self.tracker = tracker;
+            let staged = match staged {
+                Ok(s) => s,
+                Err(err) if err == "cancelled" || self.cancelled() => {
+                    return Ok(ItemExec {
+                        outcome: ItemOutcome::Cancelled,
+                        target: Some(dest),
+                        bytes: 0,
+                        error: None,
+                        notes: vec!["cancelled; source preserved".to_string()],
+                    });
+                }
+                Err(err) => return Err(err),
+            };
+            let temp = staged.temp.clone();
+            let published = match self.publish_temp(&temp, &dest, None, false) {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = fsops::remove_any(&temp);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = write_info_atomic(&trash_dir, &info_path, info_text.as_bytes()) {
+                let _ = fsops::remove_any(&dest);
+                return Err(format!(
+                    "cannot write Trash metadata; source preserved: {err}"
+                ));
+            }
+            if let Err(err) = fsops::sync_tree(&dest).and_then(|_| fsops::fsync_dir(&files_dir)) {
+                let _ = fs::remove_file(&info_path);
+                let _ = fsops::remove_any(&dest);
+                return Err(format!(
+                    "Trash copy durability failed; source preserved: {err}"
+                ));
+            }
+            let mut notes = staged.notes;
+            notes.extend(published.notes);
+            notes.push(
+                "cross-filesystem Trash copy verified and synced before source removal".to_string(),
+            );
+            match fsops::verify_and_remove_source_nodes(&nodes) {
+                Ok(()) => Ok(ItemExec {
+                    outcome: ItemOutcome::Succeeded,
+                    target: Some(dest),
+                    bytes: staged.bytes,
+                    error: None,
+                    notes,
+                }),
+                Err(err) => Ok(ItemExec {
+                    outcome: ItemOutcome::Failed,
+                    target: Some(dest),
+                    bytes: staged.bytes,
+                    error: Some(format!(
+                        "Trash copy written but source removal incomplete: {err}"
+                    )),
+                    notes,
+                }),
+            }
+        }
+    }
+
+    fn exec_restore(&mut self, index: usize, item: &PlanItem) -> Result<ItemExec, String> {
+        let source = &item.source;
+        let plan_source = item
+            .source_stat
+            .ok_or_else(|| "trashed item unavailable".to_string())?;
+        let cur = lstat_info(source).map_err(|e| format!("trashed item unavailable: {e}"))?;
+        if !plan_source.same_object(&cur) {
+            return Err("trashed item changed since planning; operation cancelled".to_string());
+        }
+        let original = item
+            .restore_original
+            .clone()
+            .or_else(|| item.target.clone())
+            .ok_or_else(|| "original location unknown".to_string())?;
+        let target = item.target.clone().unwrap_or_else(|| original.clone());
+        let Some(parent) = target.parent().map(Path::to_path_buf) else {
+            return Err("restore target has no parent folder".to_string());
+        };
+        let parent_stat =
+            lstat_info(&parent).map_err(|e| format!("original folder unavailable: {e}"))?;
+        if !parent_stat.is_dir() {
+            return Err("original location is not a folder".to_string());
+        }
+        let plan = self.plan_conflict(
+            index,
+            self.progress.total_items,
+            source,
+            &target,
+            cur.is_dir(),
+        )?;
+        let (final_target, replace_stat, kept_both) = match plan {
+            ConflictPlan::Skip => {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Skipped,
+                    target: Some(target),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["existing destination skipped; item remains in Trash".to_string()],
+                });
+            }
+            ConflictPlan::Normal(t) => (t, None, false),
+            ConflictPlan::KeptBoth(t) => (t, None, true),
+            ConflictPlan::Replace(t, s) => (t, Some(s), false),
+        };
+        match lstat_info(&parent) {
+            Ok(now) if parent_stat.same_object(&now) => {}
+            Ok(_) | Err(_) => {
+                return Err("original folder changed while waiting for conflict decision; operation cancelled".to_string());
+            }
+        }
+        match lstat_info(source) {
+            Ok(now) if plan_source.same_object(&now) => {}
+            Ok(_) | Err(_) => {
+                return Err(
+                    "trashed item changed while waiting for conflict decision; operation cancelled"
+                        .to_string(),
+                );
+            }
+        }
+        let trash_dir = item
+            .trash_dir
+            .clone()
+            .unwrap_or_else(|| trash::trash_dir_for_source(source));
+        let same_dev = lstat_info(source.parent().unwrap_or(source))
+            .ok()
+            .map(|s| s.dev)
+            == lstat_info(target.parent().unwrap_or(Path::new("/")))
+                .ok()
+                .map(|s| s.dev);
+        let mut exec_result = if same_dev {
+            self.journal_intent(index, source, Some(&final_target), None, "restore rename");
+            if self.cancelled() {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(final_target),
+                    bytes: 0,
+                    error: None,
+                    notes: Vec::new(),
+                });
+            }
+            match self.rename_with_conflict(source, &final_target, replace_stat.as_ref()) {
+                Ok((replaced, mut notes, cleanup_error)) => Ok(ItemExec {
+                    outcome: if cleanup_error.is_some() || replaced {
+                        ItemOutcome::Replaced
+                    } else if kept_both {
+                        ItemOutcome::KeptBoth
+                    } else {
+                        ItemOutcome::Succeeded
+                    },
+                    target: Some(final_target.clone()),
+                    bytes: 0,
+                    error: cleanup_error,
+                    notes: {
+                        notes.push("restored from Trash".to_string());
+                        notes
+                    },
+                }),
+                Err(err) if err.starts_with("EXDEV:") => self.cross_fs_transfer(
+                    index,
+                    source,
+                    &final_target,
+                    replace_stat.as_ref(),
+                    kept_both,
+                    true,
+                    None,
+                ),
+                Err(err) => Err(err),
+            }
+        } else {
+            self.cross_fs_transfer(
+                index,
+                source,
+                &final_target,
+                replace_stat.as_ref(),
+                kept_both,
+                true,
+                None,
+            )
+        }?;
+        if exec_result.outcome.is_success() {
+            let mut info_bytes = source
+                .file_name()
+                .map(|n| n.as_bytes().to_vec())
+                .unwrap_or_default();
+            info_bytes.extend_from_slice(b".trashinfo");
+            let info_path = trash_dir
+                .join("info")
+                .join(std::ffi::OsString::from_vec(info_bytes));
+            if let Err(err) = fs::remove_file(&info_path)
+                && err.kind() != io::ErrorKind::NotFound
+            {
+                exec_result.notes.push(format!(
+                    "restored item but trash metadata could not be removed: {err}"
+                ));
+            }
+        }
+        Ok(exec_result)
+    }
+
+    fn publish_temp(
+        &self,
+        temp: &Path,
+        target: &Path,
+        replace: Option<&StatInfo>,
+        durable: bool,
+    ) -> Result<Published, String> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| "target has no parent folder".to_string())?;
+        let mut notes = Vec::new();
+        let cleanup_error;
+        if let Some(expected) = replace {
+            match lstat_info(target) {
+                Ok(cur) if expected.same_object(&cur) => {}
+                Ok(_) => {
+                    return Err(
+                        "destination changed before replacement; operation cancelled".to_string(),
+                    );
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    fsops::rename_noreplace(temp, target)
+                        .map_err(|e| format!("publish failed: {e}"))?;
+                    if durable {
+                        fsops::fsync_dir(parent).map_err(|e| format!("sync folder: {e}"))?;
+                    }
+                    return Ok(Published {
+                        notes: vec!["destination disappeared before publish".to_string()],
+                        cleanup_error: None,
+                    });
+                }
+                Err(err) => return Err(format!("inspect destination: {err}")),
+            }
+            match fsops::rename_exchange(temp, target) {
+                Ok(()) => {}
+                Err(err) => return Err(format!("atomic replacement failed: {err}")),
+            }
+            match lstat_info(temp) {
+                Ok(old) if expected.same_content(&old) => {}
+                Ok(_) | Err(_) => {
+                    let _ = fsops::rename_exchange(temp, target);
+                    return Err(
+                        "destination changed during atomic replacement; exchanged back".to_string(),
+                    );
+                }
+            }
+            cleanup_error = match fsops::remove_any(temp) {
+                Ok(()) => None,
+                Err(err) => Some(format!(
+                    "destination replaced but old destination could not be removed at staging path: {err}"
+                )),
+            };
+            if cleanup_error.is_none() {
+                notes.push("explicitly authorized replacement".to_string());
+            } else {
+                notes.push(
+                    "old destination remains at the recorded staging path; manual review needed"
+                        .to_string(),
+                );
+            }
+        } else {
+            match fsops::rename_noreplace(temp, target) {
+                Ok(()) => cleanup_error = None,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(
+                        "destination appeared before publication; operation cancelled".to_string(),
+                    );
+                }
+                Err(err) => return Err(format!("publish failed: {err}")),
+            }
+        }
+        if durable {
+            fsops::fsync_dir(parent).map_err(|e| format!("sync folder: {e}"))?;
+        }
+        Ok(Published {
+            notes,
+            cleanup_error,
+        })
+    }
+}
+
+struct Published {
+    notes: Vec<String>,
+    cleanup_error: Option<String>,
+}
+
+fn measure_source(path: &Path, cancel: &Arc<AtomicBool>) -> Result<PlanStats, String> {
+    fn walk(
+        path: &Path,
+        cancel: &Arc<AtomicBool>,
+        depth: usize,
+        stats: &mut PlanStats,
+    ) -> Result<(), String> {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".to_string());
+        }
+        if depth > 256 {
+            return Err("source folder is too deep to operate on safely".to_string());
+        }
+        let meta = lstat_info(path).map_err(|e| format!("source unavailable: {e}"))?;
+        stats.entries = stats.entries.saturating_add(1);
+        match meta.mode & libc::S_IFMT {
+            libc::S_IFREG => {
+                stats.bytes = stats.bytes.saturating_add(meta.size);
+                Ok(())
+            }
+            libc::S_IFDIR => {
+                let read = fs::read_dir(path).map_err(|e| {
+                    format!(
+                        "cannot read source folder {}: {e}",
+                        crate::fs::sanitize_os_str(path.as_os_str())
+                    )
+                })?;
+                let mut names = Vec::new();
+                for entry in read {
+                    let entry = entry.map_err(|e| format!("read source folder: {e}"))?;
+                    names.push(entry.file_name());
+                }
+                names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+                for name in names {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("cancelled".to_string());
+                    }
+                    walk(&path.join(name), cancel, depth + 1, stats)?;
+                }
+                Ok(())
+            }
+            libc::S_IFLNK => Ok(()),
+            _ => Err(format!(
+                "unsupported special file type ({}) — not operated on: {}",
+                meta.kind_name(),
+                crate::fs::sanitize_os_str(path.as_os_str())
+            )),
+        }
+    }
+    let mut stats = PlanStats {
+        bytes: 0,
+        entries: 0,
+    };
+    walk(path, cancel, 0, &mut stats)?;
+    Ok(stats)
+}
+
+fn item_label(source: &Path, target: &Option<PathBuf>) -> String {
+    if let Some(target) = target {
+        crate::fs::sanitize_os_str(target.as_os_str())
+    } else if !source.as_os_str().is_empty() {
+        crate::fs::sanitize_os_str(source.as_os_str())
+    } else {
+        String::new()
+    }
+}
+
+fn write_info_atomic(trash_dir: &Path, info_path: &Path, content: &[u8]) -> Result<(), String> {
+    let info_dir = trash_dir.join("info");
+    let (temp, _name, mut file) = fsops::create_temp_file(&info_dir, 0o600)
+        .map_err(|e| format!("cannot create trash metadata: {e}"))?;
+    use std::io::Write;
+    if let Err(err) = file.write_all(content).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("write trash metadata: {err}"));
+    }
+    drop(file);
+    match fsops::rename_noreplace(&temp, info_path) {
+        Ok(()) => {
+            let _ = fsops::fsync_dir(&info_dir);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&temp);
+            Err(format!("publish trash metadata: {err}"))
+        }
+    }
+}
+
+/// Test/diagnostic helper: return state directory metadata without creating it.
+pub fn operations_state_dir() -> PathBuf {
+    state_dir()
+}

@@ -10,7 +10,7 @@ use resvg::tiny_skia;
 use resvg::usvg;
 
 pub const ICON_ATLAS_WIDTH: u32 = 1024;
-pub const ICON_ATLAS_HEIGHT: u32 = 1280;
+pub const ICON_ATLAS_HEIGHT: u32 = 1536;
 
 const LINE_PX: u32 = 128;
 const LARGE_PX: u32 = 512;
@@ -49,6 +49,13 @@ pub enum IconId {
     Copy,
     Layers,
     ArrowRight,
+    Trash,
+    Scissors,
+    Clipboard,
+    FilePlus,
+    FolderPlus,
+    Restore,
+    Activity,
     Folder,
     File,
     Logo,
@@ -116,6 +123,28 @@ const LINE_ICONS: &[(IconId, &str)] = &[
         IconId::ArrowRight,
         include_str!("../assets/icons/arrow-right.svg"),
     ),
+    (IconId::Trash, include_str!("../assets/icons/trash.svg")),
+    (
+        IconId::Scissors,
+        include_str!("../assets/icons/scissors.svg"),
+    ),
+    (
+        IconId::Clipboard,
+        include_str!("../assets/icons/clipboard.svg"),
+    ),
+    (
+        IconId::FilePlus,
+        include_str!("../assets/icons/file-plus.svg"),
+    ),
+    (
+        IconId::FolderPlus,
+        include_str!("../assets/icons/folder-plus.svg"),
+    ),
+    (IconId::Restore, include_str!("../assets/icons/restore.svg")),
+    (
+        IconId::Activity,
+        include_str!("../assets/icons/activity.svg"),
+    ),
 ];
 
 const COLORED_ICONS: &[(IconId, &str, u32)] = &[
@@ -136,7 +165,7 @@ const COLORED_ICONS: &[(IconId, &str, u32)] = &[
     ),
 ];
 
-pub const ICON_COUNT: usize = 34;
+pub const ICON_COUNT: usize = 41;
 
 pub const ALL_ICONS: [IconId; ICON_COUNT] = [
     IconId::Home,
@@ -164,6 +193,13 @@ pub const ALL_ICONS: [IconId; ICON_COUNT] = [
     IconId::EyeOff,
     IconId::Copy,
     IconId::Layers,
+    IconId::Trash,
+    IconId::Scissors,
+    IconId::Clipboard,
+    IconId::FilePlus,
+    IconId::FolderPlus,
+    IconId::Restore,
+    IconId::Activity,
     IconId::Alert,
     IconId::Lock,
     IconId::Symlink,
@@ -227,7 +263,8 @@ impl IconAtlas {
         }
 
         // Dimensional folder + file at 512 px, side by side below the line icons.
-        let large_y = 4 * LINE_PX;
+        let line_rows = (LINE_ICONS.len() as u32).div_ceil(8);
+        let large_y = line_rows * LINE_PX;
         let folder_svg = COLORED_ICONS[0]
             .1
             .replace("{{FOLDER_LIGHT}}", &palette.icon_folder[0].to_hex())

@@ -17,6 +17,7 @@ pub enum PlaceId {
     Templates,
     Public,
     FileSystem,
+    Trash,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +38,7 @@ impl PlaceId {
             PlaceId::Videos => "XDG_VIDEOS_DIR",
             PlaceId::Templates => "XDG_TEMPLATES_DIR",
             PlaceId::Public => "XDG_PUBLICSHARE_DIR",
-            PlaceId::Home | PlaceId::FileSystem => return None,
+            PlaceId::Home | PlaceId::FileSystem | PlaceId::Trash => return None,
         })
     }
 
@@ -51,7 +52,7 @@ impl PlaceId {
             PlaceId::Videos => "Videos",
             PlaceId::Templates => "Templates",
             PlaceId::Public => "Public",
-            PlaceId::Home | PlaceId::FileSystem => "",
+            PlaceId::Home | PlaceId::FileSystem | PlaceId::Trash => "",
         }
     }
 
@@ -67,6 +68,7 @@ impl PlaceId {
             PlaceId::Templates => "Templates",
             PlaceId::Public => "Public",
             PlaceId::FileSystem => "File System",
+            PlaceId::Trash => "Trash",
         }
     }
 }

@@ -16,7 +16,9 @@ CAT="${ZET_FILES_THEME_CATPPUCCIN:-/usr/share/omarchy/themes/catppuccin}"
 LATTE="${ZET_FILES_THEME_LATTE:-/usr/share/omarchy/themes/catppuccin-latte}"
 FIX="$(mktemp -d /tmp/zet-zf01-capture-fixtures.XXXXXX)"
 CFG="$(mktemp -d /tmp/zet-zf01-capture-config.XXXXXX)"
-trap 'chmod -R u+rwX "$FIX" 2>/dev/null || true; rm -rf "$FIX" "$CFG"' EXIT
+STATE="$(mktemp -d /tmp/zet-zf01-capture-state.XXXXXX)"
+TRASH="$(mktemp -d /tmp/zet-zf01-capture-trash.XXXXXX)"
+trap 'chmod -R u+rwX "$FIX" 2>/dev/null || true; rm -rf "$FIX" "$CFG" "$STATE" "$TRASH"' EXIT
 mkdir -p "$OUT"
 
 if [[ ! -x "$BIN" ]]; then
@@ -63,7 +65,7 @@ SEL="${ZET_FILES_CAPTURE_INDEX:-$README_INDEX}"
 cap() {
   local name="$1"; shift
   echo "--- capture $name"
-  ZET_FILES_CONFIG_DIR="$CFG" "$BIN" --capture "$OUT/$name.png" "$@" 2>&1 | grep -E "CAPTURE|error" || true
+  ZET_FILES_CONFIG_DIR="$CFG" ZET_FILES_STATE_DIR="$STATE" ZET_FILES_TRASH_DIR="$TRASH" "$BIN" --capture "$OUT/$name.png" "$@" 2>&1 | grep -E "CAPTURE|error" || true
 }
 
 # Wide Signature layouts on installed dark and light Omarchy themes.

@@ -129,6 +129,8 @@ def run_once(
     if config_dir is not None:
         config_dir.mkdir(parents=True, exist_ok=True)
         env["ZET_FILES_CONFIG_DIR"] = str(config_dir)
+        env["ZET_FILES_STATE_DIR"] = str(config_dir / "state")
+        env["ZET_FILES_TRASH_DIR"] = str(config_dir / "trash")
     start = time.monotonic()
     proc = subprocess.Popen(
         [

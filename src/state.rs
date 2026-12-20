@@ -12,6 +12,8 @@ use crate::fs::places::Place;
 use crate::fs::scan::ScanOutcome;
 use crate::fs::{Entry, EntryKind, ScanError, SortColumn, SortSpec, sanitize_os_str};
 use crate::icons::IconId;
+use crate::ops::engine::ConflictPrompt;
+use crate::ops::{JobProgress, OperationReceipt, TrashEntry};
 use crate::theme::Theme;
 
 /// Compact list row height (logical px) shared by the UI builder and the
@@ -83,6 +85,12 @@ pub enum Target {
     CloseOverlays,
     MenuItem(usize),
     CloseMenu,
+    OpsToggle,
+    OpsClose,
+    OpsCancel(u64),
+    DialogButton(usize),
+    DialogField,
+    DialogApplyAll,
 }
 
 #[derive(Debug, Clone)]
@@ -930,6 +938,14 @@ pub enum MenuAction {
     SelectAll,
     ViewList,
     ViewGrid,
+    NewFile,
+    NewFolder,
+    Cut,
+    Copy,
+    Paste,
+    Rename,
+    MoveToTrash,
+    Restore,
 }
 
 #[derive(Debug, Clone)]
@@ -948,9 +964,10 @@ pub struct ContextMenuState {
 }
 
 /// Build the context menu actions appropriate to a target. Only functional
-/// read-only actions are included; inapplicable ones are omitted entirely.
+/// actions are included; inapplicable ones are omitted entirely.
 pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> {
     let mut items = Vec::new();
+    let in_trash = state.is_trash();
     match target {
         MenuTarget::Entry(name) => {
             let Some(entry) = state.dir.entries.iter().find(|e| &e.name == name) else {
@@ -961,7 +978,30 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
                 return items;
             }
             let multi = state.dir.selection.contains(name) && state.dir.selected_count() > 1;
-            if entry.kind == EntryKind::Directory {
+            let count = if multi { state.dir.selected_count() } else { 1 };
+            if in_trash {
+                items.push(MenuItem {
+                    label: if multi {
+                        format!("Restore {count} items")
+                    } else {
+                        "Restore".to_string()
+                    },
+                    icon: IconId::Restore,
+                    action: MenuAction::Restore,
+                });
+                items.push(MenuItem {
+                    label: "Inspect".to_string(),
+                    icon: IconId::Info,
+                    action: MenuAction::Inspect,
+                });
+                items.push(MenuItem {
+                    label: "Refresh".to_string(),
+                    icon: IconId::Refresh,
+                    action: MenuAction::Refresh,
+                });
+                return items;
+            }
+            if !multi && entry.kind == EntryKind::Directory {
                 items.push(MenuItem {
                     label: "Open folder".to_string(),
                     icon: IconId::FolderLine,
@@ -969,13 +1009,47 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
                 });
             }
             items.push(MenuItem {
+                label: if multi {
+                    format!("Cut {count} items")
+                } else {
+                    "Cut".to_string()
+                },
+                icon: IconId::Scissors,
+                action: MenuAction::Cut,
+            });
+            items.push(MenuItem {
+                label: if multi {
+                    format!("Copy {count} items")
+                } else {
+                    "Copy".to_string()
+                },
+                icon: IconId::Copy,
+                action: MenuAction::Copy,
+            });
+            if !multi {
+                items.push(MenuItem {
+                    label: "Rename…".to_string(),
+                    icon: IconId::FilePlus,
+                    action: MenuAction::Rename,
+                });
+            }
+            items.push(MenuItem {
+                label: if multi {
+                    format!("Move {count} items to Trash")
+                } else {
+                    "Move to Trash".to_string()
+                },
+                icon: IconId::Trash,
+                action: MenuAction::MoveToTrash,
+            });
+            items.push(MenuItem {
                 label: "Inspect".to_string(),
                 icon: IconId::Info,
                 action: MenuAction::Inspect,
             });
             if multi {
                 items.push(MenuItem {
-                    label: format!("Copy {} paths", state.dir.selected_count()),
+                    label: format!("Copy {count} paths"),
                     icon: IconId::Copy,
                     action: MenuAction::CopyPaths,
                 });
@@ -993,6 +1067,30 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
             });
         }
         MenuTarget::Empty => {
+            if !in_trash {
+                items.push(MenuItem {
+                    label: "New File".to_string(),
+                    icon: IconId::FilePlus,
+                    action: MenuAction::NewFile,
+                });
+                items.push(MenuItem {
+                    label: "New Folder".to_string(),
+                    icon: IconId::FolderPlus,
+                    action: MenuAction::NewFolder,
+                });
+                let paste_label = match &state.clipboard {
+                    Some(clip) if clip.paths.len() > 1 => {
+                        format!("Paste {} items", clip.paths.len())
+                    }
+                    Some(clip) if clip.cut => "Paste (move)".to_string(),
+                    _ => "Paste".to_string(),
+                };
+                items.push(MenuItem {
+                    label: paste_label,
+                    icon: IconId::Clipboard,
+                    action: MenuAction::Paste,
+                });
+            }
             items.push(MenuItem {
                 label: "Refresh".to_string(),
                 icon: IconId::Refresh,
@@ -1005,24 +1103,26 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
                     action: MenuAction::SelectAll,
                 });
             }
-            items.push(MenuItem {
-                label: "Copy folder path".to_string(),
-                icon: IconId::Copy,
-                action: MenuAction::CopyFolderPath,
-            });
-            items.push(MenuItem {
-                label: if state.show_hidden {
-                    "Hide hidden files".to_string()
-                } else {
-                    "Show hidden files".to_string()
-                },
-                icon: if state.show_hidden {
-                    IconId::EyeOff
-                } else {
-                    IconId::Eye
-                },
-                action: MenuAction::ToggleHidden,
-            });
+            if !in_trash {
+                items.push(MenuItem {
+                    label: "Copy folder path".to_string(),
+                    icon: IconId::Copy,
+                    action: MenuAction::CopyFolderPath,
+                });
+                items.push(MenuItem {
+                    label: if state.show_hidden {
+                        "Hide hidden files".to_string()
+                    } else {
+                        "Show hidden files".to_string()
+                    },
+                    icon: if state.show_hidden {
+                        IconId::EyeOff
+                    } else {
+                        IconId::Eye
+                    },
+                    action: MenuAction::ToggleHidden,
+                });
+            }
             match state.view {
                 ViewMode::List => items.push(MenuItem {
                     label: "Switch to grid view".to_string(),
@@ -1038,6 +1138,67 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
         }
     }
     items
+}
+
+/// Virtual Trash view path stored in navigation history. It is a relative
+/// raw path that can never be a real absolute filesystem destination.
+pub fn trash_view_path() -> PathBuf {
+    PathBuf::from("\u{1}zet-files-trash")
+}
+
+pub fn is_trash_path(path: &Path) -> bool {
+    path.as_os_str().as_bytes() == b"\x01zet-files-trash"
+}
+
+#[derive(Debug, Clone)]
+pub enum DialogKind {
+    NewFile {
+        name: PathEdit,
+    },
+    NewFolder {
+        name: PathEdit,
+    },
+    Rename {
+        source: PathBuf,
+        original: OsString,
+        name: PathEdit,
+        non_utf8: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct DialogState {
+    pub kind: DialogKind,
+    pub error: Option<String>,
+    pub focus_button: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConflictUi {
+    pub prompt: ConflictPrompt,
+    pub selected: usize,
+    pub apply_all: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TrashUiState {
+    pub loading: bool,
+    pub entries: Vec<TrashEntry>,
+    pub error: Option<String>,
+    pub request_id: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FileClipboard {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OpsUiState {
+    pub open: bool,
+    pub active: Vec<JobProgress>,
+    pub receipts: Vec<OperationReceipt>,
 }
 
 pub struct AppState {
@@ -1072,6 +1233,12 @@ pub struct AppState {
     pub last_click: Option<(Instant, Target)>,
     pub path_edit: Option<PathEdit>,
     pub menu: Option<ContextMenuState>,
+    pub dialog: Option<DialogState>,
+    pub conflict: Option<ConflictUi>,
+    pub trash: TrashUiState,
+    pub clipboard: Option<FileClipboard>,
+    pub ops: OpsUiState,
+    pub ops_request_seq: u64,
 }
 
 impl AppState {
@@ -1104,7 +1271,92 @@ impl AppState {
             last_click: None,
             path_edit: None,
             menu: None,
+            dialog: None,
+            conflict: None,
+            trash: TrashUiState::default(),
+            clipboard: None,
+            ops: OpsUiState::default(),
+            ops_request_seq: 0,
         }
+    }
+
+    pub fn is_trash(&self) -> bool {
+        is_trash_path(&self.dir.path)
+    }
+
+    pub fn trash_entry(&self, name: &OsStr) -> Option<&TrashEntry> {
+        self.trash.entries.iter().find(|e| e.name == name)
+    }
+
+    pub fn display_entry_name(&self, entry: &Entry) -> String {
+        if self.is_trash()
+            && let Some(t) = self.trash_entry(&entry.name)
+        {
+            return t.display_name();
+        }
+        entry.display_name()
+    }
+
+    pub fn selected_trash_entries(&self) -> Vec<TrashEntry> {
+        let mut out = Vec::new();
+        if !self.is_trash() {
+            return out;
+        }
+        for &idx in &self.dir.visible {
+            let entry = &self.dir.entries[idx as usize];
+            if self.dir.selection.contains(&entry.name)
+                && let Some(trash) = self.trash_entry(&entry.name)
+            {
+                out.push(trash.clone());
+            }
+        }
+        out
+    }
+
+    /// Rebuild the synthetic Trash directory from the last listing.
+    pub fn populate_trash_dir(&mut self) {
+        let generation = self.dir.generation.wrapping_add(1);
+        let mut dir = DirState::new(trash_view_path());
+        dir.generation = generation;
+        dir.sort = self.dir.sort;
+        dir.show_hidden = true;
+        let mut entries = Vec::with_capacity(self.trash.entries.len());
+        for t in &self.trash.entries {
+            let kind = t.kind;
+            entries.push(Entry {
+                name: t.name.clone(),
+                kind,
+                meta: t.meta.map(|m| crate::fs::EntryMeta {
+                    len: m.size,
+                    modified: None,
+                    mode: m.mode,
+                }),
+                kind_label: match kind {
+                    EntryKind::Directory => "Trashed folder",
+                    EntryKind::File => "Trashed file",
+                    EntryKind::Symlink => "Trashed symlink",
+                    _ => "Trashed item",
+                },
+                link_target: None,
+            });
+        }
+        dir.append_entries(entries);
+        if let Some(err) = &self.trash.error {
+            dir.status = DirStatus::Failed(ScanError {
+                kind: crate::fs::ScanErrorKind::Other,
+                message: err.clone(),
+            });
+        } else if self.trash.loading {
+            dir.status = DirStatus::Loading;
+        } else {
+            dir.complete(ScanOutcome {
+                fatal: None,
+                partial: None,
+                order: None,
+            });
+        }
+        dir.scroll_row = 0;
+        self.dir = dir;
     }
 
     pub fn rail_docked_at(&self, width: f32) -> bool {
@@ -1530,6 +1782,10 @@ mod tests {
         assert_eq!(
             actions,
             vec![
+                MenuAction::Cut,
+                MenuAction::Copy,
+                MenuAction::Rename,
+                MenuAction::MoveToTrash,
                 MenuAction::Inspect,
                 MenuAction::CopyPath,
                 MenuAction::Refresh
@@ -1544,6 +1800,10 @@ mod tests {
             actions,
             vec![
                 MenuAction::OpenFolder,
+                MenuAction::Cut,
+                MenuAction::Copy,
+                MenuAction::Rename,
+                MenuAction::MoveToTrash,
                 MenuAction::Inspect,
                 MenuAction::CopyPath,
                 MenuAction::Refresh
@@ -1556,6 +1816,9 @@ mod tests {
         assert_eq!(
             empty_actions,
             vec![
+                MenuAction::NewFile,
+                MenuAction::NewFolder,
+                MenuAction::Paste,
                 MenuAction::Refresh,
                 MenuAction::SelectAll,
                 MenuAction::CopyFolderPath,
@@ -1574,7 +1837,23 @@ mod tests {
                 .iter()
                 .any(|(a, l)| *a == MenuAction::CopyPaths && l == "Copy 2 paths")
         );
+        assert!(
+            actions
+                .iter()
+                .any(|(a, l)| *a == MenuAction::Cut && l == "Cut 2 items")
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|(a, l)| *a == MenuAction::Copy && l == "Copy 2 items")
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|(a, l)| *a == MenuAction::MoveToTrash && l == "Move 2 items to Trash")
+        );
         assert!(!actions.iter().any(|(a, _)| *a == MenuAction::CopyPath));
+        assert!(!actions.iter().any(|(a, _)| *a == MenuAction::Rename));
         // Hidden entries are not valid menu targets while hidden.
         let hidden_target = MenuTarget::Entry(OsString::from(".hidden"));
         assert!(build_menu_items(&state, &hidden_target).is_empty());

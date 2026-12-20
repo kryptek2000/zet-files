@@ -1,0 +1,110 @@
+== ZF-02 live operations probes (final candidate binary a1e18a81...) ==
+Session: Hyprland 0.57.2, Omarchy 4.6.1, 1920x1080 monitor at scale 1.5, Vulkan Intel HD 620 Mesa 26.3.1-arch1.3.
+Binary: target/release/zet-files SHA-256 a1e18a81a664011f3e76a693b4c14ee3c775b40c224d80bcdadf6506a334e1b3.
+Window tiled at [12,38] 1256x670 logical (zero margins within workspace).
+Isolation: ZET_FILES_CONFIG_DIR=/tmp/opencode/zf02-live-final-cfg,
+ZET_FILES_STATE_DIR=/tmp/opencode/zf02-live-final-state,
+ZET_FILES_TRASH_DIR=/tmp/opencode/zf02-live-final-trash,
+ZET_FILES_THEME_DIR=/usr/share/omarchy/themes/catppuccin.
+Owner ~/.config/zet-files, ~/.local/state/zet-files and ~/.local/share/Trash were never used or modified.
+Pointer injection: tools/zf-pointer (real Wayland virtual pointer); keyboard: wtype; captures: grim.
+Fixture: /tmp/opencode/zf02-live-final/{docs/child.txt, projects/plan.md, alpha.txt, beta.md, .hidden}.
+
+-- New File dialog/operations center --
+Shift+F10 -> empty menu (live-wide-empty-menu.png) -> Enter -> New File dialog
+(live-new-file-dialog.png) -> type notes.txt + Enter -> operations center opens showing
+"New File · Completed · 1 done · 0 skipped · 0 failed · 0 bytes"
+(live-new-file-ops-center.png). Filesystem: notes.txt created; listing refreshed to
+5 items · 1 hidden · 1 selected; Inspector shows notes.txt 0 bytes. Journal records
+job_started + item_intent + item_result + job_finished.
+
+-- New Folder dialog --
+Ctrl+Shift+N -> New Folder dialog (live-new-folder-dialog.png) -> type projects2 + Enter
+-> projects2/ created and selected; log "5 items · 1 hidden · 1 selected | 7 entries".
+
+-- Rename dialog --
+Select notes.txt -> F2 -> Rename dialog prefilled (live-rename-dialog.png) -> Ctrl+A type
+renamed.txt + Enter -> ops receipt Completed (live-rename-ops-center.png); rename
+applied atomically; notes.txt gone, renamed.txt present and selected.
+
+-- Copy + paste --
+Select alpha.txt (row 3) Ctrl+C -> toast (live-copy-toast.png); open docs (double click);
+Ctrl+V -> Copy Completed receipt (live-copy-ops-center.png); docs/alpha.txt created,
+selected; source alpha.txt preserved.
+
+-- Conflict resolution: Ask -> Keep Both --
+Back to root; select alpha.txt Ctrl+X; open docs; Ctrl+V -> conflict modal
+"Destination already exists" with Replace / Skip / Keep Both / Cancel Job and
+"Apply this choice to remaining conflicts" checkbox (live-conflict-dialog.png);
+Right selects Keep Both, Enter -> Move Completed with item outcome KeptBoth
+(live-conflict-keepboth-ops.png); root alpha.txt removed, docs has alpha (1).txt next to
+alpha.txt and child.txt (no overwrite).
+
+-- Conflict resolution: Ask -> Replace (explicit) --
+With internal copy clipboard = beta.md: copy beta.md into docs, paste again -> conflict
+modal (live-conflict-replace-dialog.png); Left selects Replace, Enter -> Copy Completed
+with item outcome Replaced (live-conflict-replace-ops.png); docs/beta.md now exists;
+source root beta.md preserved. (Skip and apply-to-remaining Replace are covered by
+engine integration tests; Replace is never the default.)
+
+-- Move to Trash + Trash navigation + Restore --
+Back to root; select beta.md Delete -> Move to Trash Completed receipt
+(live-trash-ops.png); root beta.md removed; Trash files/ and info/ contain beta.md and
+beta.md.trashinfo (Path=/tmp/.../beta.md, DeletionDate=... UTC).
+Click Trash rail place -> "Loading Trash…" -> Trash view "1 item in Trash"
+(live-trash-view.png), Inspector shows Trash/Deleted items; context/Shift+F10 menu offers
+Restore (live-trash-restore-menu.png). Enter -> Restore Completed
+(live-restore-ops.png); root beta.md restored; Trash view "0 items in Trash"
+(live-trash-after-restore.png); trash files/info removed. No permanent-delete control exists.
+
+-- Restart + durable receipts + external clipboard paste --
+Kill app and relaunch same STATE dir -> operations receipts survived journal reload;
+ZET_FILES_CONFIG_DIR ownership untouched; select none; put text/uri-list
+(file:///tmp/opencode/zf02-live-final/projects/plan.md) with wl-copy --type text/uri-list;
+Ctrl+V -> bounded clipboard read -> Copy through engine Completed
+(live-external-clipboard-paste-ops.png); root plan.md created, source projects/plan.md
+preserved. No external cut/move semantics advertised (only URI-list copy data).
+
+-- Incoming drag-and-drop -> engine copy --
+Cooperating GTK4 drag source advertised file:///tmp/opencode/zf02-live-final-dnd/drop.txt;
+real pointer drag onto the ZET window: source log DRAG prepare/begin/end delete=False
+(no source deletion); app performed Copy through engine; root drop.txt created with 12 B;
+source preserved. Capture live-dnd-copy-incoming.png; no files copied by probe itself.
+
+-- Active transfer progress + cancel (800 MiB) --
+Navigated via editable path bar to /home/bandit/Projects/zet-files/target/zf02-final-src
+(800 MiB pseudo-random big.bin), Ctrl+C, navigated to empty target/zf02-final-dest,
+Ctrl+V: progress center (non-modal) shows "Copying · Running · 0 / 1 items ·
+71.0 MiB / 800 MiB", progress bar and current target path, with Cancel button
+(live-copy-progress-active.png). Clicking Cancel -> receipt "Copy · Cancelled ·
+0 done · 0 skipped · 1 cancelled · 0 failed · 0 bytes" (live-copy-cancelled.png);
+destination contains 0 files and 0 .zet-staging leftovers; source big.bin preserved.
+UI remains responsive (non-modal center; navigation/selection/scroll keys work).
+
+-- Crash recovery (SIGKILL mid-copy) --
+Started same copy into empty target/zf02-final-crash; kill -9 after ~0.22s.
+Pre-restart: one .zet-staging-file-... artifact (218,103,208 bytes) remained; journal tail
+had job_started + item_intent and no job_finished. Relaunching same STATE dir:
+toast "Recovered 1 interrupted operation(s); review Operations"
+(live-crash-recovery-toast.png); Ctrl+J operations center shows "Copy · Interrupted
+(recovered) · 0 done · 0 skipped · 1 failed" with error naming the retained staging
+artifact path (live-crash-recovery-ops.png). Recovery did NOT delete or modify the
+staging artifact (still present after recovery; hash/size unchanged); source remained.
+Journal excerpt: probes/live-ops-journal.jsonl.
+
+-- Accessibility (AT-SPI runtime enabled then reset false) --
+a11y-zf02-operations-tree.txt: frame, toolbar, Places including "Trash: Trash"
+description "Deleted items (restore-only; nothing permanently deleted here)", list with
+items, Inspector, status, Operations button; Operations center group with receipts and
+Close/Cancel nodes. a11y-zf02-menu-tree.txt: menu items New File, New Folder, Paste,
+Refresh, Select all, Copy folder path, Show hidden files, Switch to grid view with Click
+actions. a11y-zf02-dialog-tree.txt: Role::Dialog "New Folder", editable TextInput and
+Create Folder / Cancel buttons; a11y action clicked menu item New Folder, dialog opened,
+typed a11y-folder + Enter -> folder created. a11y-zf02-actions.txt records probe actions
+closing Operations center and opening New Folder. AT-SPI IsEnabled reset to false.
+
+Note: menu/dialog keyboard/pointer paths, context menu actions, Trash conflicts,
+permission-denied/special-file/unsupported cases, hardlinks/sparse files, metadata,
+self-copy rejection, cross-filesystem copy/move/trash/restore, injected ENOSPC, injected
+publication race and journal recovery are also covered by the integration tests in
+tests/zf02_ops.rs and tests/zf02_ui.rs and unit tests in src/ops/.

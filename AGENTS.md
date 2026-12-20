@@ -5,41 +5,67 @@ These instructions derive from the owner-approved
 [ZF-00 execution contract](docs/phases/ZF-00-NATIVE-FOUNDATION.md). They apply
 to every change in this repository until the owner approves a new phase.
 
-## Current milestone: ZF-01 (Native Explorer & Signature Refinement)
+## Current milestone: ZF-02 (Safe File Operations Engine)
 
-- The application is a **read-only** native explorer. It must not create,
-  rename, move, copy, delete or chmod browsed files; there are no write
-  operations, Trash, file-mutation clipboard paste or drag-in copy features.
-- ZF-01 scope: Signature Edition list **and grid** views with a functional
-  toggle; real read-only context menus (file/folder/empty area) including
-  keyboard access (Shift+F10 / ContextMenu, arrows, Enter, Esc); Back/Forward
-  history, editable path bar, Home/Up/Refresh; dotfiles hidden by default with
-  Ctrl+H and a discoverable eye toggle with accurate visible/hidden counts;
-  single/multi-selection (Ctrl-click, Shift-click, Ctrl+A, keyboard); compact
-  rows, narrower rail/Inspector, multi-select Inspector summary; responsive
-  narrow layouts; and remembered view/UI preferences.
-- Incoming clipboard, dragged and pasted payloads must be read with the hard
-  byte/entry caps in `src/platform/data.rs`; never call winit's unbounded
-  `try_as_uris`/`try_as_string`/`try_as_bytes` helpers on external data.
-- Sorting happens on the scan worker. Keep retained sort keys in the UI's
-  current display order, never sort large directories on the UI thread, and
-  encode both generation and content revision in accessibility row node ids
-  so stale actions are rejected.
-- Application-owned preferences live only in
-  `$XDG_CONFIG_HOME/zet-files/config.toml` (default `~/.config/zet-files/`,
-  diagnostic override `ZET_FILES_CONFIG_DIR`), written atomically. Never store
-  bookmarks, history, filesystem data or Omarchy/Hyprland settings there.
-- Do not add persistent tabs/workspaces, bookmarks, live indexing, file
-  watchers, Git integration, ZET Bridge, AI, media preview engines, remote
-  filesystems, daemon components, or default-file-manager registration.
-- Do not create fake controls or placeholder data. Every visible control and
-  every context-menu action must work; every count, size, permission,
-  timestamp, path and project entry must come from the filesystem or real
-  environment.
-- Never modify Omarchy or Hyprland configuration, theme files, user
-  directories, associations or the default file manager. The theme adapter
-  reads `~/.local/state/omarchy/current/theme/colors.toml` (or the documented
-  read-only `ZET_FILES_THEME_DIR` diagnostic override) and never writes there.
+- ZET Files is now a **safe writable** native file manager, but every mutation
+  must go through the authoritative engine in `src/ops/` (Plan → Inspect →
+  Authorize → Revalidate → Execute → Record → Reconcile). Never add an
+  independent filesystem mutation path in the UI, clipboard or DnD code.
+- Implemented scope: create file/folder, rename, copy/move individual and
+  multi-selection, recursive directories, freedesktop Trash and restore
+  (virtual Trash view in the rail), boundary conflict resolution
+  (Ask/Skip/Keep Both/explicitly authorized Replace), bounded async operation
+  worker with progress/cancel/failure details, persistent journal receipts and
+  non-destructive crash reconciliation, metadata/hardlink/sparse handling,
+  bounded clipboard/DnD copy, and native dialogs + Operations center.
+- Hard safety rules:
+  - Never overwrite silently. `ConflictPolicy::Ask` is the UI default;
+    `ReplaceAuthorized`/Replace conflict choice requires an explicit user
+    decision. Destination publication uses `renameat2` `NOREPLACE` or
+    `EXCHANGE` with identity/unchanged revalidation immediately before mutation.
+  - Always revalidate source identity (device/inode/type) and destination
+    conditions after any conflict prompt and immediately before staging or
+    publishing. Verify source files are unchanged during copies.
+  - Never follow symlinks while traversing or copying; recreate links as links.
+    Reject FIFO/socket/device special files before mutation. Preserve
+    hardlinks within an operation and sparse files where supported; preserve
+    mode/timestamps/ownership (best effort)/xattrs and report what was not
+    preserved.
+  - Stage into hidden sibling temp artifacts in the destination parent; clean
+    up our own staging on normal failure/cancel; on crash leave ambiguous
+    artifacts untouched and report them in recovered receipts. Never perform
+    automatic destructive cleanup of ambiguous recovery artifacts.
+  - Cross-filesystem moves must publish and fsync the destination tree, then
+    revalidate and remove source snapshots only after durability; preserve the
+    source on any failure or cancellation. Never remove a source before a
+    successful verified destination publication.
+  - Reject recursive self-copy and moving a directory into a descendant.
+  - Trash is freedesktop-compatible (`files/` + `info/*.trashinfo`, atomic
+    rename on same filesystem, verified copy+publish+sync before source
+    removal cross-filesystem; topdir `.Trash/$uid` or `.Trash-$uid`, home trash
+    fallback). **Permanent irreversible deletion is out of scope**: no
+    Empty Trash/permanent delete UI or API. Do not advertise undo; the journal
+    is durable receipts, not a backup.
+  - No elevated-privilege GUI operations. Elevated/root actions are not
+    implemented.
+- Preferences remain in `$XDG_CONFIG_HOME/zet-files/config.toml` (diagnostic
+  override `ZET_FILES_CONFIG_DIR`). Operation journal/receipts live in
+  `$XDG_STATE_HOME/zet-files/ops-journal.jsonl` (or `~/.local/state/zet-files`,
+  diagnostic override `ZET_FILES_STATE_DIR`); Trash overrides use
+  `ZET_FILES_TRASH_DIR` for isolated tests/probes/captures. Never store journal
+  or Trash data in Omarchy/Hyprland config. Never touch the owner's real Trash
+  or state during tests/probes — use isolated temp dirs.
+- Do not add ZF-03 or later features (tabs/workspaces, bookmarks, session
+  restore, quick/recursive search, MIME open-with, mounts/devices, archive
+  extraction, previews, Git integration, AI, remote filesystems, default
+  manager changes). Preserve ZF-00/ZF-01 functionality and visual language.
+- Do not create fake controls or placeholder data. Every visible control,
+  context-menu action, dialog and progress/cancel control must work; every
+  count/byte/status must come from the filesystem, engine events or journal.
+- Never modify Omarchy or Hyprland configuration, theme files, user directories
+  outside explicitly requested operations, associations or the default file
+  manager. The theme adapter reads `~/.local/state/omarchy/current/theme/colors.toml`
+  (or read-only `ZET_FILES_THEME_DIR`) and never writes there.
 - Do not import or depend on ZET terminal internals (`zet-term`, `zet-pty`,
   `zet-gpu`). ZET Files works standalone with no ZET installation.
 
@@ -68,10 +94,12 @@ to every change in this repository until the owner approves a new phase.
   `docs/evidence/`.
 - **No fake evidence.** Screenshots must be captured from the release binary
   (compositor `grim` or the documented offscreen renderer capture); benchmark
-  numbers must come from `tools/bench/run_benchmarks.py`. Use a disposable
-  `ZET_FILES_CONFIG_DIR` for captures/probes so owner preferences are not
-  touched. If a capability is missing, record it honestly as
-  blocked/unverified instead of simulating it.
+  numbers must come from `tools/bench/run_benchmarks.py` or
+  `tools/bench/bench_copy.py`. Use disposable `ZET_FILES_CONFIG_DIR`,
+  `ZET_FILES_STATE_DIR` and `ZET_FILES_TRASH_DIR` for captures/probes so owner
+  preferences, journal and Trash are not touched. Tests use isolated temporary
+  fixtures only; never destructive-test personal files. If a capability is
+  missing, record it honestly as blocked/unverified instead of simulating it.
 
 ## Required checks before every push
 
@@ -88,20 +116,25 @@ headless `--print-theme` smoke check.
 
 ## Repository layout
 
+- `src/ops/` — authoritative safe operation engine: types/journal/recovery,
+  trash specification support, low-level no-follow copy/move primitives and
+  bounded worker queue/conflict/progress events
 - `src/fs/` — raw path model, metadata/formatting/sorting, places, scan worker
 - `src/prefs.rs` — app-owned UI preferences (`config.toml`, atomic saves)
 - `src/theme.rs` — Omarchy `colors.toml` parser, semantic palette, fallback
 - `src/text.rs` — cosmic-text shaping, font loading, layout cache
 - `src/icons.rs`, `assets/` — embedded vector icons and bundled OFL fonts
 - `src/scene.rs`, `src/render.rs`, `src/shaders/` — display list + wgpu 30 renderer
-- `src/state.rs`, `src/ui.rs` — navigation/history/selection/menu model, grid+list scene builder, hit testing
+- `src/state.rs`, `src/ui.rs` — navigation/history/selection/menu/dialog/conflict/ops/trash model, list+grid scene builder, hit testing
 - `src/platform/` — AccessKit AT-SPI adapter, byte-safe URI/clipboard payloads
 - `src/app.rs` — winit event loop, input, clipboard, drag/drop, capture, benchmark
 - `tools/probes/` — cooperating GTK4/clipboard/a11y/theme probes (not shipped)
 - `tools/zf-pointer/` — probe-only virtual pointer injector for pointer evidence
 - `tools/capture/`, `tools/bench/` — reproducible capture/benchmark scripts
-  (`run_zf01_captures.sh` and `--views list,grid` for ZF-01)
-- `docs/evidence/zf01/` — ZF-01 captures, live probes and 100k benchmark comparison
+  (`run_zf02_captures.sh`, `bench_copy.py`, `run_benchmarks.py` with `--views list,grid`)
+- `docs/evidence/zf02/` — ZF-02 captures, live operation probes, journal sample,
+  explorer repeat benchmark and 1 GiB copy-vs-cp benchmark
+- `docs/evidence/captures/`, `docs/evidence/zf01/` — accepted prior-phase evidence, preserved
 - `docs/adr/` — architecture decisions; `docs/evidence/` — recorded evidence
 
 ## Stack decision guardrails

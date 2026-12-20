@@ -7,7 +7,7 @@ use zet_files::app::{App, AppOptions, CaptureMenu, CaptureOptions, OverlayChoice
 use zet_files::state::ViewMode;
 use zet_files::theme::load_current_theme;
 
-const HELP: &str = "ZET Files — native read-only explorer (ZF-01)
+const HELP: &str = "ZET Files — native safe file manager (ZF-02)
 
 USAGE:
     zet-files [OPTIONS] [DIRECTORY]
@@ -31,6 +31,8 @@ OPTIONS:
                              write JSON metrics to PATH and exit
     --probe-clipboard-read   Read the Wayland clipboard through winit and print it, then exit
     --window-size <WxH>      Initial logical window size for live runs (default 1280x800)
+    --copy-benchmark <SRC>   Headless copy benchmark: copy SRC into --copy-benchmark-dest
+    --copy-benchmark-dest <DIR>  Destination folder for --copy-benchmark (must exist)
     -h, --help               Show this help
     -V, --version            Show version
 
@@ -40,9 +42,10 @@ ENVIRONMENT:
     ZET_FILES_CONFIG_DIR     Override directory for app-owned preferences
                              (default: $XDG_CONFIG_HOME/zet-files/config.toml)
 
-This build is read-only: it never creates, modifies, moves or deletes browsed files,
-never changes Omarchy/Hyprland configuration, and never installs itself as a default
-file manager.";
+File mutations go through the ZF-02 safe operations engine (plan, inspect,
+authorize, revalidate, execute, journal, reconcile). Trash uses freedesktop
+semantics; permanent deletion is not implemented. Omarchy/Hyprland configuration
+is never modified and ZET Files never installs itself as a default file manager.";
 
 fn print_theme() {
     let theme = load_current_theme();
@@ -98,6 +101,8 @@ fn main() {
     let mut select_all = false;
     let mut capture_menu: Option<CaptureMenu> = None;
     let mut overlay = OverlayChoice::None;
+    let mut copy_benchmark: Option<PathBuf> = None;
+    let mut copy_benchmark_dest: Option<PathBuf> = None;
     let mut positional: Option<PathBuf> = None;
 
     let mut args = std::env::args_os().skip(1);
@@ -229,6 +234,12 @@ fn main() {
                 options.benchmark_json = Some(PathBuf::from(need_value("--benchmark-json")));
             }
             "--probe-clipboard-read" => options.probe_clipboard_read = true,
+            "--copy-benchmark" => {
+                copy_benchmark = Some(PathBuf::from(need_value("--copy-benchmark")));
+            }
+            "--copy-benchmark-dest" => {
+                copy_benchmark_dest = Some(PathBuf::from(need_value("--copy-benchmark-dest")));
+            }
             "--window-size" => {
                 let value = need_value("--window-size");
                 match value.to_str().map(parse_size_f64) {
@@ -269,6 +280,16 @@ fn main() {
         });
     }
 
+    if copy_benchmark.is_some() || copy_benchmark_dest.is_some() {
+        let (Some(src), Some(dest)) = (copy_benchmark, copy_benchmark_dest) else {
+            eprintln!(
+                "zet-files: --copy-benchmark and --copy-benchmark-dest must be used together"
+            );
+            std::process::exit(2);
+        };
+        std::process::exit(run_copy_benchmark(src, dest));
+    }
+
     let started = Instant::now();
     let event_loop = match EventLoop::new() {
         Ok(event_loop) => event_loop,
@@ -283,5 +304,58 @@ fn main() {
     if let Err(err) = event_loop.run_app(Box::new(app)) {
         eprintln!("zet-files: event loop error: {err}");
         std::process::exit(1);
+    }
+}
+
+fn run_copy_benchmark(src: PathBuf, dest_dir: PathBuf) -> i32 {
+    use zet_files::ops::{ConflictPolicy, OpEvent, OperationEngine, OperationRequest};
+    let engine = OperationEngine::spawn(|| {});
+    let request = OperationRequest::copy(vec![src.clone()], dest_dir.clone(), ConflictPolicy::Ask);
+    let job_id = match engine.submit(request) {
+        Ok(id) => id,
+        Err(err) => {
+            eprintln!("copy benchmark submit failed: {err}");
+            return 1;
+        }
+    };
+    let started = std::time::Instant::now();
+    loop {
+        engine.begin_drain();
+        while let Some(event) = engine.try_recv() {
+            match event {
+                OpEvent::Conflict(prompt) => {
+                    eprintln!(
+                        "copy benchmark unexpected conflict at {}",
+                        prompt.target_label
+                    );
+                    engine.cancel(job_id);
+                }
+                OpEvent::JobFinished(receipt) if receipt.job_id == job_id => {
+                    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    let bytes = receipt.attempted_bytes;
+                    let mib_s = if elapsed_ms > 0.0 {
+                        (bytes as f64 / (1024.0 * 1024.0)) / (elapsed_ms / 1000.0)
+                    } else {
+                        0.0
+                    };
+                    let summary = receipt
+                        .summary
+                        .replace('\\', "\\\\")
+                        .replace('"', "\\\"")
+                        .replace('\n', " ");
+                    println!(
+                        "COPY_BENCH_JSON {{\"job_id\":{},\"state\":\"{:?}\",\"bytes\":{},\"elapsed_ms\":{:.3},\"mib_per_s\":{:.2},\"summary\":\"{}\"}}",
+                        job_id, receipt.state, bytes, elapsed_ms, mib_s, summary
+                    );
+                    return if receipt.state == zet_files::ops::JobState::Succeeded {
+                        0
+                    } else {
+                        1
+                    };
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
