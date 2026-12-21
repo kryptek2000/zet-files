@@ -64,6 +64,35 @@ pub const DIALOG_FIELD: NodeId = NodeId(801);
 pub const DIALOG_APPLY_ALL: NodeId = NodeId(802);
 pub const DIALOG_BUTTON_BASE: u64 = 8000;
 pub const DIALOG_BUTTON_SLOTS: u64 = 16;
+pub const SEARCH_TOGGLE: NodeId = NodeId(15);
+pub const TAB_NEW: NodeId = NodeId(16);
+pub const SEARCH_FIELD: NodeId = NodeId(18);
+pub const TABBAR: NodeId = NodeId(900);
+pub const OPENWITH_DIALOG: NodeId = NodeId(850);
+pub const OPENWITH_CLOSE: NodeId = NodeId(8302);
+pub const OPENWITH_BUTTON_BASE: u64 = 8200;
+pub const PROPERTIES_DIALOG: NodeId = NodeId(851);
+pub const PROPERTIES_CLOSE: NodeId = NodeId(8300);
+pub const ARCHIVE_DIALOG: NodeId = NodeId(852);
+pub const ARCHIVE_CLOSE: NodeId = NodeId(8301);
+pub const ARCHIVE_BUTTON_BASE: u64 = 8400;
+pub const UI_COLLECTION_BASE: u64 = 1 << 59;
+pub const UI_COLLECTION_STRIDE: u64 = 1 << 42;
+pub const UI_TOKEN_SLOTS: u64 = 1 << 20;
+pub const TAB_BASE: u64 = UI_COLLECTION_BASE;
+pub const TAB_CLOSE_BASE: u64 = UI_COLLECTION_BASE + UI_COLLECTION_STRIDE;
+pub const TAB_SLOTS: u64 = 64;
+pub const TAB_CLOSE_SLOTS: u64 = 64;
+pub const BOOKMARK_BASE: u64 = UI_COLLECTION_BASE + 2 * UI_COLLECTION_STRIDE;
+pub const BOOKMARK_SLOTS: u64 = 128;
+pub const RECENT_BASE: u64 = UI_COLLECTION_BASE + 3 * UI_COLLECTION_STRIDE;
+pub const RECENT_SLOTS: u64 = 32;
+pub const DEVICE_BASE: u64 = UI_COLLECTION_BASE + 4 * UI_COLLECTION_STRIDE;
+pub const DEVICE_SLOTS: u64 = 64;
+pub const OPENWITH_ITEM_BASE: u64 = UI_COLLECTION_BASE + 5 * UI_COLLECTION_STRIDE;
+pub const OPENWITH_SLOTS: u64 = 128;
+pub const ARCHIVE_ITEM_BASE: u64 = UI_COLLECTION_BASE + 6 * UI_COLLECTION_STRIDE;
+pub const ARCHIVE_SLOTS: u64 = 4096;
 
 /// Base and strides for generation + content-revision encoded item nodes.
 ///
@@ -137,6 +166,152 @@ pub fn menu_item_node(state: &AppState, index: usize) -> NodeId {
     let revision = state.menu.as_ref().map(|menu| menu.revision).unwrap_or(0);
     let token = menu_token(state, revision);
     NodeId(MENU_ITEM_BASE + token.saturating_mul(MENU_ITEM_SLOTS) + index as u64)
+}
+
+fn ui_token(state: &AppState, kind: u64, extra: &[u64]) -> u64 {
+    let mut parts = vec![kind, state.ui_revision];
+    parts.extend_from_slice(extra);
+    token_from_parts(&parts) & (UI_TOKEN_SLOTS - 1)
+}
+
+fn collection_node(base: u64, token: u64, slots: u64, index: usize) -> NodeId {
+    NodeId(base + token.saturating_mul(slots) + index as u64)
+}
+
+fn resolve_collection(id: NodeId, base: u64, slots: u64, token: u64, len: usize) -> Option<usize> {
+    let offset = id.0.checked_sub(base)?;
+    if offset >= UI_TOKEN_SLOTS.saturating_mul(slots) {
+        return None;
+    }
+    let got_token = offset / slots;
+    let index = (offset % slots) as usize;
+    (got_token == token && index < len).then_some(index)
+}
+
+pub fn tab_node(state: &AppState, index: usize) -> NodeId {
+    let token = ui_token(
+        state,
+        0x74616273,
+        &[state.tabs.len() as u64, state.active_tab as u64],
+    );
+    collection_node(TAB_BASE, token, TAB_SLOTS, index)
+}
+
+pub fn resolve_tab_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let token = ui_token(
+        state,
+        0x74616273,
+        &[state.tabs.len() as u64, state.active_tab as u64],
+    );
+    resolve_collection(id, TAB_BASE, TAB_SLOTS, token, state.tabs.len())
+}
+
+pub fn tab_close_node(state: &AppState, index: usize) -> NodeId {
+    let token = ui_token(
+        state,
+        0x74616263,
+        &[state.tabs.len() as u64, state.active_tab as u64],
+    );
+    collection_node(TAB_CLOSE_BASE, token, TAB_CLOSE_SLOTS, index)
+}
+
+pub fn resolve_tab_close_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let token = ui_token(
+        state,
+        0x74616263,
+        &[state.tabs.len() as u64, state.active_tab as u64],
+    );
+    resolve_collection(id, TAB_CLOSE_BASE, TAB_CLOSE_SLOTS, token, state.tabs.len())
+}
+
+pub fn bookmark_node(state: &AppState, index: usize) -> NodeId {
+    let token = ui_token(state, 0x626d6172, &[state.bookmarks.len() as u64]);
+    collection_node(BOOKMARK_BASE, token, BOOKMARK_SLOTS, index)
+}
+
+pub fn resolve_bookmark_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let token = ui_token(state, 0x626d6172, &[state.bookmarks.len() as u64]);
+    resolve_collection(
+        id,
+        BOOKMARK_BASE,
+        BOOKMARK_SLOTS,
+        token,
+        state.bookmarks.len(),
+    )
+}
+
+pub fn recent_node(state: &AppState, index: usize) -> NodeId {
+    let len = state.recent.len().min(crate::state::RECENT_RAIL_LIMIT);
+    let token = ui_token(state, 0x7265636e, &[len as u64]);
+    collection_node(RECENT_BASE, token, RECENT_SLOTS, index)
+}
+
+pub fn resolve_recent_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let len = state.recent.len().min(crate::state::RECENT_RAIL_LIMIT);
+    let token = ui_token(state, 0x7265636e, &[len as u64]);
+    resolve_collection(id, RECENT_BASE, RECENT_SLOTS, token, len)
+}
+
+pub fn device_node(state: &AppState, index: usize) -> NodeId {
+    let len = state
+        .devices
+        .devices
+        .len()
+        .min(crate::state::DEVICE_RAIL_LIMIT);
+    let token = ui_token(state, 0x64657669, &[len as u64]);
+    collection_node(DEVICE_BASE, token, DEVICE_SLOTS, index)
+}
+
+pub fn resolve_device_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let len = state
+        .devices
+        .devices
+        .len()
+        .min(crate::state::DEVICE_RAIL_LIMIT);
+    let token = ui_token(state, 0x64657669, &[len as u64]);
+    resolve_collection(id, DEVICE_BASE, DEVICE_SLOTS, token, len)
+}
+
+pub fn openwith_item_node(state: &AppState, index: usize) -> NodeId {
+    let Some(ow) = state.open_with.as_ref() else {
+        return NodeId(0);
+    };
+    let token = ui_token(state, 0x6f776974, &[ow.request_id, ow.apps.len() as u64]);
+    collection_node(OPENWITH_ITEM_BASE, token, OPENWITH_SLOTS, index)
+}
+
+pub fn resolve_openwith_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let ow = state.open_with.as_ref()?;
+    let token = ui_token(state, 0x6f776974, &[ow.request_id, ow.apps.len() as u64]);
+    resolve_collection(id, OPENWITH_ITEM_BASE, OPENWITH_SLOTS, token, ow.apps.len())
+}
+
+pub fn archive_item_node(state: &AppState, index: usize) -> NodeId {
+    let Some(archive) = state.archive_browser.as_ref() else {
+        return NodeId(0);
+    };
+    let token = ui_token(
+        state,
+        0x61726368,
+        &[archive.request_id, archive.entries.len() as u64],
+    );
+    collection_node(ARCHIVE_ITEM_BASE, token, ARCHIVE_SLOTS, index)
+}
+
+pub fn resolve_archive_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let archive = state.archive_browser.as_ref()?;
+    let token = ui_token(
+        state,
+        0x61726368,
+        &[archive.request_id, archive.entries.len() as u64],
+    );
+    resolve_collection(
+        id,
+        ARCHIVE_ITEM_BASE,
+        ARCHIVE_SLOTS,
+        token,
+        archive.entries.len(),
+    )
 }
 
 pub fn ops_cancel_node(index: usize) -> NodeId {
@@ -420,6 +595,19 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         state.dir.path.parent().is_some(),
         None,
     );
+    push_button(
+        &mut nodes,
+        &mut top_children,
+        SEARCH_TOGGLE,
+        if state.search.active {
+            "Close quick search"
+        } else {
+            "Search this folder"
+        },
+        layout.search_toggle,
+        true,
+        Some(state.search.active),
+    );
     if let Some(rect) = layout.refresh {
         push_button(
             &mut nodes,
@@ -509,7 +697,25 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         nodes.push((HIDDEN_TOGGLE, node));
         top_children.push(HIDDEN_TOGGLE);
     }
-    if layout.path_edit_active {
+    if state.search.active {
+        let mut node = Node::new(Role::TextInput);
+        node.set_label("Search this folder");
+        node.set_value(state.search_query.clone());
+        let mut desc = if let Some(err) = &state.search.error {
+            format!("Search error: {err}")
+        } else if state.search.loading {
+            "Searching this folder".to_string()
+        } else if let Some(n) = state.search.matches {
+            format!("{n} matching filenames")
+        } else {
+            "Type to filter visible filenames in this folder".to_string()
+        };
+        desc.push_str("; results filter existing entries and never create mutation targets");
+        node.set_description(desc);
+        node.set_bounds(scaled(layout.breadcrumb, scale));
+        nodes.push((SEARCH_FIELD, node));
+        top_children.push(SEARCH_FIELD);
+    } else if layout.path_edit_active {
         if let Some(edit) = &state.path_edit {
             let mut node = Node::new(Role::TextInput);
             node.set_label("Folder path");
@@ -552,6 +758,68 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
     topbar.set_bounds(scaled(layout.topbar, scale));
     topbar.set_children(top_children);
     nodes.push((TOPBAR, topbar));
+
+    // ---- Tab bar ----
+    let mut tabbar_child = None;
+    if layout.tab_bar.w > 0.0 && !state.tabs.is_empty() {
+        let mut tab_children = Vec::new();
+        for (index, tab) in state.tabs.iter().enumerate() {
+            let Some(rect) = layout
+                .tabs
+                .iter()
+                .find(|(i, _)| *i == index)
+                .map(|(_, r)| *r)
+            else {
+                continue;
+            };
+            let mut node = Node::new(Role::Tab);
+            let title = state.tab_label(index);
+            node.set_label(format!("Tab {}: {title}", index + 1));
+            let location = if crate::state::is_trash_path(&tab.path) {
+                "Trash".to_string()
+            } else {
+                display_path(&tab.path, Some(&state.home))
+            };
+            node.set_description(format!(
+                "{}{}",
+                location,
+                if index == state.active_tab {
+                    " (active tab)"
+                } else {
+                    ""
+                }
+            ));
+            node.set_bounds(scaled(rect, scale));
+            node.add_action(Action::Click);
+            if index == state.active_tab {
+                node.set_selected(true);
+            }
+            let id = tab_node(state, index);
+            nodes.push((id, node));
+            tab_children.push(id);
+        }
+        for (index, rect) in &layout.tab_closes {
+            let mut node = Node::new(Role::Button);
+            node.set_label(format!("Close tab {}", index + 1));
+            node.set_bounds(scaled(*rect, scale));
+            node.add_action(Action::Click);
+            let id = tab_close_node(state, *index);
+            nodes.push((id, node));
+            tab_children.push(id);
+        }
+        let mut add = Node::new(Role::Button);
+        add.set_label("New tab");
+        add.set_bounds(scaled(layout.tab_new, scale));
+        add.add_action(Action::Click);
+        nodes.push((TAB_NEW, add));
+        tab_children.push(TAB_NEW);
+        let mut tabbar = Node::new(Role::TabList);
+        tabbar.set_label("Tabs");
+        tabbar.set_bounds(scaled(layout.tab_bar, scale));
+        tabbar.set_children(tab_children);
+        nodes.push((TABBAR, tabbar));
+        tabbar_child = Some(TABBAR);
+    }
 
     // ---- Places rail ----
     if let Some(rail_rect) = layout.rail {
@@ -597,6 +865,83 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
             }
             nodes.push((rail_item_node(index), node));
             rail_children.push(rail_item_node(index));
+        }
+        for (index, bookmark) in state.bookmarks.list().iter().enumerate() {
+            let mut node = Node::new(Role::Button);
+            let state_label = if bookmark.available {
+                "available"
+            } else {
+                "unavailable"
+            };
+            node.set_label(format!("Bookmark {}: {}", bookmark.label, state_label));
+            node.set_description(if bookmark.available {
+                format!(
+                    "Bookmarked folder {}",
+                    display_path(&bookmark.path, Some(&state.home))
+                )
+            } else {
+                format!(
+                    "Bookmark unavailable: {} is missing or unreadable",
+                    display_path(&bookmark.path, Some(&state.home))
+                )
+            });
+            node.add_action(Action::Click);
+            if bookmark.available && state.dir.path == bookmark.path {
+                node.set_selected(true);
+            }
+            if let Some((_, rect)) = layout.rail_bookmarks.iter().find(|(i, _)| *i == index) {
+                node.set_bounds(scaled(*rect, scale));
+            }
+            let id = bookmark_node(state, index);
+            nodes.push((id, node));
+            rail_children.push(id);
+        }
+        for index in 0..state.recent.len().min(crate::state::RECENT_RAIL_LIMIT) {
+            let path = &state.recent[index];
+            let mut node = Node::new(Role::Button);
+            node.set_label(format!("Recent: {}", display_path(path, Some(&state.home))));
+            node.add_action(Action::Click);
+            if state.dir.path == *path {
+                node.set_selected(true);
+            }
+            if let Some((_, rect)) = layout.rail_recents.iter().find(|(i, _)| *i == index) {
+                node.set_bounds(scaled(*rect, scale));
+            }
+            let id = recent_node(state, index);
+            nodes.push((id, node));
+            rail_children.push(id);
+        }
+        for index in 0..state
+            .devices
+            .devices
+            .len()
+            .min(crate::state::DEVICE_RAIL_LIMIT)
+        {
+            let device = &state.devices.devices[index];
+            let mut node = Node::new(Role::Button);
+            let mount = device
+                .mount_point
+                .as_ref()
+                .map(|p| display_path(p, Some(&state.home)))
+                .unwrap_or_else(|| "not mounted".to_string());
+            node.set_label(format!("Device {}: {}", device.display_name(), mount));
+            node.set_description(format!(
+                "{}; {}; {}",
+                crate::fs::sanitize_os_str(device.device.as_os_str()),
+                device.capacity_summary(),
+                if device.removable {
+                    "removable storage"
+                } else {
+                    "filesystem device"
+                }
+            ));
+            node.add_action(Action::Click);
+            if let Some((_, rect)) = layout.rail_devices.iter().find(|(i, _)| *i == index) {
+                node.set_bounds(scaled(*rect, scale));
+            }
+            let id = device_node(state, index);
+            nodes.push((id, node));
+            rail_children.push(id);
         }
         let mut rail = Node::new(Role::Navigation);
         rail.set_label("Places");
@@ -863,6 +1208,278 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         ops_panel_child = Some(OPS_PANEL);
     }
 
+    // ---- ZF-03 modal panels ----
+    let mut openwith_child = None;
+    if let (Some(ow), Some(ow_layout)) = (&state.open_with, &layout.open_with) {
+        let mut children = Vec::new();
+        let mut close = Node::new(Role::Button);
+        close.set_label("Close Open With");
+        close.set_bounds(scaled(ow_layout.close, scale));
+        close.add_action(Action::Click);
+        nodes.push((OPENWITH_CLOSE, close));
+        children.push(OPENWITH_CLOSE);
+        for (index, rect) in &ow_layout.items {
+            let Some(app) = ow.apps.get(*index) else {
+                continue;
+            };
+            let mut item = Node::new(Role::ListItem);
+            item.set_label(if app.is_default {
+                format!("{} (default)", app.name)
+            } else {
+                app.name.clone()
+            });
+            item.set_description(format!(
+                "{}; {}{}",
+                app.desktop_id,
+                if app.terminal {
+                    "requires a terminal; "
+                } else {
+                    ""
+                },
+                if ow.mime.is_some() {
+                    "installed XDG application"
+                } else {
+                    "application"
+                }
+            ));
+            item.set_bounds(scaled(*rect, scale));
+            item.add_action(Action::Click);
+            if *index == ow.selected {
+                item.set_selected(true);
+            }
+            let id = openwith_item_node(state, *index);
+            nodes.push((id, item));
+            children.push(id);
+        }
+        for (index, label) in ["Open", "Cancel"].iter().enumerate() {
+            if let Some(rect) = ow_layout.buttons.get(index) {
+                let mut button = Node::new(Role::Button);
+                button.set_label(*label);
+                button.set_bounds(scaled(*rect, scale));
+                if !(index == 0 && (ow.loading || ow.error.is_some() || ow.apps.is_empty())) {
+                    button.add_action(Action::Click);
+                } else {
+                    button.set_disabled();
+                }
+                let id = NodeId(OPENWITH_BUTTON_BASE + index as u64);
+                nodes.push((id, button));
+                children.push(id);
+            }
+        }
+        let mut dialog = Node::new(Role::Dialog);
+        dialog.set_label("Open With");
+        let mut desc = display_path(&ow.path, Some(&state.home));
+        if let Some(mime) = &ow.mime {
+            desc.push_str(&format!("; MIME type {mime}"));
+        }
+        if ow.loading {
+            desc.push_str("; loading installed applications");
+        }
+        if let Some(err) = &ow.error {
+            desc.push_str(&format!("; {err}"));
+        }
+        dialog.set_description(desc);
+        dialog.set_bounds(scaled(ow_layout.rect, scale));
+        dialog.set_children(children);
+        nodes.push((OPENWITH_DIALOG, dialog));
+        openwith_child = Some(OPENWITH_DIALOG);
+    }
+    let mut properties_child = None;
+    if let (Some(props), Some(props_layout)) = (&state.properties, &layout.properties) {
+        let mut children = Vec::new();
+        let mut close = Node::new(Role::Button);
+        close.set_label("Close properties");
+        close.set_bounds(scaled(props_layout.close, scale));
+        close.add_action(Action::Click);
+        nodes.push((PROPERTIES_CLOSE, close));
+        children.push(PROPERTIES_CLOSE);
+        let mut labels: Vec<String> = Vec::new();
+        if let Some(data) = &props.data {
+            labels.push(format!("Name: {}", data.display_name()));
+            labels.push(format!("Type: {}", data.kind_label));
+            labels.push(format!(
+                "Original path: {}",
+                display_path(&data.original_path, Some(&state.home))
+            ));
+            match &data.dir_size {
+                crate::fs::properties::DirSizeState::NotDirectory => {
+                    labels.push(format!("Size: {}", format_size_detail(data.logical_size)))
+                }
+                crate::fs::properties::DirSizeState::Calculating => {
+                    labels.push("Size: calculating…".into())
+                }
+                crate::fs::properties::DirSizeState::Complete {
+                    bytes,
+                    files,
+                    folders,
+                    inaccessible,
+                    ..
+                } => {
+                    labels.push(format!("Size: {}", format_size_detail(*bytes)));
+                    labels.push(format!(
+                        "Contents: {files} {}, {folders} {}, {inaccessible} inaccessible",
+                        if *files == 1 { "file" } else { "files" },
+                        if *folders == 1 { "folder" } else { "folders" }
+                    ));
+                }
+                crate::fs::properties::DirSizeState::Incomplete {
+                    bytes,
+                    inaccessible,
+                    reason,
+                    ..
+                } => {
+                    labels.push(format!("Size: {} (partial)", format_size_detail(*bytes)));
+                    labels.push(format!("Incomplete: {reason}; {inaccessible} inaccessible"));
+                }
+            }
+            labels.push(format!(
+                "Modified: {}",
+                format_modified(data.modified).unwrap_or_else(|| "Unknown".into())
+            ));
+            labels.push(format!(
+                "Accessed: {}",
+                format_modified(data.accessed).unwrap_or_else(|| "Unknown".into())
+            ));
+            labels.push(format!(
+                "Changed: {}",
+                format_modified(data.changed).unwrap_or_else(|| "Unknown".into())
+            ));
+            labels.push(format!("Permissions: {}", format_permissions(data.mode)));
+            labels.push(format!("Owner: {}", data.owner));
+            labels.push(format!("Group: {}", data.group));
+            labels.push(format!(
+                "Identity: device {}, inode {}, {} links",
+                data.dev, data.inode, data.nlink
+            ));
+            if let Some(target) = &data.symlink_target {
+                labels.push(format!(
+                    "Symlink target: {} ({})",
+                    crate::fs::sanitize_os_str(target),
+                    if data.symlink_target_exists == Some(true) {
+                        "target exists"
+                    } else {
+                        "dangling"
+                    }
+                ));
+            }
+        } else if props.loading {
+            labels.push("Reading properties…".into());
+        }
+        if let Some(err) = &props.error {
+            labels.push(format!("Error: {err}"));
+        }
+        for (index, text) in labels.into_iter().enumerate() {
+            let mut node = Node::new(Role::Label);
+            node.set_label(text.clone());
+            node.set_value(text);
+            let id = NodeId(12000 + index as u64);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        let mut dialog = Node::new(Role::Dialog);
+        dialog.set_label("Properties");
+        dialog.set_description(display_path(&props.path, Some(&state.home)));
+        dialog.set_bounds(scaled(props_layout.rect, scale));
+        dialog.set_children(children);
+        nodes.push((PROPERTIES_DIALOG, dialog));
+        properties_child = Some(PROPERTIES_DIALOG);
+    }
+    let mut archive_child = None;
+    if let (Some(archive), Some(archive_layout)) = (&state.archive_browser, &layout.archive) {
+        let mut children = Vec::new();
+        let mut close = Node::new(Role::Button);
+        close.set_label("Close archive browser");
+        close.set_bounds(scaled(archive_layout.close, scale));
+        close.add_action(Action::Click);
+        nodes.push((ARCHIVE_CLOSE, close));
+        children.push(ARCHIVE_CLOSE);
+        for (index, rect) in &archive_layout.items {
+            let Some(entry) = archive.entries.get(*index) else {
+                continue;
+            };
+            let mut item = Node::new(Role::ListItem);
+            item.set_label(format!("{} ({})", entry.display_name(), entry.kind.label()));
+            let desc = if let Some(reason) = &entry.unsafe_reason {
+                format!("Unsafe archive entry: {reason}")
+            } else {
+                format!(
+                    "{}; {} bytes; {}",
+                    entry.kind.label(),
+                    entry.size,
+                    if archive.selected.contains(&entry.index) {
+                        "selected for extraction"
+                    } else {
+                        "not selected"
+                    }
+                )
+            };
+            item.set_description(desc);
+            item.set_bounds(scaled(*rect, scale));
+            item.add_action(Action::Click);
+            if *index == archive.cursor {
+                item.set_selected(true);
+            }
+            let id = archive_item_node(state, *index);
+            nodes.push((id, item));
+            children.push(id);
+        }
+        for (index, label) in ["Extract All", "Extract Selected", "Close"]
+            .iter()
+            .enumerate()
+        {
+            if let Some(rect) = archive_layout.buttons.get(index) {
+                let mut button = Node::new(Role::Button);
+                button.set_label(*label);
+                button.set_bounds(scaled(*rect, scale));
+                let enabled = if index == 0 {
+                    !archive.loading
+                        && archive.error.is_none()
+                        && !archive.entries.is_empty()
+                        && archive.entries.iter().all(|e| e.is_extractable())
+                } else if index == 1 {
+                    !archive.loading
+                        && archive.error.is_none()
+                        && !archive.selected.is_empty()
+                        && archive
+                            .entries
+                            .iter()
+                            .any(|e| archive.selected.contains(&e.index) && e.is_extractable())
+                } else {
+                    true
+                };
+                if enabled {
+                    button.add_action(Action::Click);
+                } else {
+                    button.set_disabled();
+                }
+                let id = NodeId(ARCHIVE_BUTTON_BASE + index as u64);
+                nodes.push((id, button));
+                children.push(id);
+            }
+        }
+        let mut dialog = Node::new(Role::Dialog);
+        dialog.set_label("Archive contents");
+        let mut desc = display_path(&archive.path, Some(&state.home));
+        if let Some(kind) = archive.kind {
+            desc.push_str(&format!("; {} archive", kind.label()));
+        }
+        desc.push_str(&format!(
+            "; extract to {}",
+            display_path(&archive.destination, Some(&state.home))
+        ));
+        if archive.loading {
+            desc.push_str("; loading archive contents");
+        }
+        if let Some(err) = &archive.error {
+            desc.push_str(&format!("; {err}"));
+        }
+        dialog.set_description(desc);
+        dialog.set_bounds(scaled(archive_layout.rect, scale));
+        dialog.set_children(children);
+        nodes.push((ARCHIVE_DIALOG, dialog));
+        archive_child = Some(ARCHIVE_DIALOG);
+    }
+
     // ---- Modal dialog / conflict resolution ----
     let mut dialog_child = None;
     if (state.dialog.is_some() || state.conflict.is_some())
@@ -906,6 +1523,7 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
                 DialogKind::NewFile { name } => ("New File", "Create File", name),
                 DialogKind::NewFolder { name } => ("New Folder", "Create Folder", name),
                 DialogKind::Rename { name, .. } => ("Rename", "Rename", name),
+                DialogKind::BookmarkName { name, .. } => ("Rename Bookmark", "Rename", name),
             };
             dialog.set_label(title);
             if let Some(field) = dialog_layout.field {
@@ -939,6 +1557,9 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
 
     // ---- Window root (assembled after children exist) ----
     let mut root_children: Vec<NodeId> = vec![TOPBAR];
+    if let Some(tabbar) = tabbar_child {
+        root_children.push(tabbar);
+    }
     if layout.rail.is_some() {
         root_children.push(RAIL);
     }
@@ -953,6 +1574,15 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
     }
     if let Some(ops) = ops_panel_child {
         root_children.push(ops);
+    }
+    if let Some(openwith) = openwith_child {
+        root_children.push(openwith);
+    }
+    if let Some(properties) = properties_child {
+        root_children.push(properties);
+    }
+    if let Some(archive) = archive_child {
+        root_children.push(archive);
     }
     if let Some(dialog) = dialog_child {
         root_children.push(dialog);
@@ -972,7 +1602,24 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
     nodes.insert(0, (ROOT, root));
 
     // ---- Focus ----
-    let focus = if state.conflict.is_some() {
+    let focus = if state.open_with.is_some() && layout.open_with.is_some() {
+        if let Some(ow) = &state.open_with
+            && let Some((index, _)) = layout.open_with.as_ref().and_then(|l| l.items.first())
+        {
+            let _ = ow;
+            openwith_item_node(state, *index)
+        } else {
+            OPENWITH_CLOSE
+        }
+    } else if state.properties.is_some() && layout.properties.is_some() {
+        PROPERTIES_CLOSE
+    } else if state.archive_browser.is_some() && layout.archive.is_some() {
+        if let Some((index, _)) = layout.archive.as_ref().and_then(|l| l.items.first()) {
+            archive_item_node(state, *index)
+        } else {
+            ARCHIVE_CLOSE
+        }
+    } else if state.conflict.is_some() {
         let idx = state
             .conflict
             .as_ref()
@@ -988,6 +1635,8 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         }
     } else if state.ops.open {
         OPS_CLOSE
+    } else if state.search.active {
+        SEARCH_FIELD
     } else if layout.path_edit_active && state.path_edit.is_some() {
         PATH_EDIT
     } else {

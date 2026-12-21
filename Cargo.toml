@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-description = "ZET Files — native, keyboard-first safe file manager (ZF-02 operations engine)"
+description = "ZET Files — native, keyboard-first safe file manager (ZF-03 everyday replacement)"
 repository = "https://github.com/kryptek2000/zet-files"
 publish = false
 
@@ -22,6 +22,7 @@ accesskit_unix = "0.24"
 bytemuck = { version = "1", features = ["derive"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 env_logger = "0.11"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 log = "0.4"

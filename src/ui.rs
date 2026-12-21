@@ -14,7 +14,8 @@ use crate::icons::IconId;
 use crate::scene::{Fill, Layer, Rect, RectPrim, Rgba, Scene};
 use crate::state::{
     AppState, DialogKind, DirStatus, FocusRegion, GRID_CARD_H, GRID_GAP, GRID_ROW_HEIGHT, PathEdit,
-    ROW_HEIGHT, SelectionSummary, Target, ViewMode, active_place_index, is_trash_path,
+    ROW_HEIGHT, RailEntry, RailRow, SelectionSummary, Target, ViewMode, active_place_index,
+    is_trash_path, rail_row_height, rail_rows,
 };
 use crate::text::{ShapedText, TextAlign, TextEngine, TextStyle};
 use crate::theme::{Palette, Rgb};
@@ -26,6 +27,7 @@ const OUTER: f32 = 12.0;
 const TOP_MARGIN: f32 = 10.0;
 const BOTTOM_MARGIN: f32 = 10.0;
 const TOPBAR_H: f32 = 62.0;
+const TABBAR_H: f32 = 36.0;
 const STATUS_H: f32 = 40.0;
 const GAP: f32 = 12.0;
 const PANEL_RADIUS: f32 = 14.0;
@@ -69,9 +71,37 @@ pub struct OpsLayout {
 }
 
 #[derive(Debug, Clone)]
+pub struct OpenWithLayout {
+    pub rect: Rect,
+    pub close: Rect,
+    pub items: Vec<(usize, Rect)>,
+    pub buttons: Vec<Rect>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PropertiesLayout {
+    pub rect: Rect,
+    pub close: Rect,
+}
+
+#[derive(Debug, Clone)]
+pub struct ArchiveLayout {
+    pub rect: Rect,
+    pub close: Rect,
+    pub items: Vec<(usize, Rect)>,
+    pub buttons: Vec<Rect>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Layout {
     pub viewport: (f32, f32),
     pub topbar: Rect,
+    pub tab_bar: Rect,
+    pub tabs: Vec<(usize, Rect)>,
+    pub tab_closes: Vec<(usize, Rect)>,
+    pub tab_new: Rect,
+    pub search_toggle: Rect,
+    pub search_active: bool,
     pub back: Rect,
     pub forward: Rect,
     pub up: Rect,
@@ -87,6 +117,9 @@ pub struct Layout {
     pub rail: Option<Rect>,
     pub rail_collapse: Option<Rect>,
     pub rail_items: Vec<(usize, Rect)>,
+    pub rail_bookmarks: Vec<(usize, Rect)>,
+    pub rail_recents: Vec<(usize, Rect)>,
+    pub rail_devices: Vec<(usize, Rect)>,
     pub rail_area: Option<Rect>,
     pub rail_content_h: f32,
     pub rail_scroll_used: f32,
@@ -113,6 +146,9 @@ pub struct Layout {
     pub inspector_docked: bool,
     pub menu: Option<MenuLayout>,
     pub dialog: Option<DialogLayout>,
+    pub open_with: Option<OpenWithLayout>,
+    pub properties: Option<PropertiesLayout>,
+    pub archive: Option<ArchiveLayout>,
     pub ops: Option<OpsLayout>,
     pub ops_button: Rect,
 }
@@ -127,6 +163,12 @@ impl Layout {
         Self {
             viewport,
             topbar: Rect::new(0.0, 0.0, 0.0, 0.0),
+            tab_bar: Rect::new(0.0, 0.0, 0.0, 0.0),
+            tabs: Vec::new(),
+            tab_closes: Vec::new(),
+            tab_new: Rect::new(0.0, 0.0, 0.0, 0.0),
+            search_toggle: Rect::new(0.0, 0.0, 0.0, 0.0),
+            search_active: false,
             back: Rect::new(0.0, 0.0, 0.0, 0.0),
             forward: Rect::new(0.0, 0.0, 0.0, 0.0),
             up: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -142,6 +184,9 @@ impl Layout {
             rail: None,
             rail_collapse: None,
             rail_items: Vec::new(),
+            rail_bookmarks: Vec::new(),
+            rail_recents: Vec::new(),
+            rail_devices: Vec::new(),
             rail_area: None,
             rail_content_h: 0.0,
             rail_scroll_used: 0.0,
@@ -165,6 +210,9 @@ impl Layout {
             inspector_docked: false,
             menu: None,
             dialog: None,
+            open_with: None,
+            properties: None,
+            archive: None,
             ops: None,
             ops_button: Rect::new(0.0, 0.0, 0.0, 0.0),
         }
@@ -379,6 +427,59 @@ fn hit_test_inner(
         }
         return Some(Target::CloseMenu);
     }
+    if state.open_with.is_some()
+        && let Some(ow) = &layout.open_with
+    {
+        if ow.close.contains(x, y) {
+            return Some(Target::OpenWithClose);
+        }
+        for (index, rect) in &ow.items {
+            if rect.contains(x, y) {
+                return Some(Target::OpenWithItem(*index));
+            }
+        }
+        for (index, rect) in ow.buttons.iter().enumerate() {
+            if rect.contains(x, y) {
+                return Some(Target::OpenWithButton(index));
+            }
+        }
+        if ow.rect.contains(x, y) {
+            return None;
+        }
+        return Some(Target::CloseModal);
+    }
+    if state.properties.is_some()
+        && let Some(props) = &layout.properties
+    {
+        if props.close.contains(x, y) {
+            return Some(Target::PropertiesClose);
+        }
+        if props.rect.contains(x, y) {
+            return None;
+        }
+        return Some(Target::CloseModal);
+    }
+    if state.archive_browser.is_some()
+        && let Some(archive) = &layout.archive
+    {
+        if archive.close.contains(x, y) {
+            return Some(Target::ArchiveClose);
+        }
+        for (index, rect) in &archive.items {
+            if rect.contains(x, y) {
+                return Some(Target::ArchiveItem(*index));
+            }
+        }
+        for (index, rect) in archive.buttons.iter().enumerate() {
+            if rect.contains(x, y) {
+                return Some(Target::ArchiveButton(index));
+            }
+        }
+        if archive.rect.contains(x, y) {
+            return None;
+        }
+        return Some(Target::CloseModal);
+    }
     if state.ops.open
         && let Some(ops) = &layout.ops
     {
@@ -428,6 +529,9 @@ fn hit_test_inner(
     {
         return Some(Target::RailToggle);
     }
+    if layout.search_toggle.contains(x, y) {
+        return Some(Target::SearchToggle);
+    }
     if layout.back.contains(x, y) && !state.back.is_empty() {
         return Some(Target::Back);
     }
@@ -440,12 +544,28 @@ fn hit_test_inner(
     if layout.ops_button.contains(x, y) {
         return Some(Target::OpsToggle);
     }
+    for (index, rect) in &layout.tab_closes {
+        if rect.contains(x, y) {
+            return Some(Target::TabClose(*index));
+        }
+    }
+    for (index, rect) in &layout.tabs {
+        if rect.contains(x, y) {
+            return Some(Target::Tab(*index));
+        }
+    }
+    if layout.tab_new.contains(x, y) {
+        return Some(Target::TabNew);
+    }
     for (index, crumb) in layout.crumbs.iter().enumerate() {
         if crumb.rect.contains(x, y) {
             return Some(Target::Crumb(index));
         }
     }
     if !layout.path_edit_active && layout.breadcrumb.contains(x, y) {
+        if state.search.active {
+            return Some(Target::SearchField);
+        }
         return Some(Target::EditPath);
     }
 
@@ -474,6 +594,21 @@ fn hit_test_inner(
                     return Some(Target::RailItem(*index));
                 }
             }
+            for (index, item) in &layout.rail_bookmarks {
+                if item.contains(x, y) {
+                    return Some(Target::Bookmark(*index));
+                }
+            }
+            for (index, item) in &layout.rail_recents {
+                if item.contains(x, y) {
+                    return Some(Target::Recent(*index));
+                }
+            }
+            for (index, item) in &layout.rail_devices {
+                if item.contains(x, y) {
+                    return Some(Target::Device(*index));
+                }
+            }
             return None;
         }
         if let Some(scrim) = layout.scrim
@@ -496,6 +631,21 @@ fn hit_test_inner(
         for (index, item) in &layout.rail_items {
             if item.contains(x, y) {
                 return Some(Target::RailItem(*index));
+            }
+        }
+        for (index, item) in &layout.rail_bookmarks {
+            if item.contains(x, y) {
+                return Some(Target::Bookmark(*index));
+            }
+        }
+        for (index, item) in &layout.rail_recents {
+            if item.contains(x, y) {
+                return Some(Target::Recent(*index));
+            }
+        }
+        for (index, item) in &layout.rail_devices {
+            if item.contains(x, y) {
+                return Some(Target::Device(*index));
             }
         }
         return None;
@@ -705,7 +855,18 @@ impl<'a> Builder<'a> {
             false,
             s.hover == Some(Target::Up),
         );
-        x = layout.up.right() + 12.0;
+        x = layout.up.right() + gap;
+        layout.search_toggle = Rect::new(x, btn_y, btn_w, btn_h);
+        self.button(
+            layer,
+            layout.search_toggle,
+            IconId::Search,
+            icon_size,
+            true,
+            s.search.active,
+            s.hover == Some(Target::SearchToggle),
+        );
+        x = layout.search_toggle.right() + 8.0;
 
         // Right-aligned controls, laid out from the right edge inwards.
         let mut right = topbar.right() - 8.0;
@@ -784,7 +945,11 @@ impl<'a> Builder<'a> {
         let pill_w = (right - 12.0 - x).max(40.0);
         let pill = Rect::new(x, topbar.center_y() - 22.0, pill_w, 44.0);
         layout.breadcrumb = pill;
-        if s.path_edit.is_some() {
+        layout.search_active = s.search.active;
+        if s.search.active {
+            layout.path_edit_active = false;
+            self.draw_search_editor(layer, pill);
+        } else if s.path_edit.is_some() {
             layout.path_edit_active = true;
             self.draw_path_editor(layer, pill);
         } else {
@@ -794,6 +959,191 @@ impl<'a> Builder<'a> {
                     .border(1.0, p.panel_border),
             );
             self.draw_crumbs(layer, layout);
+        }
+    }
+
+    fn draw_search_editor(&mut self, layer: &mut Layer, pill: Rect) {
+        let s = self.state;
+        let p = self.p;
+        let border = if s.search.error.is_some() {
+            p.error
+        } else {
+            p.accent_bright
+        };
+        layer.rect(
+            RectPrim::vertical(pill, 11.0, p.chip, p.chip.mix(p.panel, 0.35))
+                .border(1.4, border)
+                .glow(3.0, p.selection_glow, 0.18),
+        );
+        let inner = pill.inset(10.0, 4.0);
+        let icon = Rect::new(inner.x, pill.center_y() - 8.0, 16.0, 16.0);
+        layer.icon(icon, IconId::Search, Rgba::opaque(p.accent_bright));
+        let text_x = icon.right() + 8.0;
+        let base_avail = (inner.right() - text_x).max(20.0);
+        let status_style = TextStyle::mono(10.5, 500);
+        let status: Option<(String, Rgba)> = if s.search.loading {
+            Some(("Searching…".to_string(), Rgba::opaque(p.accent_bright)))
+        } else if let Some(err) = &s.search.error {
+            Some((err.clone(), Rgba::opaque(p.error)))
+        } else {
+            s.search.matches.map(|n| {
+                (
+                    if n == 1 {
+                        "1 match".to_string()
+                    } else {
+                        format!("{n} matches")
+                    },
+                    Rgba::opaque(p.text_secondary),
+                )
+            })
+        };
+        // On narrow widths, keep enough room for the actual query instead of
+        // squeezing it to an ellipsis behind the match count (the status bar
+        // still reports search progress/counts).
+        let status_fitted = status.and_then(|(label, color)| {
+            let shaped = self
+                .text
+                .fit_line(&label, status_style, (inner.w * 0.55).max(40.0));
+            let width = shaped.width + 8.0;
+            (base_avail - width >= 60.0).then_some((shaped, color, width))
+        });
+        let right_reserve = status_fitted
+            .as_ref()
+            .map(|(_, _, width)| *width)
+            .unwrap_or(0.0);
+        let avail = (base_avail - right_reserve).max(20.0);
+        let style = TextStyle::mono(13.0, 500);
+        let query = s.search_query.as_str();
+        if query.is_empty() {
+            let placeholder = self.shape("Search this folder…", TextStyle::sans(13.0, 400));
+            layer.text(
+                placeholder,
+                text_x,
+                pill.center_y() - 9.0,
+                Rgba::opaque(p.text_muted),
+            );
+        } else {
+            let shaped = self.text.fit_line(query, style, avail);
+            layer.text(shaped, text_x, pill.center_y() - 9.0, Rgba::opaque(p.text));
+        }
+        if let Some((st, color, _)) = status_fitted {
+            layer.text(
+                st.clone(),
+                inner.right() - st.width,
+                pill.center_y() - 7.0,
+                color,
+            );
+        }
+    }
+
+    fn draw_tabbar(&mut self, layer: &mut Layer, layout: &mut Layout) {
+        let s = self.state;
+        let p = self.p;
+        let bar = layout.tab_bar;
+        layer.rect(
+            RectPrim::horizontal(bar, 9.0, p.panel_bottom.mix(p.panel, 0.55), p.panel_bottom)
+                .border(1.0, p.panel_border)
+                .fill_alpha(0.86),
+        );
+        let plus_w = 32.0;
+        let new_rect = Rect::new(bar.right() - plus_w - 5.0, bar.y + 4.0, plus_w, bar.h - 8.0);
+        layout.tab_new = new_rect;
+        let plus_hover = s.hover == Some(Target::TabNew);
+        if plus_hover {
+            layer.rect(RectPrim::solid(new_rect, 7.0, p.button_hover));
+        }
+        layer.icon(
+            Rect::new(
+                new_rect.center_x() - 8.0,
+                new_rect.center_y() - 8.0,
+                16.0,
+                16.0,
+            ),
+            IconId::Plus,
+            Rgba::opaque(if plus_hover { p.text } else { p.text_secondary }),
+        );
+        let n = s.tabs.len().max(1);
+        let avail = (bar.w - plus_w - 18.0).max(40.0);
+        let gap = 4.0;
+        let min_w = 82.0;
+        let max_w = 196.0;
+        let max_visible = ((avail + gap) / (min_w + gap)).floor().max(1.0) as usize;
+        let visible_tabs = n.min(max_visible).max(1);
+        let active = s.active_tab.min(n - 1);
+        let mut start = 0usize;
+        if n > visible_tabs {
+            start = active.saturating_sub(visible_tabs - 1);
+            if start + visible_tabs > n {
+                start = n - visible_tabs;
+            }
+        }
+        let w = ((avail - gap * (visible_tabs.saturating_sub(1)) as f32) / visible_tabs as f32)
+            .clamp(48.0, max_w);
+        let mut x = bar.x + 6.0;
+        for index in start..(start + visible_tabs).min(n) {
+            let rect = Rect::new(x, bar.y + 4.0, w, bar.h - 8.0);
+            let is_active = index == active;
+            let hovered = s.hover == Some(Target::Tab(index));
+            let close = Rect::new(rect.right() - 24.0, rect.center_y() - 10.0, 20.0, 20.0);
+            let close_hover = s.hover == Some(Target::TabClose(index));
+            if is_active {
+                layer.rect(
+                    RectPrim::filled(
+                        rect,
+                        8.0,
+                        Fill::Horizontal(
+                            Rgba::opaque(p.selection_left),
+                            Rgba::opaque(p.selection_right),
+                        ),
+                    )
+                    .border(1.0, p.selection_border),
+                );
+            } else if hovered || close_hover {
+                layer.rect(RectPrim::solid(rect, 8.0, p.button_hover));
+            }
+            let icon_rect = Rect::new(rect.x + 9.0, rect.center_y() - 8.0, 16.0, 16.0);
+            layer.icon(
+                icon_rect,
+                if is_trash_path(
+                    &s.tabs
+                        .get(index)
+                        .map(|t| t.path.clone())
+                        .unwrap_or_default(),
+                ) {
+                    IconId::Trash
+                } else {
+                    IconId::FolderLine
+                },
+                Rgba::opaque(if is_active {
+                    p.selection_text
+                } else {
+                    p.text_secondary
+                }),
+            );
+            let label = s.tab_label(index);
+            let style = TextStyle::sans(12.5, if is_active { 600 } else { 500 });
+            let label_w = (close.x - 4.0) - (icon_rect.right() + 6.0);
+            let shaped = self.text.fit_line(&label, style, label_w.max(16.0));
+            layer.text(
+                shaped,
+                icon_rect.right() + 6.0,
+                rect.center_y() - 9.5,
+                Rgba::opaque(if is_active { p.selection_text } else { p.text }),
+            );
+            layer.icon(
+                Rect::new(close.x + 3.0, close.y + 3.0, 14.0, 14.0),
+                IconId::X,
+                Rgba::opaque(if close_hover {
+                    p.error
+                } else if is_active {
+                    p.selection_text
+                } else {
+                    p.text_muted
+                }),
+            );
+            layout.tabs.push((index, rect));
+            layout.tab_closes.push((index, close));
+            x += w + gap;
         }
     }
 
@@ -1225,34 +1575,8 @@ impl<'a> Builder<'a> {
             Rgba::opaque(if hovered { p.text } else { p.text_secondary }),
         );
 
-        // Rows: Places section, divider, Locations section.
-        enum Row {
-            Section(&'static str),
-            Divider,
-            Place(usize),
-        }
-        let mut rows: Vec<Row> = Vec::new();
-        let split = s
-            .places
-            .iter()
-            .position(|place| place.id == PlaceId::FileSystem)
-            .unwrap_or(s.places.len());
-        for i in 0..split {
-            rows.push(Row::Place(i));
-        }
-        if split < s.places.len() {
-            rows.push(Row::Divider);
-            rows.push(Row::Section("Locations"));
-            for i in split..s.places.len() {
-                rows.push(Row::Place(i));
-            }
-        }
-        let row_height = |row: &Row| match row {
-            Row::Section(_) => 24.0,
-            Row::Divider => 12.0,
-            Row::Place(_) => 36.0,
-        };
-        let content_h: f32 = rows.iter().map(row_height).sum();
+        let rows = rail_rows(s);
+        let content_h: f32 = rows.iter().map(|row| rail_row_height(*row)).sum();
         let area_y = rect.y + 50.0;
         let area_h = (rect.bottom() - 8.0 - area_y).max(0.0);
         let max_scroll = (content_h - area_h).max(0.0);
@@ -1262,12 +1586,13 @@ impl<'a> Builder<'a> {
         layout.rail_scroll_used = scroll;
 
         let active_place = active_place_index(&s.places, &s.dir.path);
+        let entries = crate::state::rail_entries(s);
         let mut y = area_y - scroll;
         for row in rows {
-            let h = row_height(&row);
+            let h = rail_row_height(row);
             let visible = y + h > area_y && y < area_y + area_h;
             match row {
-                Row::Section(label) => {
+                RailRow::Section(label) => {
                     if visible {
                         let style = TextStyle::sans(10.5, 700).tracked(0.06);
                         let shaped = self.shape(label, style);
@@ -1277,7 +1602,7 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
-                Row::Divider => {
+                RailRow::Divider => {
                     if visible {
                         let ly = (y + 6.0).max(area_y + 1.0);
                         layer.rect(
@@ -1290,70 +1615,196 @@ impl<'a> Builder<'a> {
                         );
                     }
                 }
-                Row::Place(index) => {
-                    let item = Rect::new(rect.x + 8.0, y + 2.0, rect.w - 16.0, 34.0);
-                    if visible && item.y >= area_y - 0.5 && item.bottom() <= area_y + area_h + 0.5 {
-                        let place = &s.places[index];
-                        let active = active_place == Some(index);
-                        let hovered = s.hover == Some(Target::RailItem(index));
-                        let cursor = s.focus == FocusRegion::Rail && s.rail_cursor == index;
-                        if active {
-                            layer.rect(
-                                RectPrim::filled(
+                RailRow::Entry(entry) => {
+                    let cursor = entries.get(s.rail_cursor) == Some(&entry);
+                    let row_h = match entry {
+                        RailEntry::Device(_) => 50.0,
+                        _ => 34.0,
+                    };
+                    let item = Rect::new(rect.x + 8.0, y + 2.0, rect.w - 16.0, row_h);
+                    let drawable =
+                        visible && item.y >= area_y - 0.5 && item.bottom() <= area_y + area_h + 0.5;
+                    match entry {
+                        RailEntry::Place(index) => {
+                            if drawable && let Some(place) = s.places.get(index) {
+                                let active = active_place == Some(index);
+                                let hovered = s.hover == Some(Target::RailItem(index));
+                                self.draw_rail_row(
+                                    layer,
                                     item,
-                                    9.0,
-                                    Fill::Horizontal(
-                                        Rgba::opaque(p.selection_left),
-                                        Rgba::opaque(p.selection_right),
-                                    ),
-                                )
-                                .border(1.0, p.selection_border)
-                                .glow(2.5, p.selection_glow, 0.22),
-                            );
-                        } else if hovered || cursor {
-                            let mut prim = RectPrim::solid(item, 9.0, p.row_hover);
-                            if cursor {
-                                prim = prim.border(1.0, p.accent_bright);
+                                    active,
+                                    hovered,
+                                    cursor,
+                                    place_icon(place.id),
+                                    &place.label,
+                                    None,
+                                    false,
+                                );
+                                layout.rail_items.push((index, item));
                             }
-                            layer.rect(prim);
                         }
-                        let icon = place_icon(place.id);
-                        layer.icon(
-                            Rect::new(item.x + 10.0, item.center_y() - 9.0, 18.0, 18.0),
-                            icon,
-                            if active {
-                                Rgba::opaque(p.selection_text)
-                            } else if cursor || hovered {
-                                Rgba::opaque(p.accent_bright)
-                            } else {
-                                Rgba::opaque(p.text_secondary)
-                            },
-                        );
-                        let label_style = TextStyle::sans(14.0, 500);
-                        let label = self.text.fit_line(&place.label, label_style, item.w - 64.0);
-                        let color = if active {
-                            Rgba::opaque(p.selection_text)
-                        } else {
-                            Rgba::opaque(p.text)
-                        };
-                        layer.text(
-                            label,
-                            item.x + 36.0,
-                            item.center_y() - 19.0 * 0.5 - 1.0,
-                            color,
-                        );
-                        if active {
-                            layer.rect(RectPrim::solid(
-                                Rect::new(item.right() - 18.0, item.center_y() - 3.0, 6.0, 6.0),
-                                3.0,
-                                p.accent_bright,
-                            ));
+                        RailEntry::Bookmark(index) => {
+                            if drawable && let Some(bookmark) = s.bookmarks.list().get(index) {
+                                let active = bookmark.available && s.dir.path == bookmark.path;
+                                let hovered = s.hover == Some(Target::Bookmark(index));
+                                let label = if bookmark.available {
+                                    bookmark.label.clone()
+                                } else {
+                                    format!("{} (unavailable)", bookmark.label)
+                                };
+                                self.draw_rail_row(
+                                    layer,
+                                    item,
+                                    active,
+                                    hovered,
+                                    cursor,
+                                    if bookmark.available {
+                                        IconId::Star
+                                    } else {
+                                        IconId::Alert
+                                    },
+                                    &label,
+                                    None,
+                                    !bookmark.available,
+                                );
+                                layout.rail_bookmarks.push((index, item));
+                            }
                         }
-                        layout.rail_items.push((index, item));
+                        RailEntry::Recent(index) => {
+                            if drawable && let Some(path) = s.recent.get(index) {
+                                let active = s.dir.path == *path;
+                                let hovered = s.hover == Some(Target::Recent(index));
+                                let label = display_path(path, Some(&s.home));
+                                self.draw_rail_row(
+                                    layer,
+                                    item,
+                                    active,
+                                    hovered,
+                                    cursor,
+                                    IconId::FolderLine,
+                                    &label,
+                                    None,
+                                    false,
+                                );
+                                layout.rail_recents.push((index, item));
+                            }
+                        }
+                        RailEntry::Device(index) => {
+                            if drawable && let Some(device) = s.devices.devices.get(index) {
+                                let active = device.is_mounted
+                                    && device.mount_point.as_ref().is_some_and(|mount| {
+                                        s.dir.path == *mount || s.dir.path.starts_with(mount)
+                                    });
+                                let hovered = s.hover == Some(Target::Device(index));
+                                let detail = if let Some(mount) = &device.mount_point {
+                                    format!(
+                                        "{} · at {}",
+                                        device.capacity_summary(),
+                                        display_path(mount, Some(&s.home))
+                                    )
+                                } else {
+                                    format!("{} · not mounted", device.capacity_summary())
+                                };
+                                self.draw_rail_row(
+                                    layer,
+                                    item,
+                                    active,
+                                    hovered,
+                                    cursor,
+                                    IconId::Drive,
+                                    &device.display_name(),
+                                    Some(&detail),
+                                    !device.is_mounted,
+                                );
+                                layout.rail_devices.push((index, item));
+                            }
+                        }
                     }
                 }
             }
             y += h;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_rail_row(
+        &mut self,
+        layer: &mut Layer,
+        item: Rect,
+        active: bool,
+        hovered: bool,
+        cursor: bool,
+        icon: IconId,
+        label: &str,
+        detail: Option<&str>,
+        muted: bool,
+    ) {
+        let p = self.p;
+        if active {
+            layer.rect(
+                RectPrim::filled(
+                    item,
+                    9.0,
+                    Fill::Horizontal(
+                        Rgba::opaque(p.selection_left),
+                        Rgba::opaque(p.selection_right),
+                    ),
+                )
+                .border(1.0, p.selection_border)
+                .glow(2.5, p.selection_glow, 0.22),
+            );
+        } else if hovered || cursor {
+            let mut prim = RectPrim::solid(item, 9.0, p.row_hover);
+            if cursor {
+                prim = prim.border(1.0, p.accent_bright);
+            }
+            layer.rect(prim);
+        }
+        layer.icon(
+            Rect::new(item.x + 10.0, item.y + 8.0, 18.0, 18.0),
+            icon,
+            if active {
+                Rgba::opaque(p.selection_text)
+            } else if muted {
+                Rgba::opaque(p.warning)
+            } else if cursor || hovered {
+                Rgba::opaque(p.accent_bright)
+            } else {
+                Rgba::opaque(p.text_secondary)
+            },
+        );
+        let label_style = TextStyle::sans(if detail.is_some() { 13.0 } else { 14.0 }, 500);
+        let label_w = (item.w - 52.0).max(24.0);
+        let fitted = self.text.fit_line(label, label_style, label_w);
+        let color = if active {
+            Rgba::opaque(p.selection_text)
+        } else if muted {
+            Rgba::opaque(p.text_muted)
+        } else {
+            Rgba::opaque(p.text)
+        };
+        let label_y = if detail.is_some() {
+            item.y + 4.0
+        } else {
+            item.center_y() - 10.0
+        };
+        layer.text(fitted, item.x + 36.0, label_y, color);
+        if let Some(detail) = detail {
+            let detail_shaped = self.text.fit_line(
+                detail,
+                TextStyle::mono(10.0, 500),
+                (item.w - 48.0).max(20.0),
+            );
+            layer.text(
+                detail_shaped,
+                item.x + 36.0,
+                item.y + 24.0,
+                Rgba::opaque(if active {
+                    p.selection_text
+                } else {
+                    p.text_muted
+                }),
+            );
         }
     }
 
@@ -3158,6 +3609,676 @@ impl<'a> Builder<'a> {
         });
     }
 
+    fn draw_open_with(&mut self, layer: &mut Layer, layout: &mut Layout) {
+        let s = self.state;
+        let p = self.p;
+        let Some(ow) = &s.open_with else {
+            return;
+        };
+        let vw = layout.viewport.0;
+        let vh = layout.viewport.1;
+        layer.rect(
+            RectPrim::solid(Rect::new(0.0, 0.0, vw, vh), 0.0, p.overlay_scrim)
+                .fill_alpha(if p.is_light { 0.34 } else { 0.56 }),
+        );
+        let width = (vw - 48.0).clamp(320.0, 620.0);
+        let height = (vh - 90.0).clamp(280.0, 560.0);
+        let rect = Rect::new((vw - width) * 0.5, (vh - height) * 0.5, width, height);
+        layer.rect(
+            RectPrim::vertical(rect, 14.0, p.panel, p.panel_bottom)
+                .border(1.0, p.panel_border_strong)
+                .glow(24.0, p.shadow, 0.62),
+        );
+        let close = Rect::new(rect.right() - 42.0, rect.y + 12.0, 28.0, 28.0);
+        let close_hover = s.hover == Some(Target::OpenWithClose);
+        if close_hover {
+            layer.rect(RectPrim::solid(close, 8.0, p.button_hover));
+        }
+        layer.icon(
+            Rect::new(close.center_x() - 8.0, close.center_y() - 8.0, 16.0, 16.0),
+            IconId::X,
+            Rgba::opaque(if close_hover {
+                p.text
+            } else {
+                p.text_secondary
+            }),
+        );
+        let title = self.shape("Open With", TextStyle::sans(18.0, 700));
+        layer.text(title, rect.x + 24.0, rect.y + 18.0, Rgba::opaque(p.text));
+        let path_label = display_path(&ow.path, Some(&s.home));
+        let sub = match &ow.mime {
+            Some(mime) => format!("{path_label} · {mime}"),
+            None => path_label,
+        };
+        let sub_shaped = self
+            .text
+            .fit_line(&sub, TextStyle::mono(11.5, 500), rect.w - 48.0);
+        layer.text(
+            sub_shaped,
+            rect.x + 24.0,
+            rect.y + 50.0,
+            Rgba::opaque(p.text_muted),
+        );
+        let list_top = rect.y + 78.0;
+        let list_bottom = rect.bottom() - 64.0;
+        let row_h = 38.0;
+        let max_rows = (((list_bottom - list_top) / row_h).floor() as usize).max(1);
+        let mut item_rects = Vec::new();
+        if ow.loading {
+            let msg = self.shape(
+                "Loading installed applications…",
+                TextStyle::sans(13.0, 500),
+            );
+            layer.text(
+                msg,
+                rect.x + 26.0,
+                list_top + 8.0,
+                Rgba::opaque(p.text_secondary),
+            );
+        } else if let Some(err) = &ow.error {
+            let shaped = self.text.shape_in_width(
+                err,
+                TextStyle::sans(12.5, 500),
+                rect.w - 52.0,
+                TextAlign::Left,
+                3,
+            );
+            layer.text(shaped, rect.x + 26.0, list_top + 8.0, Rgba::opaque(p.error));
+        } else if ow.apps.is_empty() {
+            let msg = self.shape(
+                "No installed applications available.",
+                TextStyle::sans(13.0, 500),
+            );
+            layer.text(
+                msg,
+                rect.x + 26.0,
+                list_top + 8.0,
+                Rgba::opaque(p.text_secondary),
+            );
+        } else {
+            let selected = ow.selected.min(ow.apps.len() - 1);
+            let start = if selected >= max_rows {
+                selected + 1 - max_rows
+            } else {
+                0
+            };
+            let end = (start + max_rows).min(ow.apps.len());
+            for (slot, index) in (start..end).enumerate() {
+                let app = &ow.apps[index];
+                let row = Rect::new(
+                    rect.x + 16.0,
+                    list_top + slot as f32 * row_h,
+                    rect.w - 32.0,
+                    row_h - 4.0,
+                );
+                let is_selected = index == selected;
+                let hovered = s.hover == Some(Target::OpenWithItem(index));
+                if is_selected {
+                    layer.rect(
+                        RectPrim::filled(
+                            row,
+                            8.0,
+                            Fill::Horizontal(
+                                Rgba::opaque(p.selection_left),
+                                Rgba::opaque(p.selection_right),
+                            ),
+                        )
+                        .border(1.0, p.selection_border),
+                    );
+                } else if hovered {
+                    layer.rect(RectPrim::solid(row, 8.0, p.button_hover));
+                }
+                let label = if app.is_default {
+                    format!("{} (default)", app.name)
+                } else {
+                    app.name.clone()
+                };
+                let label_style = TextStyle::sans(13.5, 500);
+                let fitted = self
+                    .text
+                    .fit_line(&label, label_style, (row.w - 40.0).max(30.0));
+                layer.text(
+                    fitted,
+                    row.x + 12.0,
+                    row.y + 8.0,
+                    Rgba::opaque(if is_selected {
+                        p.selection_text
+                    } else {
+                        p.text
+                    }),
+                );
+                let id_shape = self.text.fit_line(
+                    &app.desktop_id,
+                    TextStyle::mono(10.0, 500),
+                    (row.w - 40.0).max(30.0),
+                );
+                layer.text(
+                    id_shape,
+                    row.x + 12.0,
+                    row.y + 22.0,
+                    Rgba::opaque(if is_selected {
+                        p.selection_text
+                    } else {
+                        p.text_muted
+                    }),
+                );
+                item_rects.push((index, row));
+            }
+        }
+        let open_rect = Rect::new(
+            rect.right() - 24.0 - 120.0 - 10.0 - 96.0,
+            rect.bottom() - 50.0,
+            120.0,
+            32.0,
+        );
+        let cancel_rect = Rect::new(rect.right() - 24.0 - 96.0, rect.bottom() - 50.0, 96.0, 32.0);
+        let can_open = !ow.loading && ow.error.is_none() && !ow.apps.is_empty();
+        let buttons = [open_rect, cancel_rect];
+        for (index, (r, label)) in buttons.iter().zip(["Open", "Cancel"].iter()).enumerate() {
+            let selected = index == 0 && can_open;
+            let hovered = s.hover == Some(Target::OpenWithButton(index));
+            let fill = if selected || hovered {
+                if index == 0 && can_open {
+                    p.accent.mix(p.panel, 0.55)
+                } else {
+                    p.button_hover
+                }
+            } else {
+                p.button
+            };
+            layer.rect(RectPrim::solid(*r, 8.0, fill).border(
+                1.0,
+                if selected && can_open {
+                    p.accent_bright
+                } else {
+                    p.panel_border
+                },
+            ));
+            let ls = self
+                .text
+                .fit_line(label, TextStyle::sans(12.5, 600), r.w - 12.0);
+            layer.text(
+                ls.clone(),
+                r.center_x() - ls.width * 0.5,
+                r.center_y() - ls.height * 0.5,
+                Rgba::opaque(if index == 0 && !can_open {
+                    p.text_muted
+                } else {
+                    p.text
+                }),
+            );
+        }
+        layout.open_with = Some(OpenWithLayout {
+            rect,
+            close,
+            items: item_rects,
+            buttons: vec![open_rect, cancel_rect],
+        });
+    }
+
+    fn draw_properties(&mut self, layer: &mut Layer, layout: &mut Layout) {
+        let s = self.state;
+        let p = self.p;
+        let Some(props) = &s.properties else {
+            return;
+        };
+        let vw = layout.viewport.0;
+        let vh = layout.viewport.1;
+        layer.rect(
+            RectPrim::solid(Rect::new(0.0, 0.0, vw, vh), 0.0, p.overlay_scrim)
+                .fill_alpha(if p.is_light { 0.34 } else { 0.56 }),
+        );
+        let width = (vw - 48.0).clamp(320.0, 640.0);
+        let height = (vh - 90.0).clamp(300.0, 580.0);
+        let rect = Rect::new((vw - width) * 0.5, (vh - height) * 0.5, width, height);
+        layer.rect(
+            RectPrim::vertical(rect, 14.0, p.panel, p.panel_bottom)
+                .border(1.0, p.panel_border_strong)
+                .glow(24.0, p.shadow, 0.62),
+        );
+        let close = Rect::new(rect.right() - 42.0, rect.y + 12.0, 28.0, 28.0);
+        let close_hover = s.hover == Some(Target::PropertiesClose);
+        if close_hover {
+            layer.rect(RectPrim::solid(close, 8.0, p.button_hover));
+        }
+        layer.icon(
+            Rect::new(close.center_x() - 8.0, close.center_y() - 8.0, 16.0, 16.0),
+            IconId::X,
+            Rgba::opaque(if close_hover {
+                p.text
+            } else {
+                p.text_secondary
+            }),
+        );
+        let title = self.shape("Properties", TextStyle::sans(18.0, 700));
+        layer.text(title, rect.x + 24.0, rect.y + 18.0, Rgba::opaque(p.text));
+        let mut y = rect.y + 56.0;
+        let content_x = rect.x + 24.0;
+        let content_w = rect.w - 48.0;
+        if let Some(data) = &props.data {
+            let name_shape =
+                self.text
+                    .fit_line(&data.display_name(), TextStyle::sans(15.0, 600), content_w);
+            layer.text(name_shape, content_x, y, Rgba::opaque(p.text));
+            y += 26.0;
+            let mut rows: Vec<(String, String, Rgba)> = Vec::new();
+            rows.push(("Name".into(), data.display_name(), Rgba::opaque(p.text)));
+            rows.push(("Type".into(), data.kind_label.clone(), Rgba::opaque(p.text)));
+            rows.push((
+                "Original path".into(),
+                display_path(&data.original_path, Some(&s.home)),
+                Rgba::opaque(p.text),
+            ));
+            match &data.dir_size {
+                crate::fs::properties::DirSizeState::NotDirectory => {
+                    rows.push((
+                        "Size".into(),
+                        format_size_detail(data.logical_size),
+                        Rgba::opaque(p.text),
+                    ));
+                }
+                crate::fs::properties::DirSizeState::Calculating => {
+                    rows.push((
+                        "Size".into(),
+                        "Calculating…".into(),
+                        Rgba::opaque(p.accent_bright),
+                    ));
+                }
+                crate::fs::properties::DirSizeState::Complete {
+                    bytes,
+                    files,
+                    folders,
+                    inaccessible,
+                    truncated: _,
+                } => {
+                    rows.push((
+                        "Size".into(),
+                        format_size_detail(*bytes),
+                        Rgba::opaque(p.text),
+                    ));
+                    rows.push((
+                        "Contents".into(),
+                        format!(
+                            "{} {} · {} {}{}",
+                            files,
+                            if *files == 1 { "file" } else { "files" },
+                            folders,
+                            if *folders == 1 { "folder" } else { "folders" },
+                            if *inaccessible > 0 {
+                                format!(" · {inaccessible} inaccessible")
+                            } else {
+                                String::new()
+                            }
+                        ),
+                        if *inaccessible > 0 {
+                            Rgba::opaque(p.warning)
+                        } else {
+                            Rgba::opaque(p.text_secondary)
+                        },
+                    ));
+                }
+                crate::fs::properties::DirSizeState::Incomplete {
+                    bytes,
+                    files,
+                    folders,
+                    inaccessible,
+                    reason,
+                } => {
+                    rows.push((
+                        "Size".into(),
+                        format!("{} (partial)", format_size_detail(*bytes)),
+                        Rgba::opaque(p.warning),
+                    ));
+                    rows.push((
+                        "Contents".into(),
+                        format!(
+                            "{} {} · {} {} · {} inaccessible · {}",
+                            files,
+                            if *files == 1 { "file" } else { "files" },
+                            folders,
+                            if *folders == 1 { "folder" } else { "folders" },
+                            inaccessible,
+                            reason
+                        ),
+                        Rgba::opaque(p.warning),
+                    ));
+                }
+            }
+            let fmt_time = |t: Option<std::time::SystemTime>| {
+                format_modified(t).unwrap_or_else(|| "Unknown".to_string())
+            };
+            rows.push((
+                "Modified".into(),
+                fmt_time(data.modified),
+                Rgba::opaque(p.text),
+            ));
+            rows.push((
+                "Accessed".into(),
+                fmt_time(data.accessed),
+                Rgba::opaque(p.text_secondary),
+            ));
+            rows.push((
+                "Changed".into(),
+                fmt_time(data.changed),
+                Rgba::opaque(p.text_secondary),
+            ));
+            rows.push((
+                "Permissions".into(),
+                format_permissions(data.mode),
+                Rgba::opaque(p.text),
+            ));
+            rows.push((
+                "Owner".into(),
+                format!("{} · group {}", data.owner, data.group),
+                Rgba::opaque(p.text),
+            ));
+            rows.push((
+                "Identity".into(),
+                format!(
+                    "device {} · inode {} · {} links",
+                    data.dev, data.inode, data.nlink
+                ),
+                Rgba::opaque(p.text_secondary),
+            ));
+            if let Some(target) = &data.symlink_target {
+                rows.push((
+                    "Symlink target".into(),
+                    sanitize_os_str(target),
+                    Rgba::opaque(p.accent_bright),
+                ));
+                rows.push((
+                    "Target status".into(),
+                    if data.symlink_target_exists == Some(true) {
+                        "Target exists".to_string()
+                    } else {
+                        "Dangling symlink (target missing)".to_string()
+                    },
+                    if data.symlink_target_exists == Some(true) {
+                        Rgba::opaque(p.text_secondary)
+                    } else {
+                        Rgba::opaque(p.warning)
+                    },
+                ));
+            }
+            let label_style = TextStyle::sans(12.0, 500);
+            let value_style = TextStyle::mono(12.0, 500);
+            let label_w = 136.0f32.min(content_w * 0.38);
+            let value_x = content_x + label_w + 10.0;
+            let value_w = (rect.right() - 24.0 - value_x).max(40.0);
+            for (label, value, color) in rows {
+                if y + 26.0 > rect.bottom() - 12.0 {
+                    break;
+                }
+                let lshape = self.text.fit_line(&label, label_style, label_w);
+                let vshape = self.text.fit_line(&value, value_style, value_w);
+                layer.text(lshape, content_x, y, Rgba::opaque(p.text_muted));
+                layer.text(vshape, value_x, y, color);
+                layer.rect(
+                    RectPrim::solid(
+                        Rect::new(content_x, y + 21.0, content_w, 1.0),
+                        0.5,
+                        p.row_separator,
+                    )
+                    .fill_alpha(0.4),
+                );
+                y += 26.0;
+            }
+        } else if props.loading {
+            let msg = self.shape("Reading properties…", TextStyle::sans(13.0, 500));
+            layer.text(msg, content_x, y + 4.0, Rgba::opaque(p.text_secondary));
+        }
+        if let Some(err) = &props.error {
+            let shaped = self.text.shape_in_width(
+                err,
+                TextStyle::sans(12.5, 500),
+                content_w,
+                TextAlign::Left,
+                3,
+            );
+            layer.text(shaped, content_x, y + 4.0, Rgba::opaque(p.error));
+        }
+        layout.properties = Some(PropertiesLayout { rect, close });
+    }
+
+    fn draw_archive(&mut self, layer: &mut Layer, layout: &mut Layout) {
+        let s = self.state;
+        let p = self.p;
+        let Some(archive) = &s.archive_browser else {
+            return;
+        };
+        let vw = layout.viewport.0;
+        let vh = layout.viewport.1;
+        layer.rect(
+            RectPrim::solid(Rect::new(0.0, 0.0, vw, vh), 0.0, p.overlay_scrim)
+                .fill_alpha(if p.is_light { 0.34 } else { 0.56 }),
+        );
+        let width = (vw - 48.0).clamp(340.0, 760.0);
+        let height = (vh - 80.0).clamp(300.0, 620.0);
+        let rect = Rect::new((vw - width) * 0.5, (vh - height) * 0.5, width, height);
+        layer.rect(
+            RectPrim::vertical(rect, 14.0, p.panel, p.panel_bottom)
+                .border(1.0, p.panel_border_strong)
+                .glow(24.0, p.shadow, 0.62),
+        );
+        let close = Rect::new(rect.right() - 42.0, rect.y + 12.0, 28.0, 28.0);
+        let close_hover = s.hover == Some(Target::ArchiveClose);
+        if close_hover {
+            layer.rect(RectPrim::solid(close, 8.0, p.button_hover));
+        }
+        layer.icon(
+            Rect::new(close.center_x() - 8.0, close.center_y() - 8.0, 16.0, 16.0),
+            IconId::X,
+            Rgba::opaque(if close_hover {
+                p.text
+            } else {
+                p.text_secondary
+            }),
+        );
+        let file_name = archive
+            .path
+            .file_name()
+            .map(sanitize_os_str)
+            .unwrap_or_else(|| sanitize_os_str(archive.path.as_os_str()));
+        let title = self.shape("Archive contents", TextStyle::sans(18.0, 700));
+        layer.text(title, rect.x + 24.0, rect.y + 16.0, Rgba::opaque(p.text));
+        let kind_label = archive.kind.map(|k| k.label()).unwrap_or("archive");
+        let sub = format!(
+            "{file_name} · {kind_label} · extract to {}",
+            display_path(&archive.destination, Some(&s.home))
+        );
+        let sub_shaped = self
+            .text
+            .fit_line(&sub, TextStyle::mono(11.5, 500), rect.w - 48.0);
+        layer.text(
+            sub_shaped,
+            rect.x + 24.0,
+            rect.y + 46.0,
+            Rgba::opaque(p.text_muted),
+        );
+        let list_top = rect.y + 76.0;
+        let list_bottom = rect.bottom() - 72.0;
+        let row_h = 34.0;
+        let max_rows = (((list_bottom - list_top) / row_h).floor() as usize).max(1);
+        let mut item_rects = Vec::new();
+        if archive.loading {
+            let msg = self.shape("Reading archive contents…", TextStyle::sans(13.0, 500));
+            layer.text(
+                msg,
+                rect.x + 26.0,
+                list_top + 8.0,
+                Rgba::opaque(p.text_secondary),
+            );
+        } else if let Some(err) = &archive.error {
+            let shaped = self.text.shape_in_width(
+                err,
+                TextStyle::sans(12.5, 500),
+                rect.w - 52.0,
+                TextAlign::Left,
+                4,
+            );
+            layer.text(shaped, rect.x + 26.0, list_top + 8.0, Rgba::opaque(p.error));
+        } else if archive.entries.is_empty() {
+            let msg = self.shape("Archive is empty.", TextStyle::sans(13.0, 500));
+            layer.text(
+                msg,
+                rect.x + 26.0,
+                list_top + 8.0,
+                Rgba::opaque(p.text_secondary),
+            );
+        } else {
+            let cursor = archive.cursor.min(archive.entries.len() - 1);
+            let mut start = archive.scroll;
+            if cursor < start {
+                start = cursor;
+            } else if cursor >= start + max_rows {
+                start = cursor + 1 - max_rows;
+            }
+            let end = (start + max_rows).min(archive.entries.len());
+            for (slot, index) in (start..end).enumerate() {
+                let entry = &archive.entries[index];
+                let row = Rect::new(
+                    rect.x + 16.0,
+                    list_top + slot as f32 * row_h,
+                    rect.w - 32.0,
+                    row_h - 3.0,
+                );
+                let checked = archive.selected.contains(&entry.index);
+                let is_cursor = index == cursor;
+                let hovered = s.hover == Some(Target::ArchiveItem(index));
+                if is_cursor {
+                    layer.rect(
+                        RectPrim::solid(row, 7.0, p.panel.mix(p.accent, 0.24))
+                            .border(1.0, p.accent_bright),
+                    );
+                } else if hovered {
+                    layer.rect(RectPrim::solid(row, 7.0, p.button_hover));
+                }
+                let box_rect = Rect::new(row.x + 8.0, row.center_y() - 8.0, 16.0, 16.0);
+                layer.rect(RectPrim::solid(box_rect, 4.0, p.chip).border(
+                    1.0,
+                    if checked {
+                        p.accent_bright
+                    } else {
+                        p.panel_border
+                    },
+                ));
+                if checked {
+                    layer.icon(
+                        Rect::new(box_rect.x + 2.5, box_rect.y + 2.5, 11.0, 11.0),
+                        IconId::Check,
+                        Rgba::opaque(p.accent_bright),
+                    );
+                }
+                let icon = match entry.kind {
+                    crate::ops::archive::ArchiveEntryKind::Directory => IconId::FolderLine,
+                    crate::ops::archive::ArchiveEntryKind::File => IconId::File,
+                    _ => IconId::Alert,
+                };
+                layer.icon(
+                    Rect::new(row.x + 32.0, row.center_y() - 8.0, 16.0, 16.0),
+                    icon,
+                    Rgba::opaque(if entry.unsafe_reason.is_some() {
+                        p.error
+                    } else {
+                        p.text_secondary
+                    }),
+                );
+                let label = if let Some(reason) = &entry.unsafe_reason {
+                    format!("{} · unsafe: {reason}", entry.display_name())
+                } else {
+                    entry.display_name()
+                };
+                let label_shape = self.text.fit_line(
+                    &label,
+                    TextStyle::sans(12.5, 500),
+                    (row.w - 240.0).max(40.0),
+                );
+                layer.text(
+                    label_shape,
+                    row.x + 56.0,
+                    row.center_y() - 9.0,
+                    Rgba::opaque(if entry.unsafe_reason.is_some() {
+                        p.error
+                    } else {
+                        p.text
+                    }),
+                );
+                let meta = format!(
+                    "{} · {}",
+                    entry.kind.label(),
+                    if entry.kind == crate::ops::archive::ArchiveEntryKind::File {
+                        format_size_column(entry.size)
+                    } else {
+                        "—".to_string()
+                    }
+                );
+                let meta_shape = self.shape(&meta, TextStyle::mono(10.5, 500));
+                layer.text(
+                    meta_shape.clone(),
+                    row.right() - 10.0 - meta_shape.width,
+                    row.center_y() - 8.0,
+                    Rgba::opaque(p.text_muted),
+                );
+                item_rects.push((index, row));
+            }
+        }
+        let bottom_y = rect.bottom() - 48.0;
+        let b1 = Rect::new(rect.x + 20.0, bottom_y, 106.0, 32.0);
+        let b2 = Rect::new(b1.right() + 8.0, bottom_y, 136.0, 32.0);
+        let b3 = Rect::new(rect.right() - 20.0 - 84.0, bottom_y, 84.0, 32.0);
+        let can_extract_all = !archive.loading
+            && archive.error.is_none()
+            && !archive.entries.is_empty()
+            && archive.entries.iter().all(|e| e.is_extractable());
+        let can_extract_selected = !archive.loading
+            && archive.error.is_none()
+            && !archive.selected.is_empty()
+            && archive
+                .entries
+                .iter()
+                .any(|e| archive.selected.contains(&e.index) && e.is_extractable());
+        let specs: [(&Rect, &str, bool); 3] = [
+            (&b1, "Extract All", can_extract_all),
+            (&b2, "Extract Selected", can_extract_selected),
+            (&b3, "Close", true),
+        ];
+        for (index, (r, label, enabled)) in specs.into_iter().enumerate() {
+            let hovered = s.hover == Some(Target::ArchiveButton(index));
+            let focused = archive.button_focus == Some(index);
+            let fill = if index == 0 && enabled {
+                p.accent
+                    .mix(p.panel, if hovered || focused { 0.62 } else { 0.5 })
+            } else if hovered || focused {
+                p.button_hover
+            } else {
+                p.button
+            };
+            layer.rect(RectPrim::solid(*r, 8.0, fill).border(
+                if focused { 1.4 } else { 1.0 },
+                if focused || (index == 0 && enabled) {
+                    p.accent_bright
+                } else {
+                    p.panel_border
+                },
+            ));
+            let ls = self
+                .text
+                .fit_line(label, TextStyle::sans(12.0, 600), r.w - 10.0);
+            layer.text(
+                ls.clone(),
+                r.center_x() - ls.width * 0.5,
+                r.center_y() - ls.height * 0.5,
+                Rgba::opaque(if enabled { p.text } else { p.text_muted }),
+            );
+        }
+        layout.archive = Some(ArchiveLayout {
+            rect,
+            close,
+            items: item_rects,
+            buttons: vec![b1, b2, b3],
+        });
+    }
+
     fn draw_dialog(&mut self, layer: &mut Layer, layout: &mut Layout) {
         let s = self.state;
         let p = self.p;
@@ -3338,6 +4459,12 @@ impl<'a> Builder<'a> {
                 name,
                 "Rename",
             ),
+            DialogKind::BookmarkName { name, .. } => (
+                "Rename Bookmark",
+                "Enter a new display name for this bookmark.",
+                name,
+                "Rename",
+            ),
         };
         let title_style = TextStyle::sans(18.0, 700);
         let title_shape = self.shape(title, title_style);
@@ -3500,6 +4627,32 @@ fn status_summary(s: &AppState) -> (String, StatusTone) {
     if let Some(err) = s.path_edit.as_ref().and_then(|edit| edit.error.as_deref()) {
         return (format!("Invalid path: {err}"), StatusTone::Error);
     }
+    if s.search.active {
+        if let Some(err) = &s.search.error {
+            return (format!("Search failed: {err}"), StatusTone::Error);
+        }
+        if s.search.loading {
+            return ("Searching this folder…".to_string(), StatusTone::Normal);
+        }
+        if !s.search_query.trim().is_empty() {
+            let visible = s.dir.visible_len();
+            let total = s.search.matches.unwrap_or(visible);
+            let mut base = format!(
+                "Search: {} of {} match{}",
+                visible,
+                total,
+                if total == 1 { "" } else { "es" }
+            );
+            let selected = s.dir.selected_count();
+            if selected > 0 {
+                base.push_str(&format!(" · {selected} selected"));
+            }
+            if visible == 0 {
+                base.push_str(" · no matching filenames");
+            }
+            return (base, StatusTone::Normal);
+        }
+    }
     if s.is_trash() {
         let selected = s.dir.selected_count();
         if let Some(err) = &s.trash.error {
@@ -3610,6 +4763,7 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
     let mut layout = Layout::new((w, h));
 
     let topbar = Rect::new(OUTER, TOP_MARGIN, w - OUTER * 2.0, TOPBAR_H);
+    let tab_bar = Rect::new(OUTER, topbar.bottom() + 6.0, w - OUTER * 2.0, TABBAR_H);
     let status = Rect::new(
         OUTER,
         h - BOTTOM_MARGIN - STATUS_H,
@@ -3617,9 +4771,10 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
         STATUS_H,
     );
     layout.topbar = topbar;
+    layout.tab_bar = tab_bar;
     layout.status = status;
 
-    let main_y = topbar.bottom() + GAP;
+    let main_y = tab_bar.bottom() + GAP;
     let main_bottom = status.y - GAP;
     let main_h = (main_bottom - main_y).max(120.0);
 
@@ -3656,6 +4811,7 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
         let mut b = Builder { state, p, text };
         let layer = scene.current();
         b.draw_topbar(layer, &mut layout);
+        b.draw_tabbar(layer, &mut layout);
         b.draw_status(layer, &mut layout);
         if let Some(rail) = rail_rect {
             b.draw_rail(layer, &mut layout, rail, false);
@@ -3705,6 +4861,21 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
         let mut b = Builder { state, p, text };
         let layer = scene.push_layer();
         b.draw_ops(layer, &mut layout);
+    }
+    if state.open_with.is_some() {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        b.draw_open_with(layer, &mut layout);
+    }
+    if state.properties.is_some() {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        b.draw_properties(layer, &mut layout);
+    }
+    if state.archive_browser.is_some() {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        b.draw_archive(layer, &mut layout);
     }
     if state.dialog.is_some() || state.conflict.is_some() {
         let mut b = Builder { state, p, text };

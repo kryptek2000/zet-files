@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -14,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::archive::{self, ArchiveEntry, ArchiveEntryKind, ArchiveLimits};
 use super::fsops::{
     self, FaultConfig, StagedCopy, StatInfo, lstat_info, path_is_within, unique_name,
     validate_new_name,
@@ -347,6 +349,7 @@ struct PlanItem {
     plan_error: Option<String>,
     trash_dir: Option<PathBuf>,
     restore_original: Option<PathBuf>,
+    archive_entry: Option<ArchiveEntry>,
 }
 
 struct JobPlan {
@@ -805,6 +808,21 @@ impl Runner {
                     .map(|p| crate::fs::sanitize_os_str(p.as_os_str()))
                     .unwrap_or_default()
             ),
+            OperationKind::ExtractArchive => format!(
+                "Extract {} to {}",
+                self.request
+                    .sources
+                    .first()
+                    .map(|p| crate::fs::sanitize_os_str(p.as_os_str()))
+                    .unwrap_or_default(),
+                crate::fs::sanitize_os_str(
+                    self.request
+                        .destination
+                        .as_deref()
+                        .unwrap_or(Path::new(""))
+                        .as_os_str()
+                )
+            ),
         }
     }
 
@@ -852,6 +870,7 @@ impl Runner {
                         plan_error,
                         trash_dir: None,
                         restore_original: None,
+                        archive_entry: None,
                     }],
                     dest_dir: Some((dest, dest_stat)),
                     total_bytes: 0,
@@ -902,6 +921,7 @@ impl Runner {
                         plan_error,
                         trash_dir: None,
                         restore_original: None,
+                        archive_entry: None,
                     }],
                     dest_dir: Some((parent, parent_stat)),
                     total_bytes: 0,
@@ -936,6 +956,7 @@ impl Runner {
                             plan_error: Some("source has no filename".to_string()),
                             trash_dir: None,
                             restore_original: None,
+                            archive_entry: None,
                         });
                         continue;
                     };
@@ -1027,6 +1048,7 @@ impl Runner {
                         plan_error,
                         trash_dir: None,
                         restore_original: None,
+                        archive_entry: None,
                     });
                 }
                 Ok(JobPlan {
@@ -1105,6 +1127,7 @@ impl Runner {
                         plan_error,
                         trash_dir: Some(trash_dir),
                         restore_original: None,
+                        archive_entry: None,
                     });
                 }
                 Ok(JobPlan {
@@ -1200,8 +1223,110 @@ impl Runner {
                         plan_error,
                         trash_dir: Some(trash_dir),
                         restore_original: original,
+                        archive_entry: None,
                     }],
                     dest_dir: None,
+                    total_bytes,
+                })
+            }
+            OperationKind::ExtractArchive => {
+                if req.sources.len() != 1 {
+                    return Err("extract requires exactly one archive file".to_string());
+                }
+                let archive_path = req.sources[0].clone();
+                let dest = req
+                    .destination
+                    .clone()
+                    .ok_or_else(|| "extraction destination folder missing".to_string())?;
+                let dest_stat = lstat_info(&dest)
+                    .map_err(|e| format!("extraction destination unavailable: {e}"))?;
+                if !dest_stat.is_dir() {
+                    return Err("extraction destination is not a folder".to_string());
+                }
+                let archive_stat =
+                    lstat_info(&archive_path).map_err(|e| format!("archive unavailable: {e}"))?;
+                if !archive_stat.is_regular() {
+                    return Err("archive is not a regular file".to_string());
+                }
+                let _kind = archive::detect_archive_kind(&archive_path).ok_or_else(|| {
+                    "Unsupported archive format (supported: .tar, .tar.gz/.tgz, .zip)".to_string()
+                })?;
+                let limits = ArchiveLimits::default();
+                let cancel = self.cancel.clone();
+                let (_detected, all_entries) =
+                    archive::list_archive(&archive_path, &limits, &move || {
+                        cancel.load(Ordering::Acquire)
+                    })?;
+                let selected: Vec<ArchiveEntry> = match &req.archive_entries {
+                    None => all_entries.clone(),
+                    Some(names) => {
+                        if names.is_empty() {
+                            return Err("no archive entries selected".to_string());
+                        }
+                        let mut selected = Vec::new();
+                        let mut seen = std::collections::HashSet::new();
+                        for name in names {
+                            let Some(entry) = all_entries.iter().find(|e| &e.name == name) else {
+                                return Err(format!(
+                                    "selected archive entry not found: {}",
+                                    crate::fs::sanitize_os_str(std::ffi::OsStr::from_bytes(name))
+                                ));
+                            };
+                            if seen.insert(entry.index) {
+                                selected.push(entry.clone());
+                            }
+                        }
+                        selected
+                    }
+                };
+                if selected.is_empty() {
+                    return Err("archive contains no entries to extract".to_string());
+                }
+                for entry in &selected {
+                    if let Some(reason) = &entry.unsafe_reason {
+                        return Err(format!(
+                            "unsafe archive entry {} rejected: {reason}",
+                            entry.display_name()
+                        ));
+                    }
+                    if !entry.is_extractable() {
+                        return Err(format!(
+                            "archive entry {} cannot be extracted safely",
+                            entry.display_name()
+                        ));
+                    }
+                }
+                let mut items = Vec::with_capacity(selected.len());
+                let mut total_bytes = 0u64;
+                for (index, entry) in selected.into_iter().enumerate() {
+                    let target = archive::safe_join(&dest, &entry.name)?;
+                    let bytes = if entry.kind == ArchiveEntryKind::File {
+                        entry.size
+                    } else {
+                        0
+                    };
+                    total_bytes = total_bytes.saturating_add(bytes);
+                    items.push(PlanItem {
+                        index,
+                        source: archive_path.clone(),
+                        target: Some(target),
+                        source_stat: Some(archive_stat),
+                        stats: PlanStats { bytes, entries: 1 },
+                        plan_error: None,
+                        trash_dir: None,
+                        restore_original: None,
+                        archive_entry: Some(entry),
+                    });
+                }
+                if total_bytes > limits.max_total_uncompressed {
+                    return Err(format!(
+                        "selected archive entries exceed total extraction limit ({} bytes)",
+                        limits.max_total_uncompressed
+                    ));
+                }
+                Ok(JobPlan {
+                    items,
+                    dest_dir: Some((dest, dest_stat)),
                     total_bytes,
                 })
             }
@@ -1328,6 +1453,7 @@ impl Runner {
             OperationKind::Copy | OperationKind::Move => self.exec_copy_move(index, item),
             OperationKind::Trash => self.exec_trash(index, item),
             OperationKind::Restore => self.exec_restore(index, item),
+            OperationKind::ExtractArchive => self.exec_archive_entry(index, item),
         };
         result.unwrap_or_else(|err| {
             if err == "cancelled" || self.cancelled() && err.contains("cancelled") {
@@ -2475,6 +2601,335 @@ impl Runner {
             }
         }
         Ok(exec_result)
+    }
+
+    fn ensure_archive_parent_dirs(&self, dest_root: &Path, target: &Path) -> Result<(), String> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| "archive entry target has no parent folder".to_string())?;
+        if !parent.starts_with(dest_root) {
+            return Err("archive entry destination escapes the extraction folder".to_string());
+        }
+        if parent == dest_root {
+            return Ok(());
+        }
+        let rel = parent
+            .strip_prefix(dest_root)
+            .map_err(|_| "archive entry destination escapes the extraction folder".to_string())?;
+        let mut cur = dest_root.to_path_buf();
+        for component in rel.components() {
+            let std::path::Component::Normal(part) = component else {
+                return Err("unsafe archive destination path component rejected".to_string());
+            };
+            cur.push(part);
+            match lstat_info(&cur) {
+                Ok(stat) if stat.is_symlink() => {
+                    return Err(format!(
+                        "destination parent is a symbolic link; extraction rejected: {}",
+                        crate::fs::sanitize_os_str(cur.as_os_str())
+                    ));
+                }
+                Ok(stat) if stat.is_dir() => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "destination parent is not a folder; extraction rejected: {}",
+                        crate::fs::sanitize_os_str(cur.as_os_str())
+                    ));
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir(&cur).map_err(|e| {
+                        format!(
+                            "cannot create extraction parent folder {}: {e}",
+                            crate::fs::sanitize_os_str(cur.as_os_str())
+                        )
+                    })?;
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "destination parent unavailable ({}): {err}",
+                        crate::fs::sanitize_os_str(cur.as_os_str())
+                    ));
+                }
+            }
+        }
+        match lstat_info(parent) {
+            Ok(stat) if stat.is_dir() => Ok(()),
+            _ => {
+                Err("destination parent changed during extraction; operation cancelled".to_string())
+            }
+        }
+    }
+
+    fn exec_archive_entry(&mut self, index: usize, item: &PlanItem) -> Result<ItemExec, String> {
+        let entry = item
+            .archive_entry
+            .as_ref()
+            .ok_or_else(|| "archive entry plan missing".to_string())?
+            .clone();
+        let archive_path = item.source.clone();
+        let target = item
+            .target
+            .clone()
+            .ok_or_else(|| "archive entry target missing".to_string())?;
+        let (dest_root, dest_stat) = self.dest_dir_ref()?.clone();
+        match lstat_info(&dest_root) {
+            Ok(cur) if dest_stat.same_object(&cur) => {}
+            _ => return Err("destination folder changed; operation cancelled".to_string()),
+        }
+        if !target.starts_with(&dest_root) {
+            return Err("archive entry would escape extraction folder".to_string());
+        }
+        let plan_archive = item
+            .source_stat
+            .ok_or_else(|| "archive unavailable".to_string())?;
+        let cur_archive =
+            lstat_info(&archive_path).map_err(|e| format!("archive unavailable: {e}"))?;
+        if !plan_archive.unchanged(&cur_archive) {
+            return Err("archive changed since planning; operation cancelled".to_string());
+        }
+        let kind = archive::detect_archive_kind(&archive_path).ok_or_else(|| {
+            "Unsupported archive format (supported: .tar, .tar.gz/.tgz, .zip)".to_string()
+        })?;
+        let limits = ArchiveLimits {
+            chunk_delay: self.config.copy_delay,
+            ..ArchiveLimits::default()
+        };
+        if entry.kind == ArchiveEntryKind::Directory {
+            if let Ok(existing) = lstat_info(&target)
+                && existing.is_dir()
+            {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Succeeded,
+                    target: Some(target),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["folder already exists; archive folder merged".to_string()],
+                });
+            }
+            let plan = self.plan_conflict(
+                index,
+                self.progress.total_items,
+                &archive_path,
+                &target,
+                true,
+            )?;
+            let (final_target, replace_stat, kept_both) = match plan {
+                ConflictPlan::Skip => {
+                    return Ok(ItemExec {
+                        outcome: ItemOutcome::Skipped,
+                        target: Some(target),
+                        bytes: 0,
+                        error: None,
+                        notes: vec!["existing destination skipped".to_string()],
+                    });
+                }
+                ConflictPlan::Normal(t) => (t, None, false),
+                ConflictPlan::KeptBoth(t) => (t, None, true),
+                ConflictPlan::Replace(t, s) => (t, Some(s), false),
+            };
+            match lstat_info(&dest_root) {
+                Ok(now) if dest_stat.same_object(&now) => {}
+                _ => {
+                    return Err(
+                        "destination folder changed while waiting for conflict decision; operation cancelled"
+                            .to_string(),
+                    );
+                }
+            }
+            self.ensure_archive_parent_dirs(&dest_root, &final_target)?;
+            let parent = final_target
+                .parent()
+                .ok_or_else(|| "archive folder target has no parent".to_string())?
+                .to_path_buf();
+            let (temp, _) = {
+                let mut prepare = |path: &Path| {
+                    self.journal_intent(
+                        index,
+                        &archive_path,
+                        Some(&final_target),
+                        Some(path),
+                        "extract archive folder staging",
+                    )
+                };
+                fsops::create_temp_dir_with_prepare(&parent, &mut prepare)
+            }
+            .map_err(|e| format!("cannot create extraction staging folder: {e}"))?;
+            if self.cancelled() {
+                let _ = fsops::remove_any(&temp);
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Cancelled,
+                    target: Some(final_target),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["cancelled before publication; source preserved".to_string()],
+                });
+            }
+            if let Ok(after) = lstat_info(&archive_path)
+                && !plan_archive.unchanged(&after)
+            {
+                let _ = fsops::remove_any(&temp);
+                return Err(
+                    "archive changed during extraction; destination not published".to_string(),
+                );
+            }
+            return match self.publish_temp(&temp, &final_target, replace_stat.as_ref()) {
+                Ok(published) => Ok(ItemExec {
+                    outcome: if replace_stat.is_some() {
+                        ItemOutcome::Replaced
+                    } else if kept_both {
+                        ItemOutcome::KeptBoth
+                    } else {
+                        ItemOutcome::Succeeded
+                    },
+                    target: Some(final_target),
+                    bytes: 0,
+                    error: published.cleanup_error,
+                    notes: {
+                        let mut notes = vec!["archive folder extracted".to_string()];
+                        notes.extend(published.notes);
+                        notes
+                    },
+                }),
+                Err(err) => self.publish_failure_exec(&temp, &final_target, err, 0),
+            };
+        }
+        let plan = self.plan_conflict(
+            index,
+            self.progress.total_items,
+            &archive_path,
+            &target,
+            false,
+        )?;
+        let (final_target, replace_stat, kept_both) = match plan {
+            ConflictPlan::Skip => {
+                return Ok(ItemExec {
+                    outcome: ItemOutcome::Skipped,
+                    target: Some(target),
+                    bytes: 0,
+                    error: None,
+                    notes: vec!["existing destination skipped".to_string()],
+                });
+            }
+            ConflictPlan::Normal(t) => (t, None, false),
+            ConflictPlan::KeptBoth(t) => (t, None, true),
+            ConflictPlan::Replace(t, s) => (t, Some(s), false),
+        };
+        match lstat_info(&dest_root) {
+            Ok(now) if dest_stat.same_object(&now) => {}
+            _ => {
+                return Err(
+                    "destination folder changed while waiting for conflict decision; operation cancelled"
+                        .to_string(),
+                );
+            }
+        }
+        let parent = final_target
+            .parent()
+            .ok_or_else(|| "archive entry target has no parent".to_string())?
+            .to_path_buf();
+        self.journal_intent(
+            index,
+            &archive_path,
+            Some(&final_target),
+            None,
+            "extract archive entry",
+        )?;
+        self.ensure_archive_parent_dirs(&dest_root, &final_target)?;
+        let (temp, _name, mut file) = fsops::create_temp_file(&parent, 0o600)
+            .map_err(|e| format!("cannot create extraction staging file: {e}"))?;
+        if let Err(err) = self.journal_intent(
+            index,
+            &archive_path,
+            Some(&final_target),
+            Some(&temp),
+            "extract archive entry staging",
+        ) {
+            drop(file);
+            let _ = fsops::remove_any(&temp);
+            return Err(err);
+        }
+        let cancel_flag = Arc::clone(&self.cancel);
+        let cancel = move || cancel_flag.load(Ordering::Acquire);
+        let data = match archive::extract_entry_bytes(
+            &archive_path,
+            kind,
+            entry.index,
+            &limits,
+            &cancel,
+        ) {
+            Ok(data) => data,
+            Err(err) => {
+                drop(file);
+                let _ = fsops::remove_any(&temp);
+                return Err(err);
+            }
+        };
+        if data.len() as u64 != entry.size {
+            drop(file);
+            let _ = fsops::remove_any(&temp);
+            return Err(
+                "archive entry size changed during extraction; destination not published"
+                    .to_string(),
+            );
+        }
+        if let Err(err) = file.write_all(&data) {
+            drop(file);
+            let _ = fsops::remove_any(&temp);
+            return Err(format!("write extracted file: {err}"));
+        }
+        if let Err(err) = file.sync_all() {
+            drop(file);
+            let _ = fsops::remove_any(&temp);
+            return Err(format!("sync extracted file: {err}"));
+        }
+        drop(file);
+        if entry.mode & 0o777 != 0 {
+            let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(entry.mode & 0o777));
+        }
+        if self.cancelled() {
+            let _ = fsops::remove_any(&temp);
+            return Ok(ItemExec {
+                outcome: ItemOutcome::Cancelled,
+                target: Some(final_target),
+                bytes: 0,
+                error: None,
+                notes: vec![
+                    "cancelled before publication; staging removed and source preserved"
+                        .to_string(),
+                ],
+            });
+        }
+        if let Ok(after) = lstat_info(&archive_path)
+            && !plan_archive.unchanged(&after)
+        {
+            let _ = fsops::remove_any(&temp);
+            return Err("archive changed during extraction; destination not published".to_string());
+        }
+        let bytes = data.len() as u64;
+        match self.publish_temp(&temp, &final_target, replace_stat.as_ref()) {
+            Ok(published) => Ok(ItemExec {
+                outcome: if replace_stat.is_some() {
+                    ItemOutcome::Replaced
+                } else if kept_both {
+                    ItemOutcome::KeptBoth
+                } else {
+                    ItemOutcome::Succeeded
+                },
+                target: Some(final_target),
+                bytes,
+                error: published.cleanup_error,
+                notes: {
+                    let mut notes = vec![format!(
+                        "extracted {} from archive {}",
+                        entry.display_name(),
+                        crate::fs::sanitize_os_str(archive_path.as_os_str())
+                    )];
+                    notes.extend(published.notes);
+                    notes
+                },
+            }),
+            Err(err) => self.publish_failure_exec(&temp, &final_target, err, 0),
+        }
     }
 
     fn publish_temp(

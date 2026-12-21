@@ -6,7 +6,9 @@
 //! operation refers to, or spoof what the interface shows.
 
 pub mod places;
+pub mod properties;
 pub mod scan;
+pub mod search;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;

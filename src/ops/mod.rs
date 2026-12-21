@@ -23,6 +23,7 @@
 //!   crash recovery reconciles unfinished jobs without deleting ambiguous
 //!   artifacts.
 
+pub mod archive;
 pub mod engine;
 pub mod fsops;
 pub mod journal;
@@ -46,6 +47,7 @@ pub enum OperationKind {
     Move,
     Trash,
     Restore,
+    ExtractArchive,
 }
 
 impl OperationKind {
@@ -58,6 +60,7 @@ impl OperationKind {
             Self::Move => "Move",
             Self::Trash => "Move to Trash",
             Self::Restore => "Restore from Trash",
+            Self::ExtractArchive => "Extract Archive",
         }
     }
     pub fn verb(self) -> &'static str {
@@ -69,6 +72,7 @@ impl OperationKind {
             Self::Move => "Moving",
             Self::Trash => "Trashing",
             Self::Restore => "Restoring",
+            Self::ExtractArchive => "Extracting",
         }
     }
     pub fn is_destructive_source(self) -> bool {
@@ -111,6 +115,8 @@ pub struct OperationRequest {
     pub name: Option<OsString>,
     /// Restore-specific origin path (single item); derived from .trashinfo if None.
     pub restore_to: Option<PathBuf>,
+    /// Optional archive entry names (raw bytes) for selective extraction.
+    pub archive_entries: Option<Vec<Vec<u8>>>,
     pub policy: ConflictPolicy,
 }
 
@@ -122,6 +128,7 @@ impl OperationRequest {
             destination: Some(destination),
             name: Some(name),
             restore_to: None,
+            archive_entries: None,
             policy: ConflictPolicy::Ask,
         }
     }
@@ -132,6 +139,7 @@ impl OperationRequest {
             destination: Some(destination),
             name: Some(name),
             restore_to: None,
+            archive_entries: None,
             policy: ConflictPolicy::Ask,
         }
     }
@@ -142,6 +150,7 @@ impl OperationRequest {
             destination: None,
             name: Some(new_name),
             restore_to: None,
+            archive_entries: None,
             policy: ConflictPolicy::Ask,
         }
     }
@@ -152,6 +161,7 @@ impl OperationRequest {
             destination: Some(destination),
             name: None,
             restore_to: None,
+            archive_entries: None,
             policy,
         }
     }
@@ -162,6 +172,7 @@ impl OperationRequest {
             destination: Some(destination),
             name: None,
             restore_to: None,
+            archive_entries: None,
             policy,
         }
     }
@@ -172,6 +183,7 @@ impl OperationRequest {
             destination: None,
             name: None,
             restore_to: None,
+            archive_entries: None,
             policy,
         }
     }
@@ -186,7 +198,23 @@ impl OperationRequest {
             destination: None,
             name: None,
             restore_to,
+            archive_entries: None,
             policy,
+        }
+    }
+    pub fn extract_archive(
+        archive: PathBuf,
+        destination: PathBuf,
+        selected_entries: Option<Vec<Vec<u8>>>,
+    ) -> Self {
+        Self {
+            kind: OperationKind::ExtractArchive,
+            sources: vec![archive],
+            destination: Some(destination),
+            name: None,
+            restore_to: None,
+            archive_entries: selected_entries,
+            policy: ConflictPolicy::Ask,
         }
     }
 }

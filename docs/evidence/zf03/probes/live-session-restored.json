@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "active": 2,
+  "tabs": [
+    {
+      "path": "2f746d702f7a65742d7a6630332d6c6976652e6735696e764d2f776f726b73706163652f446f63756d656e7473",
+      "back": [],
+      "forward": [],
+      "view": "list",
+      "show_hidden": false,
+      "sort_column": "name",
+      "sort_descending": false,
+      "selection": [],
+      "primary": null,
+      "anchor": null,
+      "scroll_row": 0,
+      "search_query": ""
+    },
+    {
+      "path": "2f746d702f7a65742d7a6630332d6c6976652e6735696e764d2f776f726b73706163652f50726f6a65637473",
+      "back": [
+        "2f746d702f7a65742d7a6630332d6c6976652e6735696e764d2f776f726b73706163652f446f63756d656e7473"
+      ],
+      "forward": [],
+      "view": "list",
+      "show_hidden": false,
+      "sort_column": "name",
+      "sort_descending": false,
+      "selection": [],
+      "primary": null,
+      "anchor": null,
+      "scroll_row": 0,
+      "search_query": ""
+    },
+    {
+      "path": "2f746d702f7a65742d7a6630332d6c6976652e6735696e764d2f776f726b73706163652f417263686976652d5465737473",
+      "back": [
+        "2f746d702f7a65742d7a6630332d6c6976652e6735696e764d2f776f726b73706163652f50726f6a65637473"
+      ],
+      "forward": [],
+      "view": "list",
+      "show_hidden": false,
+      "sort_column": "name",
+      "sort_descending": false,
+      "selection": [],
+      "primary": null,
+      "anchor": null,
+      "scroll_row": 0,
+      "search_query": ""
+    }
+  ],
+  "closed": [],
+  "recent": [
+    "2f746d702f7a65742d7a6630332d6c6976652e6735696e764d2f776f726b73706163652f417263686976652d5465737473",
+    "2f746d702f7a65742d7a6630332d6c6976652e6735696e764d2f776f726b73706163652f50726f6a65637473",
+    "2f746d702f7a65742d7a6630332d6c6976652e6735696e764d2f776f726b73706163652f446f63756d656e7473"
+  ]
+}
