@@ -168,7 +168,9 @@ evidence/closure remain under `docs/evidence/` and `docs/ZF-0*-CLOSURE.md`.
 
 - Formats: `.tar` (ustar/GNU/PAX), `.tar.gz`/`.tgz`, `.zip` (stored/deflate).
 - Limits: 4096 entries, 64 MiB per entry, 256 MiB total uncompressed,
-  compression-ratio guard (200x plus 1 MiB slack), bounded streaming reads.
+  compression-ratio guard (200x plus 1 MiB slack), 16 MiB ZIP
+  central-directory buffer cap (checked before allocation), bounded streaming
+  reads.
 - Rejected honestly: unsupported extensions/compression, 7z/RAR/xz/zstd tar,
   encrypted/multi-disk/ZIP64 archives, absolute/traversal/`.`/`..`/empty path
   components, symlink/hardlink/special entries, unsafe destination parent

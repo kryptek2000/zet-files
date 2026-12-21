@@ -15,9 +15,9 @@ use crate::fs::{Entry, EntryKind, ScanError, SortColumn, SortSpec, sanitize_os_s
 use crate::icons::IconId;
 use crate::ops::archive::{ArchiveEntry, ArchiveKind};
 use crate::ops::engine::ConflictPrompt;
-use crate::ops::{JobProgress, OperationReceipt, TrashEntry};
+use crate::ops::{JobProgress, OperationEngine, OperationReceipt, OperationRequest, TrashEntry};
 use crate::platform::apps::DesktopApp;
-use crate::platform::devices::DeviceInfo;
+use crate::platform::devices::{DeviceActionKind, DeviceInfo};
 use crate::theme::Theme;
 
 /// Compact list row height (logical px) shared by the UI builder and the
@@ -1341,6 +1341,25 @@ pub struct OpsUiState {
     pub open: bool,
     pub active: Vec<JobProgress>,
     pub receipts: Vec<OperationReceipt>,
+    /// Job ids accepted synchronously by `OperationEngine::submit` and not
+    /// yet finished. This includes jobs still queued before their first
+    /// `JobUpdate`, so device ejection guards cannot miss them.
+    pub submitted: HashSet<u64>,
+}
+
+impl OpsUiState {
+    pub fn register_submitted(&mut self, job_id: u64) {
+        self.submitted.insert(job_id);
+    }
+
+    pub fn finish_job(&mut self, job_id: u64) {
+        self.active.retain(|job| job.job_id != job_id);
+        self.submitted.remove(&job_id);
+    }
+
+    pub fn has_pending_jobs(&self) -> bool {
+        !self.active.is_empty() || !self.submitted.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1359,7 +1378,45 @@ pub struct DevicesUiState {
     pub loading: bool,
     pub request_id: u64,
     pub action_pending: Option<u64>,
+    pub action_pending_kind: Option<DeviceActionKind>,
     pub error: Option<String>,
+}
+
+impl DevicesUiState {
+    /// Reserve the single device action slot synchronously. Returns false if
+    /// another action is already pending so callers fail closed.
+    pub fn begin_action(&mut self, request_id: u64, kind: DeviceActionKind) -> bool {
+        if self.action_pending.is_some() {
+            return false;
+        }
+        self.action_pending = Some(request_id);
+        self.action_pending_kind = Some(kind);
+        true
+    }
+
+    /// Clear the pending slot only for the matching request id. Both success
+    /// and failure device results use this same cleanup path.
+    pub fn finish_action(&mut self, request_id: u64) -> bool {
+        if self.action_pending == Some(request_id) {
+            self.action_pending = None;
+            self.action_pending_kind = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn action_in_flight(&self) -> bool {
+        self.action_pending.is_some()
+    }
+
+    pub fn unmount_or_eject_pending(&self) -> bool {
+        self.action_pending.is_some()
+            && matches!(
+                self.action_pending_kind,
+                Some(DeviceActionKind::Unmount | DeviceActionKind::Eject)
+            )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1895,10 +1952,36 @@ impl AppState {
     }
 }
 
-/// Unmount/eject is unsafe while any ZET Files operation is active or a
-/// conflict decision is pending; device actions fail closed in that state.
+/// Unmount/eject is unsafe while any ZET Files operation is active/queued, a
+/// conflict decision is pending, or another device action is in flight. Device
+/// actions fail closed in that state.
 pub fn can_eject_device(state: &AppState) -> bool {
-    state.ops.active.is_empty() && state.conflict.is_none()
+    !state.ops.has_pending_jobs() && state.conflict.is_none() && !state.devices.action_in_flight()
+}
+
+/// New filesystem operation submissions fail closed while an unmount/eject
+/// action is pending, preventing overlap in either direction.
+pub fn device_action_blocks_operation_submission(state: &AppState) -> bool {
+    state.devices.unmount_or_eject_pending()
+}
+
+impl AppState {
+    /// Serialize filesystem operation submission with pending device actions:
+    /// reject new operations synchronously while unmount/eject is pending,
+    /// and register accepted job ids synchronously before returning so a
+    /// queued operation is visible to the ejection guard immediately.
+    pub fn submit_operation(
+        &mut self,
+        engine: &OperationEngine,
+        request: OperationRequest,
+    ) -> Result<u64, String> {
+        if device_action_blocks_operation_submission(self) {
+            return Err("wait for the pending unmount/eject action to finish".to_string());
+        }
+        let job_id = engine.submit(request)?;
+        self.ops.register_submitted(job_id);
+        Ok(job_id)
+    }
 }
 
 pub const RECENT_RAIL_LIMIT: usize = 8;

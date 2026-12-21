@@ -103,6 +103,8 @@ Browsing and extraction support uncompressed TAR (ustar/GNU/PAX),
 `.tar.gz`/`.tgz`, and ZIP (stored or deflate, non-ZIP64, unencrypted).
 Unsupported formats (7z, RAR, xz/zstd-compressed tar, multi-disk/encrypted/ZIP64
 archives, unsupported compression methods, special/symlink/hardlink entries,
-and entries exceeding configured size/ratio/total limits) are rejected honestly.
+entries exceeding configured size/ratio/total limits, malformed central
+directories and ZIP central directories larger than the 16 MiB parsing buffer
+limit) are rejected honestly before extraction or mutation.
 Extraction stages each file through the ZF-02 operation engine with explicit
 conflict resolution, cancellation, journaling and receipt reporting.

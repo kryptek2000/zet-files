@@ -994,6 +994,15 @@ impl App {
         let Some(device) = self.state.devices.devices.get(index).cloned() else {
             return;
         };
+        if self.state.devices.action_in_flight() {
+            self.state.set_transient(
+                "Wait for the current device action to finish",
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
         if matches!(kind, DeviceActionKind::Unmount | DeviceActionKind::Eject)
             && !crate::state::can_eject_device(&self.state)
         {
@@ -1011,13 +1020,21 @@ impl App {
             self.device_request_seq.wrapping_add(1).max(1)
         };
         let id = self.device_request_seq;
-        self.state.devices.action_pending = Some(id);
+        if !self.state.devices.begin_action(id, kind) {
+            self.state.set_transient(
+                "Wait for the current device action to finish",
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
         self.state.menu = None;
         if let Err(err) =
             self.devices_client
                 .action(id, kind, device.device.clone(), device.mount_point.clone())
         {
-            self.state.devices.action_pending = None;
+            self.state.devices.finish_action(id);
             self.state.devices.error = Some(err.clone());
             self.state.set_transient(
                 format!("{} not started: {err}", kind.verb()),
@@ -1911,7 +1928,7 @@ impl App {
 
     fn submit_op(&mut self, request: OperationRequest) {
         self.state.menu = None;
-        match self.ops.submit(request) {
+        match self.state.submit_operation(&self.ops, request) {
             Ok(_job_id) => {
                 self.state.ops.open = true;
                 self.state.dialog = None;
@@ -2246,7 +2263,7 @@ impl App {
         self.state.menu = None;
         for entry in entries {
             let req = OperationRequest::restore(entry.files_path(), None, ConflictPolicy::Ask);
-            match self.ops.submit(req) {
+            match self.state.submit_operation(&self.ops, req) {
                 Ok(_) => self.state.ops.open = true,
                 Err(err) => {
                     self.state.set_transient(
@@ -2336,7 +2353,7 @@ impl App {
                     self.state.menu = None;
                 }
                 OpEvent::JobFinished(receipt) => {
-                    self.state.ops.active.retain(|p| p.job_id != receipt.job_id);
+                    self.state.ops.finish_job(receipt.job_id);
                     self.state.ops.receipts.insert(0, receipt.clone());
                     self.state.ops.receipts.truncate(100);
                     if self
@@ -2913,10 +2930,13 @@ impl App {
                     device,
                     result,
                 } => {
-                    changed = true;
-                    if self.state.devices.action_pending == Some(request_id) {
-                        self.state.devices.action_pending = None;
+                    let was_pending = self.state.devices.finish_action(request_id);
+                    if !was_pending {
+                        // Stale result for an older request: never disturb the
+                        // currently pending device action.
+                        continue;
                     }
+                    changed = true;
                     let name = display_item(&device);
                     match result {
                         Ok(msg) => {

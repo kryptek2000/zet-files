@@ -2,6 +2,7 @@
 //! application failures and devices. Disposable temporary fixtures only.
 
 use std::fs;
+use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -11,9 +12,11 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use zet_files::fs::properties::{DirSizeState, PropertiesClient, PropertiesEvent};
 use zet_files::fs::search::{SearchClient, SearchResult};
+use zet_files::ops::archive::MAX_ZIP_CENTRAL_DIRECTORY_SIZE;
 use zet_files::ops::engine::TestFaults;
 use zet_files::ops::{
-    ItemOutcome, JobState, OpEvent, OperationEngine, OperationReceipt, OperationRequest,
+    ConflictPolicy, ItemOutcome, JobState, OpEvent, OperationEngine, OperationReceipt,
+    OperationRequest,
 };
 use zet_files::platform::apps::{DesktopApp, OpenEvent, OpenWithClient};
 use zet_files::platform::devices::{DeviceActionKind, DeviceClient, DeviceEvent};
@@ -721,4 +724,144 @@ fn tab_switch_keeps_captured_operation_target_paths() {
     );
     assert_eq!(state.dir.path, tab_b, "active tab remains unchanged");
     assert!(!tab_b.join("original-target.txt").exists());
+}
+
+#[test]
+fn oversized_zip_central_directory_is_rejected_without_extraction_or_mutation() {
+    let env = OpsEnv::new();
+    let engine = OperationEngine::spawn(|| {});
+    let archive = env.path("oversized-cd.zip");
+    let cd_size = MAX_ZIP_CENTRAL_DIRECTORY_SIZE + 1;
+    let mut f = fs::File::create(&archive).unwrap();
+    f.set_len(cd_size + 22).unwrap();
+    f.seek(SeekFrom::Start(cd_size)).unwrap();
+    let mut eocd = [0u8; 22];
+    eocd[..4].copy_from_slice(b"PK\x05\x06");
+    eocd[12..16].copy_from_slice(&(cd_size as u32).to_le_bytes());
+    f.write_all(&eocd).unwrap();
+    drop(f);
+    let dest = env.path("dest");
+    fs::create_dir_all(&dest).unwrap();
+    let receipt = drive(
+        &engine,
+        engine
+            .submit(OperationRequest::extract_archive(
+                archive.clone(),
+                dest.clone(),
+                None,
+            ))
+            .unwrap(),
+        |_| None,
+    );
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert!(
+        receipt.summary.contains("central directory") && receipt.summary.contains("memory limit"),
+        "{}",
+        receipt.summary
+    );
+    assert!(
+        fs::read_dir(&dest).unwrap().next().is_none(),
+        "no files extracted"
+    );
+    assert!(archive.exists(), "archive preserved");
+}
+
+#[test]
+fn device_actions_and_operation_submissions_are_serialized_synchronously() {
+    use zet_files::state::{AppState, can_eject_device, device_action_blocks_operation_submission};
+
+    let env = OpsEnv::new();
+    let engine = OperationEngine::spawn(|| {});
+    let theme = zet_files::theme::Theme {
+        palette: zet_files::theme::Palette::signature_dark(),
+        origin: zet_files::theme::ThemeOrigin::Fallback {
+            reason: "test".into(),
+        },
+    };
+    let mut state = AppState::new(env.path("home"), Vec::new(), theme, env.root.clone());
+    let src = env.path("src-a/source.txt");
+    fs::create_dir_all(src.parent().unwrap()).unwrap();
+    fs::write(&src, b"serialized operation").unwrap();
+    let dest = env.path("dest-a");
+    fs::create_dir_all(&dest).unwrap();
+    assert!(can_eject_device(&state));
+
+    // Accepted submission is visible to the ejection guard immediately, even
+    // before the worker's first JobUpdate or any UI event processing.
+    let job_id = state
+        .submit_operation(
+            &engine,
+            OperationRequest::copy(vec![src], dest.clone(), ConflictPolicy::Ask),
+        )
+        .unwrap();
+    assert!(state.ops.active.is_empty());
+    assert!(state.ops.submitted.contains(&job_id));
+    assert!(!can_eject_device(&state));
+
+    let receipt = drive(&engine, job_id, |_| None);
+    assert_eq!(receipt.state, JobState::Succeeded, "{receipt:?}");
+    state.ops.finish_job(job_id);
+    assert!(state.ops.submitted.is_empty());
+    assert!(can_eject_device(&state));
+    assert_eq!(
+        fs::read(dest.join("source.txt")).unwrap(),
+        b"serialized operation"
+    );
+
+    // Pending unmount blocks new submissions synchronously; rejection must not
+    // enqueue/register a job or mutate the destination.
+    assert!(state.devices.begin_action(10, DeviceActionKind::Unmount));
+    assert!(!can_eject_device(&state));
+    assert!(device_action_blocks_operation_submission(&state));
+    let blocked_src = env.path("blocked-source.txt");
+    fs::write(&blocked_src, b"must not copy").unwrap();
+    let blocked_dest = env.path("blocked-dest");
+    fs::create_dir_all(&blocked_dest).unwrap();
+    let err = state
+        .submit_operation(
+            &engine,
+            OperationRequest::copy(vec![blocked_src], blocked_dest.clone(), ConflictPolicy::Ask),
+        )
+        .unwrap_err();
+    assert!(err.contains("unmount/eject"), "{err}");
+    assert!(state.ops.submitted.is_empty());
+    assert!(state.ops.active.is_empty());
+    assert!(!blocked_dest.join("blocked-source.txt").exists());
+
+    // Only one device action may be pending; stale ids never clear the active
+    // slot; both success and failure cleanup use the matching-id path.
+    assert!(!state.devices.begin_action(11, DeviceActionKind::Eject));
+    assert!(!state.devices.finish_action(11));
+    assert!(device_action_blocks_operation_submission(&state));
+    assert!(state.devices.finish_action(10));
+    assert!(can_eject_device(&state));
+    assert!(!device_action_blocks_operation_submission(&state));
+
+    // Pending eject also blocks submissions until its result (including
+    // failure) clears the pending slot.
+    assert!(state.devices.begin_action(20, DeviceActionKind::Eject));
+    assert!(device_action_blocks_operation_submission(&state));
+    assert!(state.devices.finish_action(20));
+    assert!(can_eject_device(&state));
+
+    // A submitted job that finishes Failed still clears synchronous tracking.
+    let failed_dest = env.path("failed-dest");
+    fs::create_dir_all(&failed_dest).unwrap();
+    let failed_job = state
+        .submit_operation(
+            &engine,
+            OperationRequest::copy(
+                vec![env.path("missing-source.txt")],
+                failed_dest,
+                ConflictPolicy::Ask,
+            ),
+        )
+        .unwrap();
+    assert!(state.ops.submitted.contains(&failed_job));
+    assert!(!can_eject_device(&state));
+    let receipt = drive(&engine, failed_job, |_| None);
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    state.ops.finish_job(failed_job);
+    assert!(state.ops.submitted.is_empty());
+    assert!(can_eject_device(&state));
 }

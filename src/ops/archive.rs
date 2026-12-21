@@ -29,6 +29,10 @@ pub const MAX_COMPRESSION_RATIO: u64 = 200;
 /// Small files can legitimately compress extremely well; allow this absolute
 /// slack before enforcing the ratio cap.
 pub const RATIO_SLACK_BYTES: u64 = 1024 * 1024;
+/// Hard cap on the EOCD-declared ZIP central-directory buffer allocated during
+/// parsing. The central directory is read as one bounded buffer; reject larger
+/// declarations before allocating instead of trusting the archive length.
+pub const MAX_ZIP_CENTRAL_DIRECTORY_SIZE: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveKind {
@@ -879,6 +883,7 @@ fn parse_zip_raw(path: &Path, limits: &ArchiveLimits) -> Result<Vec<ZipRawEntry>
         }
     }
     let pos = eocd.ok_or_else(|| "invalid ZIP archive (missing end record)".to_string())?;
+    let eocd_offset = len - tail_len as u64 + pos as u64;
     let disk = zip_u16(&tail, pos + 4);
     let cd_disk = zip_u16(&tail, pos + 6);
     let entries_disk = zip_u16(&tail, pos + 8);
@@ -900,7 +905,22 @@ fn parse_zip_raw(path: &Path, limits: &ArchiveLimits) -> Result<Vec<ZipRawEntry>
     }
     let cd_offset = cd_offset as u64;
     let cd_size = cd_size as u64;
-    if cd_offset + cd_size > len {
+    if cd_size > MAX_ZIP_CENTRAL_DIRECTORY_SIZE {
+        return Err(format!(
+            "ZIP central directory exceeds memory limit ({} bytes declared; limit {} bytes)",
+            cd_size, MAX_ZIP_CENTRAL_DIRECTORY_SIZE
+        ));
+    }
+    let min_cd_size = (entries_total as u64)
+        .checked_mul(46)
+        .ok_or_else(|| "invalid ZIP central directory size".to_string())?;
+    if cd_size < min_cd_size {
+        return Err("invalid ZIP central directory size".to_string());
+    }
+    let cd_end = cd_offset
+        .checked_add(cd_size)
+        .ok_or_else(|| "invalid ZIP central directory bounds".to_string())?;
+    if cd_end > eocd_offset {
         return Err("invalid ZIP central directory bounds".to_string());
     }
     file.seek(SeekFrom::Start(cd_offset))
@@ -1564,5 +1584,49 @@ mod tests {
         fs::write(&bomb_path, bomb).unwrap();
         let err = list_archive(&bomb_path, &ArchiveLimits::default(), &|| false).unwrap_err();
         assert!(err.contains("limit") || err.contains("ratio"), "{err}");
+    }
+
+    #[test]
+    fn zip_oversized_and_malformed_central_directory_are_rejected_before_allocation() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Sparse file whose EOCD declares a central directory one byte above
+        // the explicit memory cap. The parser must reject from the declared
+        // size without allocating a central-directory buffer.
+        let oversized = tmp.path().join("oversized-cd.zip");
+        let cd_size = MAX_ZIP_CENTRAL_DIRECTORY_SIZE + 1;
+        let mut f = fs::File::create(&oversized).unwrap();
+        f.set_len(cd_size + 22).unwrap();
+        f.seek(SeekFrom::Start(cd_size)).unwrap();
+        let mut eocd = [0u8; 22];
+        eocd[..4].copy_from_slice(b"PK\x05\x06");
+        eocd[12..16].copy_from_slice(&(cd_size as u32).to_le_bytes());
+        f.write_all(&eocd).unwrap();
+        drop(f);
+        let err = list_archive(&oversized, &ArchiveLimits::default(), &|| false).unwrap_err();
+        assert!(err.contains("central directory"), "{err}");
+        assert!(err.contains("memory limit"), "{err}");
+
+        // EOCD declares one entry and a 46-byte central directory, but the
+        // directory would overlap the EOCD itself (bounds malformed).
+        let malformed = tmp.path().join("malformed-cd.zip");
+        let mut bad = [0u8; 22];
+        bad[..4].copy_from_slice(b"PK\x05\x06");
+        bad[8..10].copy_from_slice(&1u16.to_le_bytes());
+        bad[10..12].copy_from_slice(&1u16.to_le_bytes());
+        bad[12..16].copy_from_slice(&46u32.to_le_bytes());
+        fs::write(&malformed, bad).unwrap();
+        let err = list_archive(&malformed, &ArchiveLimits::default(), &|| false).unwrap_err();
+        assert!(err.contains("central directory"), "{err}");
+        assert!(err.contains("bounds"), "{err}");
+
+        // Central directory shorter than the declared entry records.
+        let truncated = tmp.path().join("short-cd.zip");
+        fs::write(&truncated, make_zip_stored(&[("a.txt", b"ok")])).unwrap();
+        let mut raw = fs::read(&truncated).unwrap();
+        let eocd = raw.windows(4).rposition(|w| w == b"PK\x05\x06").unwrap();
+        raw[eocd + 12..eocd + 16].copy_from_slice(&4u32.to_le_bytes());
+        fs::write(&truncated, raw).unwrap();
+        let err = list_archive(&truncated, &ArchiveLimits::default(), &|| false).unwrap_err();
+        assert!(err.contains("central directory"), "{err}");
     }
 }

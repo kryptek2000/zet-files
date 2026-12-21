@@ -1,5 +1,11 @@
 # ZF-03 Everyday File Manager Replacement evidence
 
+> ZF-03-F1 repair note: these captures, probes and benchmark artifacts were
+> recorded on the ZF-03 candidate binary `33894119…`. The focused device/
+> archive safety repairs and new deterministic regression tests in ZF-03-F1
+> are documented in [`../../ZF-03-F1-CLOSURE.md`](../../ZF-03-F1-CLOSURE.md);
+> UI, architecture and accepted performance dispositions are unchanged.
+
 Final candidate binary: `target/release/zet-files`, SHA-256
 `338941198c8d031beb5431ce6349ca549ea9384b4ddba8120645b44af243c301`
 (built from the implementation/evidence commits; the trailing closure/report
@@ -59,7 +65,7 @@ absent; default `inode/directory` handler remains `folio.desktop`).
 
 ## Verification coverage
 
-`cargo test --workspace` passes **158 tests**:
+`cargo test --workspace` passed **158 tests** at the ZF-03 candidate (161 after the ZF-03-F1 regression tests):
 
 - 106 library/unit tests (core ZF-00/01/02 plus new `bookmarks`, `session`,
   `fs::search`, `fs::properties`, `platform::apps`, `platform::devices`,

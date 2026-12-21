@@ -34,8 +34,11 @@ language and the authoritative `src/ops/` mutation engine are preserved.
   locations) JSON persisted atomically (temp + rename) at
   `$XDG_CONFIG_HOME/zet-files/session.json` (diagnostic override
   `ZET_FILES_CONFIG_DIR`; default `session.json` alongside app prefs).
-  Corrupt/missing/invalid records fail safe; counts/indexes are clamped;
-  only absolute locations without `..` components are accepted.
+  Corrupt/missing/invalid records fail safe; counts/indexes are clamped.
+  Location validation accepts the synthetic Trash view marker or non-empty
+  absolute paths without NUL bytes; `..` components are not rejected or
+  normalized by the decoder, so such stored paths remain as stored (the file
+  is app-owned config; low risk).
 - `TabState` snapshots each tab's directory, back/forward history, primary
   selection + selected set, scroll row, view, hidden flag, sort and search
   query. `AppState` keeps the existing canonical explorer fields synchronized
@@ -316,10 +319,20 @@ docs/evidence/benchmarks/summary.json`. Raw JSON and `SUMMARY.md` retained.
 | 100000 | grid | 171.6 | 198.6 | 411.3 | 1.021 | 1.772 | 0.180 | 97.1 / 112.7 |
 | 100000 | list | 179.9 | 204.7 | 411.7 | 0.864 | 1.647 | 0.271 | 96.9 / 113.0 |
 
-100k scroll CPU p95 remains ≤1.021 ms in both views, total p95 ≤1.772 ms,
-rebuild p95 ≤0.271 ms; idle CPU warm medians 0.010% in-app. First-run samples
-varied (e.g. 10k list startup 650.4 ms, 10k grid 159.4 ms) on the shared host
-and are retained in raw JSON; cold page-cache startup was not measured.
+The measured ZF-03 warm medians are: 10k first rows **205.2 ms (grid)** and
+**211.0 ms (list)** (above the provisional <200 ms target); 100k first rows
+**198.6 ms (grid)** and **204.7 ms (list)** (about 11% above ZF-02's recorded
+178.8/184.9 ms); warm startup **170.5–184.9 ms** at 10k and **171.6–179.9 ms**
+at 100k (about 14–17% above ZF-02's recorded ~143–151 ms). These table/raw-data
+figures supersede stale ZF-01/ZF-02 prose figures (e.g. 169/292 ms first rows
+or 185/179 ms at 100k) that do not describe this ZF-03 run. 100k scroll CPU
+p95 remains ≤1.021 ms in both views, total p95 ≤1.772 ms, rebuild p95
+≤0.271 ms; idle CPU warm medians 0.010% in-app, so interactive scroll/rebuild
+is not regressed. The warm-start/first-row target gap remains an owner
+disposition gate; ZF-03-F1 did not undertake a general performance
+optimization. First-run samples varied (10k grid 159.4 ms, 10k list 650.4 ms,
+100k grid 237.1 ms, 100k list 144.9 ms startup) on the shared host and are
+retained in raw JSON; cold page-cache startup was not measured.
 
 ### 1 GiB copy benchmark (warm btrfs, 3 runs each, SHA-256 verified)
 
