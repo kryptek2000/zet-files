@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=ZET Files
+GenericName=File Manager
+Comment=Native keyboard-first safe file manager
+Exec=zet-files %f
+Icon=org.zetfiles.ZetFiles
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.zetfiles.ZetFiles
+Categories=System;FileTools;FileManager;
+Keywords=files;explorer;folder;archive;tabs;bookmarks;
+MimeType=inode/directory;application/zip;application/x-tar;application/gzip;application/x-compressed-tar;text/plain;image/png;image/jpeg;application/pdf;

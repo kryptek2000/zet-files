@@ -40,17 +40,21 @@ pub const FILE_NAME: &str = "config.toml";
 /// Resolve the config file. `ZET_FILES_CONFIG_DIR` is a read-only diagnostic
 /// override (used by capture/probe tooling so test sessions never touch the
 /// owner's preferences); otherwise XDG config home + `zet-files/config.toml`.
-pub fn config_path() -> PathBuf {
+pub fn config_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("ZET_FILES_CONFIG_DIR")
         && !dir.is_empty()
     {
-        return PathBuf::from(dir).join(FILE_NAME);
+        return PathBuf::from(dir);
     }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::theme::home_dir().join(".config"));
-    base.join("zet-files").join(FILE_NAME)
+    base.join("zet-files")
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join(FILE_NAME)
 }
 
 fn sort_column_name(column: SortColumn) -> &'static str {

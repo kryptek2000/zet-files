@@ -294,8 +294,10 @@ fn operations_center_exposes_progress_cancel_and_receipts() {
     ));
     assert!(frame.layout.ops_button.w > 0.0);
     let row0 = frame.layout.item_rect(&state, 0).expect("row 0 visible");
+    // Click a visible row point outside the centered operations panel.
+    let outside_panel_x = frame.layout.list_area.x + 8.0;
     assert_eq!(
-        hit_test(&frame.layout, &state, row0.center_x(), row0.center_y()),
+        hit_test(&frame.layout, &state, outside_panel_x, row0.center_y()),
         Some(Target::Item(0)),
         "non-modal operations center lets navigation/selection work underneath"
     );

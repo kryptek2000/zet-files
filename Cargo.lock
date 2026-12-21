@@ -3624,6 +3624,7 @@ dependencies = [
  "bytemuck",
  "cosmic-text",
  "env_logger",
+ "flate2",
  "image",
  "libc",
  "log",

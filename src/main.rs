@@ -7,12 +7,13 @@ use zet_files::app::{App, AppOptions, CaptureMenu, CaptureOptions, OverlayChoice
 use zet_files::state::ViewMode;
 use zet_files::theme::load_current_theme;
 
-const HELP: &str = "ZET Files — native safe file manager (ZF-02)
+const HELP: &str = "ZET Files — native everyday file manager (ZF-03)
 
 USAGE:
     zet-files [OPTIONS] [DIRECTORY]
 
-Opens the read-only native ZET Files window at DIRECTORY (default: $HOME).
+Opens the native ZET Files window at DIRECTORY (default: $HOME, or restores the
+previous session tabs when no DIRECTORY is given).
 
 OPTIONS:
     --print-theme            Print the resolved Omarchy palette and fallback state, then exit
@@ -24,6 +25,11 @@ OPTIONS:
     --select-all             Select all visible entries for the capture
     --overlay <none|rail|inspector>  Open a responsive overlay drawer for the capture
     --capture-menu <entry|empty>     Open a context menu for the capture
+    --capture-tab <DIR>      Open an additional tab for the capture (repeatable)
+    --capture-search <TEXT>  Activate quick search with TEXT for the capture
+    --capture-properties     Open properties for the capture
+    --capture-archive <FILE> Open archive browser for the capture
+    --capture-openwith <FILE> Open With chooser for the capture
     --view <list|grid>       Initial view for this session (saved preferences are
                              used by default; toggling in the UI persists them)
     --show-hidden            Show dotfiles for this session (Ctrl+H toggles)
@@ -42,10 +48,13 @@ ENVIRONMENT:
     ZET_FILES_CONFIG_DIR     Override directory for app-owned preferences
                              (default: $XDG_CONFIG_HOME/zet-files/config.toml)
 
-File mutations go through the ZF-02 safe operations engine (plan, inspect,
-authorize, revalidate, execute, journal, reconcile). Trash uses freedesktop
-semantics; permanent deletion is not implemented. Omarchy/Hyprland configuration
-is never modified and ZET Files never installs itself as a default file manager.";
+ZF-03 features include native tabs/session restore, bookmarks/recents, quick
+filename search, XDG default-open/Open With, properties with async directory
+sizes, device discovery/UDisks2 actions, bounded TAR/TGZ/ZIP browsing and safe
+extraction through the ZF-02 operation engine, and a native desktop entry
+(packaging/). Trash uses freedesktop semantics; permanent deletion is not
+implemented. Omarchy/Hyprland configuration is never modified and ZET Files
+never installs itself as a default file manager or changes global bindings.";
 
 fn print_theme() {
     let theme = load_current_theme();
@@ -100,6 +109,11 @@ fn main() {
     let mut select_indices: Vec<usize> = Vec::new();
     let mut select_all = false;
     let mut capture_menu: Option<CaptureMenu> = None;
+    let mut capture_tabs: Vec<PathBuf> = Vec::new();
+    let mut capture_search: Option<String> = None;
+    let mut capture_properties = false;
+    let mut capture_archive: Option<PathBuf> = None;
+    let mut capture_openwith: Option<PathBuf> = None;
     let mut overlay = OverlayChoice::None;
     let mut copy_benchmark: Option<PathBuf> = None;
     let mut copy_benchmark_dest: Option<PathBuf> = None;
@@ -196,6 +210,26 @@ fn main() {
                 select_indices = parsed;
             }
             "--select-all" => select_all = true,
+            "--capture-tab" => {
+                capture_tabs.push(PathBuf::from(need_value("--capture-tab")));
+            }
+            "--capture-search" => {
+                let value = need_value("--capture-search");
+                match value.to_str() {
+                    Some(text) => capture_search = Some(text.to_string()),
+                    None => {
+                        eprintln!("zet-files: --capture-search expects UTF-8 text");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--capture-properties" => capture_properties = true,
+            "--capture-archive" => {
+                capture_archive = Some(PathBuf::from(need_value("--capture-archive")));
+            }
+            "--capture-openwith" => {
+                capture_openwith = Some(PathBuf::from(need_value("--capture-openwith")));
+            }
             "--capture-menu" => {
                 let value = need_value("--capture-menu");
                 capture_menu = match value.to_str() {
@@ -277,6 +311,11 @@ fn main() {
             select_all,
             overlay,
             menu: capture_menu,
+            tabs: capture_tabs,
+            search: capture_search,
+            properties: capture_properties,
+            archive: capture_archive,
+            open_with: capture_openwith,
         });
     }
 

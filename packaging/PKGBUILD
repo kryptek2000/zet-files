@@ -1,0 +1,38 @@
+# Maintainer: Sid Richmond <owner@zet-files.invalid>
+# Local/reproducible Arch package recipe for ZET Files.
+# Build from a source tarball whose top-level directory is zet-files-$pkgver.
+pkgname=zet-files
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native keyboard-first safe file manager with Signature Edition UI"
+arch=('x86_64')
+url="https://github.com/kryptek2000/zet-files"
+license=('MIT')
+depends=('gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'hicolor-icon-theme')
+makedepends=('cargo')
+source=("zet-files-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/zet-files-${pkgver}"
+  export CARGO_TARGET_DIR="$srcdir/zet-files-target"
+  export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1797795590}"
+  # Keep the packaged binary reproducible regardless of the disposable build
+  # directory path.
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$srcdir=/build/zet-files"
+  cargo build --release --locked --offline
+}
+
+package() {
+  cd "$srcdir/zet-files-${pkgver}"
+  install -Dm755 "$srcdir/zet-files-target/release/zet-files" \
+    "$pkgdir/usr/bin/zet-files"
+  install -Dm644 packaging/org.zetfiles.ZetFiles.desktop \
+    "$pkgdir/usr/share/applications/org.zetfiles.ZetFiles.desktop"
+  install -Dm644 assets/org.zetfiles.ZetFiles.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.zetfiles.ZetFiles.svg"
+  install -Dm644 README.md \
+    "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 docs/ZF-03-DESKTOP-INTEGRATION.md \
+    "$pkgdir/usr/share/doc/$pkgname/DESKTOP-INTEGRATION.md"
+}

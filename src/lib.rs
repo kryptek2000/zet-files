@@ -1,4 +1,4 @@
-//! ZET Files — native safe file manager (ZF-02 Safe File Operations Engine).
+//! ZET Files — native everyday file manager (ZF-03 Everyday Replacement).
 //!
 //! Modules are deliberately narrow and independent:
 //! - [`ops`]: safe file operation engine, journal, Trash and worker
@@ -12,6 +12,7 @@
 //! - [`platform`]: accessibility tree, bounded payloads and diagnostics
 
 pub mod app;
+pub mod bookmarks;
 pub mod fs;
 pub mod icons;
 pub mod ops;
@@ -19,6 +20,7 @@ pub mod platform;
 pub mod prefs;
 pub mod render;
 pub mod scene;
+pub mod session;
 pub mod state;
 pub mod text;
 pub mod theme;

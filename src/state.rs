@@ -9,11 +9,15 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use crate::fs::places::Place;
+use crate::fs::properties::PropertiesData;
 use crate::fs::scan::ScanOutcome;
 use crate::fs::{Entry, EntryKind, ScanError, SortColumn, SortSpec, sanitize_os_str};
 use crate::icons::IconId;
+use crate::ops::archive::{ArchiveEntry, ArchiveKind};
 use crate::ops::engine::ConflictPrompt;
 use crate::ops::{JobProgress, OperationReceipt, TrashEntry};
+use crate::platform::apps::DesktopApp;
+use crate::platform::devices::DeviceInfo;
 use crate::theme::Theme;
 
 /// Compact list row height (logical px) shared by the UI builder and the
@@ -91,6 +95,22 @@ pub enum Target {
     DialogButton(usize),
     DialogField,
     DialogApplyAll,
+    SearchToggle,
+    SearchField,
+    Tab(usize),
+    TabClose(usize),
+    TabNew,
+    Bookmark(usize),
+    Recent(usize),
+    Device(usize),
+    PropertiesClose,
+    OpenWithItem(usize),
+    OpenWithButton(usize),
+    OpenWithClose,
+    ArchiveItem(usize),
+    ArchiveButton(usize),
+    ArchiveClose,
+    CloseModal,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +207,11 @@ pub struct DirState {
     pub pending_select: Option<OsString>,
     /// Selection snapshot restored when a refresh scan completes.
     pub pending_selection: Option<(HashSet<OsString>, Option<OsString>, Option<OsString>)>,
+    /// Scroll row restored when the next scan completes (tab/session restore).
+    pub pending_scroll_row: Option<usize>,
+    /// Optional search-filter match set over existing entries. Filtering only
+    /// narrows the authoritative directory entries; it never creates paths.
+    pub search_filter: Option<HashSet<OsString>>,
     /// Revision of entry identity/order/filter; accessibility row actions
     /// encode this revision so stale actions are rejected.
     pub content_revision: u64,
@@ -214,6 +239,8 @@ impl DirState {
             scroll_row: 0,
             pending_select: None,
             pending_selection: None,
+            pending_scroll_row: None,
+            search_filter: None,
             content_revision: 1,
         }
     }
@@ -346,7 +373,11 @@ impl DirState {
         for (index, entry) in self.entries.iter().enumerate() {
             if !self.show_hidden && is_hidden_name(&entry.name) {
                 hidden += 1;
-            } else {
+            } else if self
+                .search_filter
+                .as_ref()
+                .is_none_or(|matches| matches.contains(&entry.name))
+            {
                 visible.push(index as u32);
             }
         }
@@ -354,6 +385,18 @@ impl DirState {
         self.hidden_count = hidden;
         self.content_revision = self.content_revision.wrapping_add(1);
         self.reconcile_selection();
+    }
+
+    /// Apply or clear a search-result filter over the already-loaded entries.
+    /// Raw names are matched against the authoritative entries; no result
+    /// entries are ever synthesized for filesystem operations.
+    pub fn set_search_filter(&mut self, matches: Option<HashSet<OsString>>) -> bool {
+        if self.search_filter == matches {
+            return false;
+        }
+        self.search_filter = matches;
+        self.rebuild_visible();
+        true
     }
 
     /// Append a batch of entries during scanning. Existing visible indices do
@@ -364,7 +407,11 @@ impl DirState {
         for (offset, entry) in self.entries[start..].iter().enumerate() {
             if !self.show_hidden && is_hidden_name(&entry.name) {
                 self.hidden_count += 1;
-            } else {
+            } else if self
+                .search_filter
+                .as_ref()
+                .is_none_or(|matches| matches.contains(&entry.name))
+            {
                 self.visible.push((start + offset) as u32);
             }
         }
@@ -619,6 +666,9 @@ impl DirState {
             && let Some(pos) = self.visible_pos_of_name(&pending)
         {
             self.select_single(Some(pos));
+        }
+        if let Some(scroll) = self.pending_scroll_row.take() {
+            self.scroll_row = scroll;
         }
         true
     }
@@ -924,6 +974,9 @@ pub fn lexical_normalize(path: &Path) -> PathBuf {
 pub enum MenuTarget {
     Entry(OsString),
     Empty,
+    Bookmark(usize),
+    Recent(usize),
+    Device(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -946,6 +999,24 @@ pub enum MenuAction {
     Rename,
     MoveToTrash,
     Restore,
+    Open,
+    OpenWith,
+    Properties,
+    BrowseArchive,
+    AddBookmark,
+    RemoveBookmark,
+    RenameBookmark,
+    BookmarkMoveUp,
+    BookmarkMoveDown,
+    RemoveRecent,
+    DeviceMount,
+    DeviceUnmount,
+    DeviceEject,
+    Search,
+    NewTab,
+    DuplicateTab,
+    CloseTab,
+    ReopenTab,
 }
 
 #[derive(Debug, Clone)]
@@ -971,116 +1042,104 @@ pub struct ContextMenuState {
 pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> {
     let mut items = Vec::new();
     let in_trash = state.is_trash();
+    fn item(label: impl AsRef<str>, icon: IconId, action: MenuAction) -> MenuItem {
+        MenuItem {
+            label: label.as_ref().to_string(),
+            icon,
+            action,
+        }
+    }
     match target {
         MenuTarget::Entry(name) => {
             let Some(entry) = state.dir.entries.iter().find(|e| &e.name == name) else {
                 return items;
             };
-            let visible = state.dir.visible_pos_of_name(name).is_some();
-            if !visible {
+            if state.dir.visible_pos_of_name(name).is_none() {
                 return items;
             }
             let multi = state.dir.selection.contains(name) && state.dir.selected_count() > 1;
             let count = if multi { state.dir.selected_count() } else { 1 };
             if in_trash {
-                items.push(MenuItem {
-                    label: if multi {
-                        format!("Restore {count} items")
-                    } else {
-                        "Restore".to_string()
-                    },
-                    icon: IconId::Restore,
-                    action: MenuAction::Restore,
-                });
-                items.push(MenuItem {
-                    label: "Inspect".to_string(),
-                    icon: IconId::Info,
-                    action: MenuAction::Inspect,
-                });
-                items.push(MenuItem {
-                    label: "Refresh".to_string(),
-                    icon: IconId::Refresh,
-                    action: MenuAction::Refresh,
-                });
+                let label = if multi {
+                    format!("Restore {count} items")
+                } else {
+                    "Restore".to_string()
+                };
+                items.push(item(label, IconId::Restore, MenuAction::Restore));
+                items.push(item("Inspect", IconId::Info, MenuAction::Inspect));
+                items.push(item("Refresh", IconId::Refresh, MenuAction::Refresh));
                 return items;
             }
-            if !multi && entry.kind == EntryKind::Directory {
-                items.push(MenuItem {
-                    label: "Open folder".to_string(),
-                    icon: IconId::FolderLine,
-                    action: MenuAction::OpenFolder,
-                });
-            }
-            items.push(MenuItem {
-                label: if multi {
-                    format!("Cut {count} items")
-                } else {
-                    "Cut".to_string()
-                },
-                icon: IconId::Scissors,
-                action: MenuAction::Cut,
-            });
-            items.push(MenuItem {
-                label: if multi {
-                    format!("Copy {count} items")
-                } else {
-                    "Copy".to_string()
-                },
-                icon: IconId::Copy,
-                action: MenuAction::Copy,
-            });
             if !multi {
-                items.push(MenuItem {
-                    label: "Rename…".to_string(),
-                    icon: IconId::FilePlus,
-                    action: MenuAction::Rename,
-                });
-            }
-            items.push(MenuItem {
-                label: if multi {
-                    format!("Move {count} items to Trash")
+                if entry.kind == EntryKind::Directory {
+                    items.push(item(
+                        "Open folder",
+                        IconId::FolderLine,
+                        MenuAction::OpenFolder,
+                    ));
                 } else {
-                    "Move to Trash".to_string()
-                },
-                icon: IconId::Trash,
-                action: MenuAction::MoveToTrash,
-            });
-            items.push(MenuItem {
-                label: "Inspect".to_string(),
-                icon: IconId::Info,
-                action: MenuAction::Inspect,
-            });
-            if multi {
-                items.push(MenuItem {
-                    label: format!("Copy {count} paths"),
-                    icon: IconId::Copy,
-                    action: MenuAction::CopyPaths,
-                });
-            } else {
-                items.push(MenuItem {
-                    label: "Copy path".to_string(),
-                    icon: IconId::Copy,
-                    action: MenuAction::CopyPath,
-                });
+                    items.push(item("Open", IconId::File, MenuAction::Open));
+                    items.push(item("Open With…", IconId::Layers, MenuAction::OpenWith));
+                    if crate::ops::archive::kind_from_extension(Path::new(&entry.name)).is_some() {
+                        items.push(item(
+                            "Browse archive…",
+                            IconId::Layers,
+                            MenuAction::BrowseArchive,
+                        ));
+                    }
+                }
             }
-            items.push(MenuItem {
-                label: "Refresh".to_string(),
-                icon: IconId::Refresh,
-                action: MenuAction::Refresh,
-            });
+            let cut_label = if multi {
+                format!("Cut {count} items")
+            } else {
+                "Cut".to_string()
+            };
+            items.push(item(cut_label, IconId::Scissors, MenuAction::Cut));
+            let copy_label = if multi {
+                format!("Copy {count} items")
+            } else {
+                "Copy".to_string()
+            };
+            items.push(item(copy_label, IconId::Copy, MenuAction::Copy));
+            if !multi {
+                items.push(item("Rename…", IconId::FilePlus, MenuAction::Rename));
+                if entry.kind == EntryKind::Directory {
+                    items.push(item(
+                        "Add folder to Bookmarks",
+                        IconId::Star,
+                        MenuAction::AddBookmark,
+                    ));
+                }
+            }
+            let trash_label = if multi {
+                format!("Move {count} items to Trash")
+            } else {
+                "Move to Trash".to_string()
+            };
+            items.push(item(trash_label, IconId::Trash, MenuAction::MoveToTrash));
+            if !multi {
+                items.push(item("Properties…", IconId::Info, MenuAction::Properties));
+            }
+            items.push(item("Inspect", IconId::Info, MenuAction::Inspect));
+            if multi {
+                items.push(item(
+                    format!("Copy {count} paths"),
+                    IconId::Copy,
+                    MenuAction::CopyPaths,
+                ));
+            } else {
+                items.push(item("Copy path", IconId::Copy, MenuAction::CopyPath));
+            }
+            items.push(item("Refresh", IconId::Refresh, MenuAction::Refresh));
         }
         MenuTarget::Empty => {
             if !in_trash {
-                items.push(MenuItem {
-                    label: "New File".to_string(),
-                    icon: IconId::FilePlus,
-                    action: MenuAction::NewFile,
-                });
-                items.push(MenuItem {
-                    label: "New Folder".to_string(),
-                    icon: IconId::FolderPlus,
-                    action: MenuAction::NewFolder,
-                });
+                items.push(item("New File", IconId::FilePlus, MenuAction::NewFile));
+                items.push(item(
+                    "New Folder",
+                    IconId::FolderPlus,
+                    MenuAction::NewFolder,
+                ));
                 let paste_label = match &state.clipboard {
                     Some(clip) if clip.paths.len() > 1 => {
                         format!("Paste {} items", clip.paths.len())
@@ -1088,55 +1147,131 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
                     Some(clip) if clip.cut => "Paste (move)".to_string(),
                     _ => "Paste".to_string(),
                 };
-                items.push(MenuItem {
-                    label: paste_label,
-                    icon: IconId::Clipboard,
-                    action: MenuAction::Paste,
-                });
+                items.push(item(&paste_label, IconId::Clipboard, MenuAction::Paste));
+                items.push(item(
+                    "Search this folder",
+                    IconId::Search,
+                    MenuAction::Search,
+                ));
+                items.push(item(
+                    "Add this folder to Bookmarks",
+                    IconId::Star,
+                    MenuAction::AddBookmark,
+                ));
             }
-            items.push(MenuItem {
-                label: "Refresh".to_string(),
-                icon: IconId::Refresh,
-                action: MenuAction::Refresh,
-            });
+            items.push(item("Refresh", IconId::Refresh, MenuAction::Refresh));
             if state.dir.visible_len() > 0 {
-                items.push(MenuItem {
-                    label: "Select all".to_string(),
-                    icon: IconId::Check,
-                    action: MenuAction::SelectAll,
-                });
+                items.push(item("Select all", IconId::Check, MenuAction::SelectAll));
             }
             if !in_trash {
-                items.push(MenuItem {
-                    label: "Copy folder path".to_string(),
-                    icon: IconId::Copy,
-                    action: MenuAction::CopyFolderPath,
-                });
-                items.push(MenuItem {
-                    label: if state.show_hidden {
-                        "Hide hidden files".to_string()
+                items.push(item(
+                    "Copy folder path",
+                    IconId::Copy,
+                    MenuAction::CopyFolderPath,
+                ));
+                items.push(item(
+                    if state.show_hidden {
+                        "Hide hidden files"
                     } else {
-                        "Show hidden files".to_string()
+                        "Show hidden files"
                     },
-                    icon: if state.show_hidden {
+                    if state.show_hidden {
                         IconId::EyeOff
                     } else {
                         IconId::Eye
                     },
-                    action: MenuAction::ToggleHidden,
-                });
+                    MenuAction::ToggleHidden,
+                ));
+                items.push(item("New tab", IconId::Plus, MenuAction::NewTab));
+                items.push(item(
+                    "Duplicate tab",
+                    IconId::Copy,
+                    MenuAction::DuplicateTab,
+                ));
+                if !state.closed_tabs.is_empty() {
+                    items.push(item(
+                        "Reopen closed tab",
+                        IconId::Restore,
+                        MenuAction::ReopenTab,
+                    ));
+                }
             }
             match state.view {
-                ViewMode::List => items.push(MenuItem {
-                    label: "Switch to grid view".to_string(),
-                    icon: IconId::Grid,
-                    action: MenuAction::ViewGrid,
-                }),
-                ViewMode::Grid => items.push(MenuItem {
-                    label: "Switch to list view".to_string(),
-                    icon: IconId::List,
-                    action: MenuAction::ViewList,
-                }),
+                ViewMode::List => {
+                    items.push(item(
+                        "Switch to grid view",
+                        IconId::Grid,
+                        MenuAction::ViewGrid,
+                    ));
+                }
+                ViewMode::Grid => {
+                    items.push(item(
+                        "Switch to list view",
+                        IconId::List,
+                        MenuAction::ViewList,
+                    ));
+                }
+            }
+        }
+        MenuTarget::Bookmark(index) => {
+            if state.bookmarks.list().get(*index).is_none() {
+                return items;
+            }
+            items.push(item("Open bookmark", IconId::Star, MenuAction::Open));
+            items.push(item(
+                "Rename bookmark…",
+                IconId::FilePlus,
+                MenuAction::RenameBookmark,
+            ));
+            items.push(item(
+                "Move bookmark up",
+                IconId::ChevronUp,
+                MenuAction::BookmarkMoveUp,
+            ));
+            items.push(item(
+                "Move bookmark down",
+                IconId::ChevronDown,
+                MenuAction::BookmarkMoveDown,
+            ));
+            items.push(item(
+                "Remove bookmark",
+                IconId::X,
+                MenuAction::RemoveBookmark,
+            ));
+        }
+        MenuTarget::Recent(index) => {
+            if state.recent.get(*index).is_none() {
+                return items;
+            }
+            items.push(item(
+                "Open recent location",
+                IconId::FolderLine,
+                MenuAction::Open,
+            ));
+            items.push(item(
+                "Remove from recent",
+                IconId::X,
+                MenuAction::RemoveRecent,
+            ));
+        }
+        MenuTarget::Device(index) => {
+            let Some(device) = state.devices.devices.get(*index) else {
+                return items;
+            };
+            if device.is_mounted {
+                if device.mount_point.is_some() {
+                    items.push(item(
+                        "Open mount location",
+                        IconId::FolderLine,
+                        MenuAction::Open,
+                    ));
+                }
+                items.push(item("Unmount", IconId::Drive, MenuAction::DeviceUnmount));
+                if device.removable {
+                    items.push(item("Eject", IconId::X, MenuAction::DeviceEject));
+                }
+            } else {
+                items.push(item("Mount", IconId::Drive, MenuAction::DeviceMount));
             }
         }
     }
@@ -1166,6 +1301,10 @@ pub enum DialogKind {
         original: OsString,
         name: PathEdit,
         non_utf8: bool,
+    },
+    BookmarkName {
+        id: u64,
+        name: PathEdit,
     },
 }
 
@@ -1202,6 +1341,96 @@ pub struct OpsUiState {
     pub open: bool,
     pub active: Vec<JobProgress>,
     pub receipts: Vec<OperationReceipt>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchUiState {
+    pub active: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub request_id: u64,
+    /// Number of raw-name matches from the last applied result.
+    pub matches: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DevicesUiState {
+    pub devices: Vec<DeviceInfo>,
+    pub loading: bool,
+    pub request_id: u64,
+    pub action_pending: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenWithUi {
+    pub path: PathBuf,
+    pub request_id: u64,
+    pub mime: Option<String>,
+    pub apps: Vec<DesktopApp>,
+    pub selected: usize,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PropertiesUi {
+    pub path: PathBuf,
+    pub request_id: u64,
+    pub data: Option<PropertiesData>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ArchiveUi {
+    pub path: PathBuf,
+    pub request_id: u64,
+    pub destination: PathBuf,
+    pub kind: Option<ArchiveKind>,
+    pub entries: Vec<ArchiveEntry>,
+    pub selected: HashSet<usize>,
+    pub cursor: usize,
+    pub scroll: usize,
+    pub button_focus: Option<usize>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// Per-tab explorer state. The active tab is materialized into the canonical
+/// `AppState.dir/back/forward/view/show_hidden` fields; inactive tabs retain
+/// their own location, history, selection, scroll, view settings and query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabState {
+    pub path: PathBuf,
+    pub back: Vec<PathBuf>,
+    pub forward: Vec<PathBuf>,
+    pub view: ViewMode,
+    pub show_hidden: bool,
+    pub sort: SortSpec,
+    pub selection: HashSet<OsString>,
+    pub primary: Option<OsString>,
+    pub anchor: Option<OsString>,
+    pub scroll_row: usize,
+    pub search_query: String,
+}
+
+impl TabState {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            back: Vec::new(),
+            forward: Vec::new(),
+            view: ViewMode::List,
+            show_hidden: false,
+            sort: SortSpec::default(),
+            selection: HashSet::new(),
+            primary: None,
+            anchor: None,
+            scroll_row: 0,
+            search_query: String::new(),
+        }
+    }
 }
 
 pub struct AppState {
@@ -1242,6 +1471,25 @@ pub struct AppState {
     pub clipboard: Option<FileClipboard>,
     pub ops: OpsUiState,
     pub ops_request_seq: u64,
+    /// Open tabs; `active_tab` indexes this vector and mirrors into `dir`.
+    pub tabs: Vec<TabState>,
+    pub active_tab: usize,
+    pub closed_tabs: Vec<TabState>,
+    /// Persistent recent visited directories (most recent first).
+    pub recent: Vec<PathBuf>,
+    /// Persistent bookmarks loaded from XDG config.
+    pub bookmarks: crate::bookmarks::Bookmarks,
+    /// Active quick-search query (filters existing entries only).
+    pub search_query: String,
+    pub search: SearchUiState,
+    pub devices: DevicesUiState,
+    pub open_with: Option<OpenWithUi>,
+    pub properties: Option<PropertiesUi>,
+    pub archive_browser: Option<ArchiveUi>,
+    /// Revision for accessibility IDs on new ZF-03 interactive collections.
+    pub ui_revision: u64,
+    /// Monotonic scan generation across all tabs.
+    next_generation: u64,
     menu_revision_seq: u64,
 }
 
@@ -1252,7 +1500,7 @@ impl AppState {
             home,
             places,
             theme,
-            dir: DirState::new(start),
+            dir: DirState::new(start.clone()),
             back: Vec::new(),
             forward: Vec::new(),
             view: ViewMode::List,
@@ -1281,13 +1529,230 @@ impl AppState {
             clipboard: None,
             ops: OpsUiState::default(),
             ops_request_seq: 0,
+            tabs: vec![TabState::new(start.clone())],
+            active_tab: 0,
+            closed_tabs: Vec::new(),
+            recent: Vec::new(),
+            bookmarks: crate::bookmarks::Bookmarks::new(),
+            search_query: String::new(),
+            search: SearchUiState::default(),
+            devices: DevicesUiState::default(),
+            open_with: None,
+            properties: None,
+            archive_browser: None,
+            ui_revision: 0,
+            next_generation: 0,
             menu_revision_seq: 0,
         }
+    }
+
+    pub fn bump_ui_revision(&mut self) {
+        self.ui_revision = self.ui_revision.wrapping_add(1);
     }
 
     pub fn next_menu_revision(&mut self) -> u64 {
         self.menu_revision_seq = self.menu_revision_seq.wrapping_add(1);
         self.menu_revision_seq
+    }
+
+    pub fn next_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.next_generation
+    }
+
+    /// Copy the active canonical fields into the active tab snapshot.
+    pub fn capture_active_tab(&mut self) {
+        if self.tabs.is_empty() {
+            self.tabs.push(TabState::new(self.dir.path.clone()));
+            self.active_tab = 0;
+        }
+        let index = self.active_tab.min(self.tabs.len() - 1);
+        self.active_tab = index;
+        let tab = &mut self.tabs[index];
+        tab.path = self.dir.path.clone();
+        tab.back = self.back.clone();
+        tab.forward = self.forward.clone();
+        tab.view = self.view;
+        tab.show_hidden = self.show_hidden;
+        tab.sort = self.dir.sort;
+        tab.selection = self.dir.selection.clone();
+        tab.primary = self.dir.primary.clone();
+        tab.anchor = self.dir.anchor.clone();
+        tab.scroll_row = self.dir.scroll_row;
+        tab.search_query = self.search_query.clone();
+    }
+
+    /// Materialize a tab snapshot into the active canonical fields, preparing
+    /// a fresh scan generation and deferred selection/scroll restoration.
+    pub fn load_active_tab(&mut self, tab: TabState) {
+        let generation = self.next_generation();
+        let mut dir = DirState::new(tab.path.clone());
+        dir.generation = generation;
+        dir.sort = tab.sort;
+        dir.show_hidden = tab.show_hidden;
+        dir.pending_selection = if tab.selection.is_empty() {
+            None
+        } else {
+            Some((
+                tab.selection.clone(),
+                tab.primary.clone(),
+                tab.anchor.clone(),
+            ))
+        };
+        dir.pending_scroll_row = Some(tab.scroll_row);
+        self.dir = dir;
+        self.back = tab.back;
+        self.forward = tab.forward;
+        self.view = tab.view;
+        self.show_hidden = tab.show_hidden;
+        self.search_query = tab.search_query;
+        self.path_edit = None;
+        self.menu = None;
+        self.rail_overlay = false;
+        self.inspector_overlay = false;
+        self.drag_pending = None;
+        self.dnd_hover = false;
+    }
+
+    /// Restore persisted session tabs/recents into state.
+    pub fn restore_session_tabs(
+        &mut self,
+        tabs: Vec<TabState>,
+        active: usize,
+        closed: Vec<TabState>,
+        recent: Vec<PathBuf>,
+    ) {
+        if tabs.is_empty() {
+            return;
+        }
+        self.tabs = tabs.into_iter().take(32).collect();
+        self.active_tab = active.min(self.tabs.len().saturating_sub(1));
+        self.closed_tabs = closed.into_iter().take(16).collect();
+        self.recent = recent.into_iter().take(20).collect();
+        let tab = self.tabs[self.active_tab].clone();
+        self.load_active_tab(tab);
+    }
+
+    /// Switch to an existing tab. Returns the path needing a scan when the
+    /// active tab changed.
+    pub fn switch_tab(&mut self, index: usize) -> Option<PathBuf> {
+        if index >= self.tabs.len() || index == self.active_tab {
+            return None;
+        }
+        self.capture_active_tab();
+        self.active_tab = index;
+        let tab = self.tabs[index].clone();
+        let path = tab.path.clone();
+        self.load_active_tab(tab);
+        self.record_recent(&path);
+        Some(path)
+    }
+
+    /// Open a new tab at `path` (or duplicate the current tab's exact state).
+    pub fn open_tab(&mut self, path: PathBuf, duplicate_current: bool) -> PathBuf {
+        self.capture_active_tab();
+        let tab = if duplicate_current {
+            let mut cloned = self
+                .tabs
+                .get(self.active_tab)
+                .cloned()
+                .unwrap_or_else(|| TabState::new(path.clone()));
+            if !path.as_os_str().is_empty() {
+                cloned.path = path.clone();
+            }
+            cloned
+        } else {
+            let current = self.tabs.get(self.active_tab);
+            let mut tab = TabState::new(path.clone());
+            if let Some(current) = current {
+                tab.view = current.view;
+                tab.show_hidden = current.show_hidden;
+                tab.sort = current.sort;
+            }
+            tab
+        };
+        let active_path = tab.path.clone();
+        self.tabs.push(tab.clone());
+        self.active_tab = self.tabs.len() - 1;
+        self.load_active_tab(tab);
+        self.record_recent(&active_path);
+        active_path
+    }
+
+    pub fn can_close_tab(&self) -> bool {
+        self.tabs.len() > 1
+    }
+
+    /// Close a tab. Returns `Some(path)` when the active tab changed and the
+    /// new active location needs a scan; `None` for an inactive-tab close or
+    /// when closing the last tab is refused.
+    pub fn close_tab(&mut self, index: usize) -> Option<PathBuf> {
+        if index >= self.tabs.len() || self.tabs.len() <= 1 {
+            return None;
+        }
+        self.capture_active_tab();
+        let was_active = index == self.active_tab;
+        let removed = self.tabs.remove(index);
+        self.closed_tabs.insert(0, removed);
+        self.closed_tabs.truncate(16);
+        if was_active {
+            self.active_tab = index.min(self.tabs.len() - 1);
+            let tab = self.tabs[self.active_tab].clone();
+            let path = tab.path.clone();
+            self.load_active_tab(tab);
+            Some(path)
+        } else {
+            if index < self.active_tab {
+                self.active_tab -= 1;
+            }
+            None
+        }
+    }
+
+    /// Reopen the most recently closed tab as the active tab.
+    pub fn reopen_closed_tab(&mut self) -> Option<PathBuf> {
+        if self.closed_tabs.is_empty() {
+            return None;
+        }
+        self.capture_active_tab();
+        let tab = self.closed_tabs.remove(0);
+        let path = tab.path.clone();
+        self.tabs.push(tab.clone());
+        self.active_tab = self.tabs.len() - 1;
+        self.load_active_tab(tab);
+        self.record_recent(&path);
+        Some(path)
+    }
+
+    pub fn record_recent(&mut self, path: &Path) {
+        if is_trash_path(path) || !path.is_absolute() {
+            return;
+        }
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_path_buf());
+        self.recent.truncate(20);
+    }
+
+    pub fn tab_label(&self, index: usize) -> String {
+        let Some(tab) = self.tabs.get(index) else {
+            return "Tab".to_string();
+        };
+        if is_trash_path(&tab.path) {
+            "Trash".to_string()
+        } else if tab.path == self.home {
+            "Home".to_string()
+        } else {
+            tab.path
+                .file_name()
+                .map(sanitize_os_str)
+                .unwrap_or_else(|| "/".to_string())
+        }
+    }
+
+    /// Session tabs with the active canonical state captured first.
+    pub fn session_tabs(&mut self) -> (Vec<TabState>, usize, Vec<TabState>) {
+        self.capture_active_tab();
+        (self.tabs.clone(), self.active_tab, self.closed_tabs.clone())
     }
 
     pub fn is_trash(&self) -> bool {
@@ -1428,6 +1893,142 @@ impl AppState {
         }
         false
     }
+}
+
+/// Unmount/eject is unsafe while any ZET Files operation is active or a
+/// conflict decision is pending; device actions fail closed in that state.
+pub fn can_eject_device(state: &AppState) -> bool {
+    state.ops.active.is_empty() && state.conflict.is_none()
+}
+
+pub const RECENT_RAIL_LIMIT: usize = 8;
+pub const DEVICE_RAIL_LIMIT: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailEntry {
+    Place(usize),
+    Bookmark(usize),
+    Recent(usize),
+    Device(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailRow {
+    Section(&'static str),
+    Divider,
+    Entry(RailEntry),
+}
+
+pub fn rail_row_height(row: RailRow) -> f32 {
+    match row {
+        RailRow::Section(_) => 24.0,
+        RailRow::Divider => 12.0,
+        RailRow::Entry(RailEntry::Device(_)) => 54.0,
+        RailRow::Entry(_) => 36.0,
+    }
+}
+
+/// Combined keyboard/accessibility rail entries in visual order: system
+/// places before Locations, then bookmarks, recent locations, Locations and
+/// devices. Indices are stable within the current state revision.
+pub fn rail_entries(state: &AppState) -> Vec<RailEntry> {
+    let mut out = Vec::new();
+    let split = state
+        .places
+        .iter()
+        .position(|p| p.id == crate::fs::places::PlaceId::FileSystem)
+        .unwrap_or(state.places.len());
+    for index in 0..split {
+        out.push(RailEntry::Place(index));
+    }
+    for index in 0..state.bookmarks.len() {
+        out.push(RailEntry::Bookmark(index));
+    }
+    for index in 0..state.recent.len().min(RECENT_RAIL_LIMIT) {
+        out.push(RailEntry::Recent(index));
+    }
+    for index in split..state.places.len() {
+        out.push(RailEntry::Place(index));
+    }
+    for index in 0..state.devices.devices.len().min(DEVICE_RAIL_LIMIT) {
+        out.push(RailEntry::Device(index));
+    }
+    out
+}
+
+pub fn rail_rows(state: &AppState) -> Vec<RailRow> {
+    let mut rows = Vec::new();
+    let entries = rail_entries(state);
+    let split = state
+        .places
+        .iter()
+        .position(|p| p.id == crate::fs::places::PlaceId::FileSystem)
+        .unwrap_or(state.places.len());
+    let mut emitted_bookmarks_header = false;
+    let mut emitted_recent_header = false;
+    let mut emitted_locations_header = false;
+    let mut emitted_devices_header = false;
+    for entry in entries {
+        match entry {
+            RailEntry::Place(index) => {
+                if index >= split && !emitted_locations_header {
+                    if !rows.is_empty() {
+                        rows.push(RailRow::Divider);
+                    }
+                    rows.push(RailRow::Section("Locations"));
+                    emitted_locations_header = true;
+                }
+                rows.push(RailRow::Entry(entry));
+            }
+            RailEntry::Bookmark(_) => {
+                if !emitted_bookmarks_header {
+                    if !rows.is_empty() {
+                        rows.push(RailRow::Divider);
+                    }
+                    rows.push(RailRow::Section("Bookmarks"));
+                    emitted_bookmarks_header = true;
+                }
+                rows.push(RailRow::Entry(entry));
+            }
+            RailEntry::Recent(_) => {
+                if !emitted_recent_header {
+                    if !rows.is_empty() {
+                        rows.push(RailRow::Divider);
+                    }
+                    rows.push(RailRow::Section("Recent"));
+                    emitted_recent_header = true;
+                }
+                rows.push(RailRow::Entry(entry));
+            }
+            RailEntry::Device(_) => {
+                if !emitted_devices_header {
+                    if !rows.is_empty() {
+                        rows.push(RailRow::Divider);
+                    }
+                    rows.push(RailRow::Section("Devices"));
+                    emitted_devices_header = true;
+                }
+                rows.push(RailRow::Entry(entry));
+            }
+        }
+    }
+    rows
+}
+
+/// Row top offset (before rail scroll) of a rail entry for scroll-reveal.
+pub fn rail_entry_row_top(state: &AppState, cursor: usize) -> Option<f32> {
+    let entries = rail_entries(state);
+    let target: RailEntry = *entries.get(cursor)?;
+    let mut y = 0.0f32;
+    for row in rail_rows(state) {
+        if let RailRow::Entry(entry) = row
+            && entry == target
+        {
+            return Some(y);
+        }
+        y += rail_row_height(row);
+    }
+    None
 }
 
 /// The place highlighted for the current directory: the most specific
@@ -1792,10 +2393,13 @@ mod tests {
         assert_eq!(
             actions,
             vec![
+                MenuAction::Open,
+                MenuAction::OpenWith,
                 MenuAction::Cut,
                 MenuAction::Copy,
                 MenuAction::Rename,
                 MenuAction::MoveToTrash,
+                MenuAction::Properties,
                 MenuAction::Inspect,
                 MenuAction::CopyPath,
                 MenuAction::Refresh
@@ -1813,7 +2417,9 @@ mod tests {
                 MenuAction::Cut,
                 MenuAction::Copy,
                 MenuAction::Rename,
+                MenuAction::AddBookmark,
                 MenuAction::MoveToTrash,
+                MenuAction::Properties,
                 MenuAction::Inspect,
                 MenuAction::CopyPath,
                 MenuAction::Refresh
@@ -1829,10 +2435,14 @@ mod tests {
                 MenuAction::NewFile,
                 MenuAction::NewFolder,
                 MenuAction::Paste,
+                MenuAction::Search,
+                MenuAction::AddBookmark,
                 MenuAction::Refresh,
                 MenuAction::SelectAll,
                 MenuAction::CopyFolderPath,
                 MenuAction::ToggleHidden,
+                MenuAction::NewTab,
+                MenuAction::DuplicateTab,
                 MenuAction::ViewGrid
             ]
         );

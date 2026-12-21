@@ -20,10 +20,14 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::WindowId;
 
+use crate::bookmarks::Bookmarks;
 use crate::fs::places::{Place, PlaceId, discover_places};
+use crate::fs::properties::{PropertiesClient, PropertiesEvent};
 use crate::fs::scan::{ScanClient, ScanMessage};
+use crate::fs::search::{MAX_QUERY_CHARS, SearchClient};
 use crate::fs::{EntryKind, ScanErrorKind, SortSpec, display_path};
 use crate::icons::IconAtlas;
+use crate::ops::archive::{ArchiveClient, ArchiveClientEvent};
 use crate::ops::engine::{ConflictChoice, ConflictDecision};
 use crate::ops::fsops::validate_new_name;
 use crate::ops::{
@@ -31,24 +35,30 @@ use crate::ops::{
     OperationRequest,
 };
 use crate::platform::a11y::{
-    A11Y_TOKEN_SLOTS, A11yBridge, A11yEvent, BACK, CRUMB_BASE, CRUMB_SLOTS, DIALOG_APPLY_ALL,
-    DIALOG_BUTTON_BASE, DIALOG_BUTTON_SLOTS, DIALOG_FIELD, EDIT_PATH, FORWARD, HIDDEN_TOGGLE,
-    INSPECTOR_COLLAPSE, INSPECTOR_TOGGLE, MENU_ITEM_BASE, MENU_ITEM_SLOTS, OPS_CANCEL_BASE,
-    OPS_CANCEL_SLOTS, OPS_CLOSE, OPS_TOGGLE, RAIL_COLLAPSE, RAIL_ITEM_BASE, RAIL_ITEM_SLOTS,
-    RAIL_TOGGLE, REFRESH, UP, VIEW_GRID, VIEW_LIST,
+    A11Y_TOKEN_SLOTS, A11yBridge, A11yEvent, ARCHIVE_BUTTON_BASE, ARCHIVE_CLOSE, BACK, CRUMB_BASE,
+    CRUMB_SLOTS, DIALOG_APPLY_ALL, DIALOG_BUTTON_BASE, DIALOG_BUTTON_SLOTS, DIALOG_FIELD,
+    EDIT_PATH, FORWARD, HIDDEN_TOGGLE, INSPECTOR_COLLAPSE, INSPECTOR_TOGGLE, MENU_ITEM_BASE,
+    MENU_ITEM_SLOTS, OPENWITH_BUTTON_BASE, OPENWITH_CLOSE, OPS_CANCEL_BASE, OPS_CANCEL_SLOTS,
+    OPS_CLOSE, OPS_TOGGLE, PROPERTIES_CLOSE, RAIL_COLLAPSE, RAIL_ITEM_BASE, RAIL_ITEM_SLOTS,
+    RAIL_TOGGLE, REFRESH, SEARCH_FIELD, SEARCH_TOGGLE, TAB_NEW, UI_COLLECTION_BASE,
+    UI_COLLECTION_STRIDE, UP, VIEW_GRID, VIEW_LIST,
 };
+use crate::platform::apps::{OpenEvent, OpenWithClient};
 use crate::platform::data::{
     MAX_PATH_PASTE_BYTES, MAX_PAYLOAD_BYTES, parse_plain_paths_bytes, parse_uri_list_bytes,
     read_bounded_io, send_data_for_paths,
 };
+use crate::platform::devices::{DeviceActionKind, DeviceClient, DeviceEvent};
 use crate::prefs::{self, Preferences};
 use crate::render::{RenderOutcome, RenderTiming, Renderer, WindowShell};
 use crate::scene::Scene;
+use crate::session;
 use crate::state::{
-    AppState, ConflictUi, ContextMenuState, DialogKind, DialogState, DirState, DirStatus,
-    FileClipboard, FocusRegion, MIN_WINDOW_H, MIN_WINDOW_W, MenuAction, MenuTarget, PathEdit,
-    PendingDrag, Target, ViewMode, build_menu_items, is_trash_path, move_primary, scroll_units,
-    trash_view_path,
+    AppState, ArchiveUi, ConflictUi, ContextMenuState, DialogKind, DialogState, DirState,
+    DirStatus, FileClipboard, FocusRegion, MIN_WINDOW_H, MIN_WINDOW_W, MenuAction, MenuTarget,
+    OpenWithUi, PathEdit, PendingDrag, PropertiesUi, RailEntry, SearchUiState, Target, ViewMode,
+    build_menu_items, is_trash_path, move_primary, rail_entries, rail_entry_row_top,
+    rail_row_height, rail_rows, scroll_units, trash_view_path,
 };
 use crate::text::TextEngine;
 use crate::theme::load_current_theme;
@@ -83,6 +93,12 @@ pub struct CaptureOptions {
     pub select_all: bool,
     pub overlay: OverlayChoice,
     pub menu: Option<CaptureMenu>,
+    /// Additional tabs (paths) opened before the capture scan.
+    pub tabs: Vec<PathBuf>,
+    pub search: Option<String>,
+    pub properties: bool,
+    pub archive: Option<PathBuf>,
+    pub open_with: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -274,6 +290,11 @@ pub struct App {
     started: Instant,
     scans: ScanClient,
     ops: OperationEngine,
+    search_client: SearchClient,
+    open_client: OpenWithClient,
+    properties_client: PropertiesClient,
+    archive_client: ArchiveClient,
+    devices_client: DeviceClient,
     a11y: A11yBridge,
     window: Option<Arc<WindowShell>>,
     renderer: Option<Renderer>,
@@ -297,6 +318,11 @@ pub struct App {
     file_paste_fetch_serial: Option<AsyncRequestSerial>,
     /// Monotonic id included in worker sort requests for diagnostics.
     next_sort_request_id: u64,
+    search_request_seq: u64,
+    open_request_seq: u64,
+    properties_request_seq: u64,
+    archive_request_seq: u64,
+    device_request_seq: u64,
     /// Reveal the primary selection on the next rebuilt frame (after a view,
     /// filter, sort or selection change).
     reveal_primary_next: bool,
@@ -328,43 +354,120 @@ impl App {
             path: trash_view_path(),
         });
         let theme = load_current_theme();
+        let explicit_start = options.start_dir.is_some();
         let start_dir = match &options.start_dir {
             Some(path) => absolutize(path),
             None => home.clone(),
         };
         let mut state = AppState::new(home, places, theme.clone(), start_dir.clone());
         // Load application-owned preferences (view, hidden visibility, sort,
-        // docked panels). Session-only CLI overrides do not touch the file.
+        // docked panels) and persistent bookmarks/session.
         let loaded = prefs::load();
-        state.view = options.view_override.unwrap_or(loaded.view);
-        let show_hidden = options.show_hidden_override.unwrap_or(loaded.show_hidden);
-        state.show_hidden = show_hidden;
-        state.dir.show_hidden = show_hidden;
-        state.rail_docked = loaded.rail_docked;
-        state.inspector_docked = loaded.inspector_docked;
-        state.dir.sort = SortSpec {
-            column: loaded.sort_column,
-            descending: loaded.sort_descending,
+        state.bookmarks = Bookmarks::load();
+        state.bookmarks.refresh_availability();
+        let restored_tabs = if !explicit_start {
+            if let Some(snapshot) = session::load() {
+                state.restore_session_tabs(
+                    snapshot.tabs,
+                    snapshot.active,
+                    snapshot.closed,
+                    snapshot.recent,
+                );
+                true
+            } else {
+                false
+            }
+        } else {
+            if let Some(snapshot) = session::load() {
+                state.recent = snapshot.recent;
+            }
+            false
         };
+        if !restored_tabs {
+            state.view = options.view_override.unwrap_or(loaded.view);
+            let show_hidden = options.show_hidden_override.unwrap_or(loaded.show_hidden);
+            state.show_hidden = show_hidden;
+            state.dir.show_hidden = show_hidden;
+            state.rail_docked = loaded.rail_docked;
+            state.inspector_docked = loaded.inspector_docked;
+            state.dir.sort = SortSpec {
+                column: loaded.sort_column,
+                descending: loaded.sort_descending,
+            };
+        } else {
+            if let Some(view) = options.view_override {
+                state.view = view;
+                if let Some(tab) = state.tabs.get_mut(state.active_tab) {
+                    tab.view = view;
+                }
+            }
+            if let Some(show) = options.show_hidden_override {
+                state.show_hidden = show;
+                state.dir.show_hidden = show;
+                if let Some(tab) = state.tabs.get_mut(state.active_tab) {
+                    tab.show_hidden = show;
+                }
+            }
+            state.rail_docked = loaded.rail_docked;
+            state.inspector_docked = loaded.inspector_docked;
+        }
+        if let Some(capture) = options.capture.clone() {
+            if !capture.tabs.is_empty() {
+                for path in &capture.tabs {
+                    state.open_tab(absolutize(path), false);
+                }
+            }
+            if let Some(query) = &capture.search {
+                state.search.active = true;
+                state.search_query = query.chars().take(MAX_QUERY_CHARS).collect();
+                state.search.loading = true;
+                state.search.error = None;
+                state.search.matches = None;
+            }
+        }
+        if state.dir.generation == 0 {
+            state.dir.generation = state.next_generation();
+        }
+        let restored_search = !state.search_query.trim().is_empty();
+        if restored_search {
+            state.search.active = true;
+            state.search.loading = true;
+        }
         let mut text = TextEngine::new();
         let frame = build_frame(&state, &mut text, state.viewport);
-        let scans = ScanClient::spawn({
-            let proxy = proxy.clone();
-            move || proxy.wake_up()
-        });
-        let ops = OperationEngine::spawn({
-            let proxy = proxy.clone();
-            move || proxy.wake_up()
-        });
-        state.dir.generation = 1;
+        macro_rules! wake_proxy {
+            () => {{
+                let proxy = proxy.clone();
+                move || proxy.wake_up()
+            }};
+        }
+        let scans = ScanClient::spawn(wake_proxy!());
+        let ops = OperationEngine::spawn(wake_proxy!());
+        let search_client = SearchClient::spawn(wake_proxy!());
+        let open_client = OpenWithClient::spawn(wake_proxy!());
+        let properties_client = PropertiesClient::spawn(wake_proxy!());
+        let archive_client = ArchiveClient::spawn(wake_proxy!());
+        let devices_client = DeviceClient::spawn(wake_proxy!());
+        let mut device_request_seq = 1u64;
+        state.devices.loading = true;
+        state.devices.request_id = device_request_seq;
+        if let Err(err) = devices_client.refresh(device_request_seq) {
+            state.devices.loading = false;
+            state.devices.error = Some(err);
+            device_request_seq = 0;
+        }
         let now = Instant::now();
-        scans.request(state.dir.generation, start_dir.clone(), state.dir.sort);
+        let mut scan_requested_at = None;
+        if !state.is_trash() {
+            scans.request(state.dir.generation, state.dir.path.clone(), state.dir.sort);
+            scan_requested_at = Some(now);
+        }
         let a11y = A11yBridge::new(proxy);
         let bench = options
             .benchmark_json
             .clone()
             .map(|path| BenchState::new(path, start_dir.to_string_lossy().to_string()));
-        Self {
+        let mut app = Self {
             state,
             text,
             scene: frame.scene,
@@ -373,6 +476,11 @@ impl App {
             started,
             scans,
             ops,
+            search_client,
+            open_client,
+            properties_client,
+            archive_client,
+            devices_client,
             a11y,
             window: None,
             renderer: None,
@@ -394,11 +502,16 @@ impl App {
             paste_fetch_serial: None,
             file_paste_fetch_serial: None,
             next_sort_request_id: 0,
+            search_request_seq: 0,
+            open_request_seq: 0,
+            properties_request_seq: 0,
+            archive_request_seq: 0,
+            device_request_seq,
             reveal_primary_next: false,
             window_created_at: None,
             renderer_ready_at: None,
             first_frame_at: None,
-            scan_requested_at: Some(now),
+            scan_requested_at,
             first_batch_at: None,
             complete_at: None,
             capture_done: false,
@@ -410,7 +523,14 @@ impl App {
             scene_has_rows: false,
             pending_exit: false,
             last_present_at: None,
+        };
+        if app.state.is_trash() {
+            app.request_trash_list();
         }
+        if restored_search {
+            app.request_search();
+        }
+        app
     }
 
     pub fn exit_code(&self) -> i32 {
@@ -489,6 +609,750 @@ impl App {
         }
     }
 
+    fn persist_session(&mut self) {
+        if self.bench.is_some() {
+            return;
+        }
+        if let Err(err) = session::save_state(&mut self.state) {
+            eprintln!("zet-files: could not save session: {err}");
+        }
+    }
+
+    fn reset_scan_timings(&mut self) {
+        let now = Instant::now();
+        self.scan_requested_at = Some(now);
+        self.first_batch_at = None;
+        self.complete_at = None;
+        self.scan_complete_seen = false;
+        self.scan_outcome_failed = false;
+    }
+
+    fn scan_after_tab_load(&mut self) {
+        self.reset_scan_timings();
+        self.pending_drop_path = None;
+        self.state.path_edit = None;
+        self.state.menu = None;
+        self.state.search.active = !self.state.search_query.trim().is_empty();
+        self.state.search.loading = self.state.search.active;
+        self.state.search.error = None;
+        self.state.search.matches = None;
+        if self.state.is_trash() {
+            self.request_trash_list();
+            return;
+        }
+        if self.state.dir.generation == 0 {
+            self.state.dir.generation = self.state.next_generation();
+        }
+        self.scans.request(
+            self.state.dir.generation,
+            self.state.dir.path.clone(),
+            self.state.dir.sort,
+        );
+    }
+
+    fn clear_search_state(&mut self) {
+        self.search_client.cancel();
+        self.state.search = SearchUiState::default();
+        self.state.search_query.clear();
+        self.state.dir.set_search_filter(None);
+    }
+
+    fn close_search(&mut self) {
+        if self.state.search.active
+            || !self.state.search_query.is_empty()
+            || self.state.dir.search_filter.is_some()
+        {
+            self.clear_search_state();
+            self.state.menu = None;
+            self.mark_dirty();
+        }
+    }
+
+    fn toggle_search(&mut self) {
+        if self.state.search.active {
+            self.close_search();
+            return;
+        }
+        if self.state.is_trash() {
+            self.state.set_transient(
+                "Quick search is available in folders, not the Trash view",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        self.state.path_edit = None;
+        self.state.menu = None;
+        self.state.search = SearchUiState::default();
+        self.state.search.active = true;
+        self.state.search_query.clear();
+        self.state.dir.set_search_filter(None);
+        self.mark_dirty();
+    }
+
+    fn request_search(&mut self) {
+        let query = self.state.search_query.clone();
+        if query.trim().is_empty() {
+            self.search_client.cancel();
+            self.state.search.loading = false;
+            self.state.search.error = None;
+            self.state.search.matches = None;
+            self.state.dir.set_search_filter(None);
+            self.mark_dirty();
+            return;
+        }
+        if self.state.is_trash() {
+            self.state.search.loading = false;
+            self.state.search.error = Some("Search is not available in Trash".to_string());
+            self.mark_dirty();
+            return;
+        }
+        self.search_request_seq = self.search_request_seq.wrapping_add(1).max(1);
+        let id = self.search_request_seq;
+        self.state.search.request_id = id;
+        self.state.search.loading = true;
+        self.state.search.error = None;
+        if let Err(err) = self.search_client.request(
+            id,
+            self.state.dir.generation,
+            self.state.dir.path.clone(),
+            query,
+            self.state.show_hidden,
+        ) {
+            self.state.search.loading = false;
+            self.state.search.error = Some(err.clone());
+            self.state.set_transient(
+                format!("Search unavailable: {err}"),
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+        }
+        self.mark_dirty();
+    }
+
+    fn handle_search_key(&mut self, event: &KeyEvent) -> bool {
+        if !self.state.search.active {
+            return false;
+        }
+        let ctrl = self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) if !event.repeat => {
+                self.close_search();
+                true
+            }
+            Key::Named(NamedKey::Backspace) if !ctrl && !alt => {
+                self.state.search_query.pop();
+                self.request_search();
+                true
+            }
+            Key::Character(text) if !ctrl && !alt => {
+                let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                if !clean.is_empty() {
+                    if self.state.search_query.chars().count() < MAX_QUERY_CHARS {
+                        self.state.search_query.push_str(&clean);
+                    }
+                    self.request_search();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn new_tab(&mut self) {
+        let path = if self.state.is_trash() {
+            self.state.home.clone()
+        } else {
+            self.state.dir.path.clone()
+        };
+        self.state.open_tab(path, false);
+        self.state.bump_ui_revision();
+        self.scan_after_tab_load();
+        self.persist_session();
+        self.mark_dirty();
+    }
+
+    fn duplicate_current_tab(&mut self) {
+        self.state.open_tab(PathBuf::new(), true);
+        self.state.bump_ui_revision();
+        self.scan_after_tab_load();
+        self.persist_session();
+        self.mark_dirty();
+    }
+
+    fn switch_tab_index(&mut self, index: usize) {
+        if self.state.switch_tab(index).is_some() {
+            self.state.bump_ui_revision();
+            self.scan_after_tab_load();
+            self.persist_session();
+            self.mark_dirty();
+        }
+    }
+
+    fn cycle_tab(&mut self, delta: isize) {
+        let n = self.state.tabs.len();
+        if n <= 1 {
+            return;
+        }
+        let current = self.state.active_tab.min(n - 1) as isize;
+        let next = (current + delta).rem_euclid(n as isize) as usize;
+        self.switch_tab_index(next);
+    }
+
+    /// Close a tab; returns true when the last tab was closed and the window
+    /// should exit.
+    fn close_tab_index(&mut self, index: usize, event_loop: &dyn ActiveEventLoop) -> bool {
+        if self.state.tabs.len() <= 1 {
+            self.persist_session();
+            event_loop.exit();
+            return true;
+        }
+        if self.state.close_tab(index).is_some() {
+            self.scan_after_tab_load();
+        }
+        self.state.bump_ui_revision();
+        self.persist_session();
+        self.mark_dirty();
+        false
+    }
+
+    fn reopen_closed_tab(&mut self) {
+        if self.state.reopen_closed_tab().is_some() {
+            self.state.bump_ui_revision();
+            self.scan_after_tab_load();
+            self.persist_session();
+            self.mark_dirty();
+        } else {
+            self.state.set_transient(
+                "No closed tabs to reopen",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+        }
+    }
+
+    fn refresh_bookmarks(&mut self) {
+        self.state.bookmarks.refresh_availability();
+        self.state.bump_ui_revision();
+    }
+
+    fn save_bookmarks(&mut self) {
+        if let Err(err) = self.state.bookmarks.save() {
+            self.state.set_transient(
+                format!("Could not save bookmarks: {err}"),
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+        }
+        self.state.bump_ui_revision();
+    }
+
+    fn add_bookmark_path(&mut self, path: PathBuf, label: String) {
+        match self.state.bookmarks.add(&label, path) {
+            Ok(_) => {
+                self.save_bookmarks();
+                self.state.set_transient(
+                    format!("Bookmarked {label}"),
+                    Duration::from_secs(2),
+                    Instant::now(),
+                );
+            }
+            Err(err) => {
+                self.state.set_transient(
+                    format!("Bookmark not added: {err}"),
+                    Duration::from_secs(3),
+                    Instant::now(),
+                );
+            }
+        }
+        self.state.menu = None;
+        self.mark_dirty();
+    }
+
+    fn add_bookmark_current(&mut self) {
+        if self.state.is_trash() {
+            return;
+        }
+        let path = self.state.dir.path.clone();
+        let label = if path == self.state.home {
+            "Home".to_string()
+        } else if let Some(name) = path.file_name() {
+            crate::fs::sanitize_os_str(name)
+        } else {
+            "Root".to_string()
+        };
+        self.add_bookmark_path(path, label);
+    }
+
+    fn rename_bookmark_dialog(&mut self, index: usize) {
+        let Some(bookmark) = self.state.bookmarks.list().get(index).cloned() else {
+            return;
+        };
+        self.state.dialog = Some(DialogState {
+            kind: DialogKind::BookmarkName {
+                id: bookmark.id,
+                name: PathEdit::new(bookmark.label),
+            },
+            error: None,
+            focus_button: 0,
+        });
+        self.state.menu = None;
+        self.state.path_edit = None;
+        self.mark_dirty();
+    }
+
+    fn remove_bookmark(&mut self, index: usize) {
+        let Some(bookmark) = self.state.bookmarks.list().get(index).cloned() else {
+            return;
+        };
+        if self.state.bookmarks.remove(bookmark.id) {
+            self.save_bookmarks();
+            self.state.set_transient(
+                format!("Removed bookmark {}", bookmark.label),
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+        }
+        self.state.menu = None;
+        self.mark_dirty();
+    }
+
+    fn move_bookmark(&mut self, index: usize, up: bool) {
+        let Some(bookmark) = self.state.bookmarks.list().get(index).cloned() else {
+            return;
+        };
+        let changed = if up {
+            self.state.bookmarks.move_up(bookmark.id)
+        } else {
+            self.state.bookmarks.move_down(bookmark.id)
+        };
+        if changed {
+            self.save_bookmarks();
+        }
+        self.state.menu = None;
+        self.mark_dirty();
+    }
+
+    fn activate_bookmark(&mut self, index: usize) {
+        let Some(bookmark) = self.state.bookmarks.list().get(index).cloned() else {
+            return;
+        };
+        if !bookmark.available {
+            self.state.set_transient(
+                format!(
+                    "Bookmark location unavailable: {}",
+                    display_path(&bookmark.path, Some(&self.state.home))
+                ),
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        self.navigate_to(bookmark.path, true, true);
+    }
+
+    fn remove_recent(&mut self, index: usize) {
+        if index < self.state.recent.len() {
+            self.state.recent.remove(index);
+            self.state.bump_ui_revision();
+            self.persist_session();
+            self.mark_dirty();
+        }
+        self.state.menu = None;
+    }
+
+    fn activate_recent(&mut self, index: usize) {
+        let Some(path) = self.state.recent.get(index).cloned() else {
+            return;
+        };
+        self.navigate_to(path, true, true);
+    }
+
+    fn refresh_devices(&mut self) {
+        self.device_request_seq = if self.device_request_seq == 0 {
+            1
+        } else {
+            self.device_request_seq.wrapping_add(1).max(1)
+        };
+        let id = self.device_request_seq;
+        self.state.devices.loading = true;
+        self.state.devices.error = None;
+        self.state.devices.request_id = id;
+        if let Err(err) = self.devices_client.refresh(id) {
+            self.state.devices.loading = false;
+            self.state.devices.error = Some(err);
+        }
+        self.state.bump_ui_revision();
+        self.mark_dirty();
+    }
+
+    fn request_device_action(&mut self, index: usize, kind: DeviceActionKind) {
+        let Some(device) = self.state.devices.devices.get(index).cloned() else {
+            return;
+        };
+        if matches!(kind, DeviceActionKind::Unmount | DeviceActionKind::Eject)
+            && !crate::state::can_eject_device(&self.state)
+        {
+            self.state.set_transient(
+                "Wait for active ZET Files operations to finish before unmounting or ejecting",
+                Duration::from_secs(4),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        self.device_request_seq = if self.device_request_seq == 0 {
+            1
+        } else {
+            self.device_request_seq.wrapping_add(1).max(1)
+        };
+        let id = self.device_request_seq;
+        self.state.devices.action_pending = Some(id);
+        self.state.menu = None;
+        if let Err(err) =
+            self.devices_client
+                .action(id, kind, device.device.clone(), device.mount_point.clone())
+        {
+            self.state.devices.action_pending = None;
+            self.state.devices.error = Some(err.clone());
+            self.state.set_transient(
+                format!("{} not started: {err}", kind.verb()),
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+        }
+        self.mark_dirty();
+    }
+
+    fn activate_device(&mut self, index: usize) {
+        let Some(device) = self.state.devices.devices.get(index).cloned() else {
+            return;
+        };
+        if device.is_mounted {
+            if let Some(mount) = device.mount_point {
+                self.navigate_to(mount, true, true);
+            }
+        } else {
+            self.request_device_action(index, DeviceActionKind::Mount);
+        }
+    }
+
+    fn open_default_path(&mut self, path: PathBuf) {
+        self.open_request_seq = self.open_request_seq.wrapping_add(1).max(1);
+        let id = self.open_request_seq;
+        if let Err(err) = self.open_client.open_default(id, path.clone()) {
+            self.state.set_transient(
+                format!(
+                    "Could not open {}: {err}",
+                    crate::fs::sanitize_os_str(path.as_os_str())
+                ),
+                Duration::from_secs(4),
+                Instant::now(),
+            );
+        }
+        self.state.menu = None;
+        self.mark_dirty();
+    }
+
+    fn open_with_dialog(&mut self, path: PathBuf) {
+        self.open_request_seq = self.open_request_seq.wrapping_add(1).max(1);
+        let id = self.open_request_seq;
+        self.state.open_with = Some(OpenWithUi {
+            path: path.clone(),
+            request_id: id,
+            mime: None,
+            apps: Vec::new(),
+            selected: 0,
+            loading: true,
+            error: None,
+        });
+        self.state.menu = None;
+        self.state.path_edit = None;
+        if let Err(err) = self.open_client.list_apps(id, path)
+            && let Some(ow) = self.state.open_with.as_mut()
+        {
+            ow.loading = false;
+            ow.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn close_open_with(&mut self) {
+        if self.state.open_with.take().is_some() {
+            self.mark_dirty();
+        }
+    }
+
+    fn launch_open_with(&mut self) {
+        let Some(ow) = self.state.open_with.clone() else {
+            return;
+        };
+        if ow.loading {
+            return;
+        }
+        let Some(app) = ow.apps.get(ow.selected).cloned() else {
+            return;
+        };
+        self.state.open_with = None;
+        self.open_request_seq = self.open_request_seq.wrapping_add(1).max(1);
+        let id = self.open_request_seq;
+        if let Err(err) = self.open_client.open_with(id, ow.path, app) {
+            self.state.set_transient(
+                format!("Could not launch application: {err}"),
+                Duration::from_secs(4),
+                Instant::now(),
+            );
+        }
+        self.mark_dirty();
+    }
+
+    fn open_properties_path(&mut self, path: PathBuf) {
+        self.properties_request_seq = self.properties_request_seq.wrapping_add(1).max(1);
+        let id = self.properties_request_seq;
+        self.state.properties = Some(PropertiesUi {
+            path: path.clone(),
+            request_id: id,
+            data: None,
+            loading: true,
+            error: None,
+        });
+        self.state.menu = None;
+        self.state.path_edit = None;
+        if let Err(err) = self.properties_client.inspect(id, path)
+            && let Some(props) = self.state.properties.as_mut()
+        {
+            props.loading = false;
+            props.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn open_properties_selected(&mut self) {
+        if self.state.is_trash() {
+            self.state.set_transient(
+                "Restore a trashed item before opening properties",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let path = self
+            .state
+            .dir
+            .selected_entry()
+            .map(|entry| entry.path_in(&self.state.dir.path))
+            .unwrap_or_else(|| self.state.dir.path.clone());
+        self.open_properties_path(path);
+    }
+
+    fn close_properties(&mut self) {
+        if self.state.properties.take().is_some() {
+            self.properties_client.cancel();
+            self.mark_dirty();
+        }
+    }
+
+    fn open_archive_browser(&mut self, path: PathBuf) {
+        if crate::ops::archive::kind_from_extension(&path).is_none() {
+            self.state.set_transient(
+                format!(
+                    "Unsupported archive format: {} (supported: .tar, .tar.gz/.tgz, .zip)",
+                    crate::fs::sanitize_os_str(path.as_os_str())
+                ),
+                Duration::from_secs(4),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let destination = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.state.dir.path.clone());
+        self.archive_request_seq = self.archive_request_seq.wrapping_add(1).max(1);
+        let id = self.archive_request_seq;
+        self.state.archive_browser = Some(ArchiveUi {
+            path: path.clone(),
+            request_id: id,
+            destination: destination.clone(),
+            kind: None,
+            entries: Vec::new(),
+            selected: HashSet::new(),
+            cursor: 0,
+            scroll: 0,
+            button_focus: None,
+            loading: true,
+            error: None,
+        });
+        self.state.menu = None;
+        self.state.path_edit = None;
+        if let Err(err) = self.archive_client.list(id, path, destination)
+            && let Some(archive) = self.state.archive_browser.as_mut()
+        {
+            archive.loading = false;
+            archive.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn close_archive_browser(&mut self) {
+        if self.state.archive_browser.take().is_some() {
+            self.archive_client.cancel();
+            self.mark_dirty();
+        }
+    }
+
+    fn archive_move_cursor(&mut self, delta: isize, page: Option<usize>) {
+        let Some(archive) = self.state.archive_browser.as_mut() else {
+            return;
+        };
+        if archive.entries.is_empty() {
+            return;
+        }
+        let len = archive.entries.len();
+        let step = page.unwrap_or(1) as isize;
+        archive.cursor = if let Some(page) = page {
+            if delta < 0 {
+                archive.cursor.saturating_sub(page)
+            } else {
+                (archive.cursor + page).min(len - 1)
+            }
+        } else {
+            (archive.cursor as isize + delta).clamp(0, len as isize - 1) as usize
+        };
+        let _ = step;
+        if archive.cursor < archive.scroll {
+            archive.scroll = archive.cursor;
+        } else if archive.cursor >= archive.scroll + 10 {
+            archive.scroll = archive.cursor.saturating_sub(9);
+        }
+        self.mark_dirty();
+    }
+
+    fn toggle_archive_entry(&mut self) {
+        let Some(archive) = self.state.archive_browser.as_ref() else {
+            return;
+        };
+        let Some(entry) = archive.entries.get(archive.cursor) else {
+            return;
+        };
+        if let Some(reason) = &entry.unsafe_reason {
+            let msg = format!("Unsafe archive entry cannot be extracted: {reason}");
+            if let Some(archive) = self.state.archive_browser.as_mut() {
+                archive.error = Some(msg);
+            }
+            self.mark_dirty();
+            return;
+        }
+        let idx = entry.index;
+        if let Some(archive) = self.state.archive_browser.as_mut() {
+            if archive.selected.contains(&idx) {
+                archive.selected.remove(&idx);
+            } else {
+                archive.selected.insert(idx);
+            }
+        }
+        self.mark_dirty();
+    }
+
+    fn select_all_archive_entries(&mut self) {
+        if let Some(archive) = self.state.archive_browser.as_mut() {
+            let safe: Vec<usize> = archive
+                .entries
+                .iter()
+                .filter(|e| e.is_extractable())
+                .map(|e| e.index)
+                .collect();
+            if archive.selected.len() == safe.len() {
+                archive.selected.clear();
+            } else {
+                archive.selected = safe.into_iter().collect();
+            }
+        }
+        self.mark_dirty();
+    }
+
+    fn submit_archive_extract(&mut self, selected_only: bool) {
+        let Some(archive) = self.state.archive_browser.clone() else {
+            return;
+        };
+        if archive.loading {
+            return;
+        }
+        if let Some(err) = &archive.error {
+            self.state.set_transient(
+                format!("Extraction unavailable: {err}"),
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        if archive.entries.is_empty() {
+            self.state.set_transient(
+                "Archive contains no entries to extract",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let selection = if selected_only {
+            let mut names = Vec::new();
+            for entry in &archive.entries {
+                if archive.selected.contains(&entry.index) {
+                    if let Some(reason) = &entry.unsafe_reason {
+                        self.state.set_transient(
+                            format!("Cannot extract unsafe entry: {reason}"),
+                            Duration::from_secs(3),
+                            Instant::now(),
+                        );
+                        self.mark_dirty();
+                        return;
+                    }
+                    names.push(entry.name.clone());
+                }
+            }
+            if names.is_empty() {
+                self.state.set_transient(
+                    "Select archive entries to extract first",
+                    Duration::from_secs(2),
+                    Instant::now(),
+                );
+                self.mark_dirty();
+                return;
+            }
+            Some(names)
+        } else {
+            if let Some(entry) = archive
+                .entries
+                .iter()
+                .find(|entry| entry.unsafe_reason.is_some())
+            {
+                self.state.set_transient(
+                    format!(
+                        "Cannot extract whole archive: {} ({})",
+                        entry.display_name(),
+                        entry.unsafe_reason.as_deref().unwrap_or("unsafe entry")
+                    ),
+                    Duration::from_secs(4),
+                    Instant::now(),
+                );
+                self.mark_dirty();
+                return;
+            }
+            None
+        };
+        self.close_archive_browser();
+        let req = OperationRequest::extract_archive(archive.path, archive.destination, selection);
+        self.submit_op(req);
+    }
+
     fn view_columns(&self) -> usize {
         if self.state.view == ViewMode::Grid {
             self.layout.grid_cols.max(1)
@@ -505,6 +1369,7 @@ impl App {
         self.state.menu = None;
         self.reveal_primary_next = true;
         self.save_prefs();
+        self.persist_session();
         self.mark_dirty();
     }
 
@@ -513,11 +1378,18 @@ impl App {
         self.state.set_show_hidden(show);
         self.state.menu = None;
         self.reveal_primary_next = true;
+        if self.state.search.active {
+            self.request_search();
+        }
         self.save_prefs();
+        self.persist_session();
         self.mark_dirty();
     }
 
     fn begin_path_edit(&mut self) {
+        if self.state.search.active {
+            self.clear_search_state();
+        }
         let path = if self.state.is_trash() {
             self.state
                 .back
@@ -529,7 +1401,11 @@ impl App {
         } else {
             self.state.dir.path.clone()
         };
-        self.state.path_edit = Some(PathEdit::for_path(&path));
+        let mut edit = PathEdit::for_path(&path);
+        // Standard "go to location" behavior: typing immediately replaces the
+        // current path instead of appending to it.
+        edit.select_all();
+        self.state.path_edit = Some(edit);
         self.state.menu = None;
         self.mark_dirty();
     }
@@ -603,6 +1479,9 @@ impl App {
             self.refresh_dir_only();
             return;
         }
+        if self.state.search.active || !self.state.search_query.is_empty() {
+            self.clear_search_state();
+        }
         if push_history {
             if self.state.back.len() >= 256 {
                 self.state.back.remove(0);
@@ -611,7 +1490,7 @@ impl App {
             self.state.forward.clear();
         }
         let sort = self.state.dir.sort;
-        let generation = self.state.dir.generation + 1;
+        let generation = self.state.next_generation();
         let mut new_dir = DirState::new(path.clone());
         new_dir.generation = generation;
         new_dir.sort = sort;
@@ -636,11 +1515,17 @@ impl App {
         self.complete_at = None;
         self.scan_complete_seen = false;
         self.scan_outcome_failed = false;
-        self.scans.request(generation, path, sort);
+        self.scans.request(generation, path.clone(), sort);
+        self.state.record_recent(&path);
+        self.state.bump_ui_revision();
+        self.persist_session();
         self.mark_dirty();
     }
 
     fn enter_trash(&mut self, push_history: bool, close_drawers: bool) {
+        if self.state.search.active || !self.state.search_query.is_empty() {
+            self.clear_search_state();
+        }
         if !self.state.is_trash() && push_history {
             if self.state.back.len() >= 256 {
                 self.state.back.remove(0);
@@ -648,7 +1533,7 @@ impl App {
             self.state.back.push(self.state.dir.path.clone());
             self.state.forward.clear();
         }
-        let generation = self.state.dir.generation.wrapping_add(1);
+        let generation = self.state.next_generation();
         let sort = self.state.dir.sort;
         let mut dir = DirState::new(trash_view_path());
         dir.generation = generation;
@@ -668,6 +1553,8 @@ impl App {
                 self.state.focus = FocusRegion::List;
             }
         }
+        self.state.bump_ui_revision();
+        self.persist_session();
         self.request_trash_list();
     }
 
@@ -732,7 +1619,7 @@ impl App {
             self.request_trash_list();
             return;
         }
-        let generation = self.state.dir.generation + 1;
+        let generation = self.state.next_generation();
         self.state.dir.generation = generation;
         self.state.dir.begin_refresh();
         let path = self.state.dir.path.clone();
@@ -768,6 +1655,8 @@ impl App {
 
     fn refresh_all(&mut self) {
         self.reload_theme();
+        self.refresh_bookmarks();
+        self.refresh_devices();
         self.refresh_dir_only();
     }
 
@@ -786,16 +1675,13 @@ impl App {
             self.mark_dirty();
             return;
         }
+        let path = self.state.dir.path.join(&name);
         if kind == EntryKind::Directory {
-            let path = self.state.dir.path.join(&name);
             self.navigate_to(path, true, true);
+        } else if crate::ops::archive::kind_from_extension(Path::new(&name)).is_some() {
+            self.open_archive_browser(path);
         } else {
-            self.state.set_transient(
-                "Files are not opened in this build — folders open only",
-                Duration::from_secs(3),
-                Instant::now(),
-            );
-            self.mark_dirty();
+            self.open_default_path(path);
         }
     }
 
@@ -982,22 +1868,19 @@ impl App {
         let Some(area) = self.layout.rail_area else {
             return;
         };
-        let split = self
-            .state
-            .places
-            .iter()
-            .position(|p| p.id == crate::fs::places::PlaceId::FileSystem)
-            .unwrap_or(self.state.places.len());
-        let cursor = self
-            .state
-            .rail_cursor
-            .min(self.state.places.len().saturating_sub(1));
-        let row_top = if cursor < split {
-            cursor as f32 * 38.0
-        } else {
-            split as f32 * 38.0 + 14.0 + 26.0 + (cursor - split) as f32 * 38.0
+        let entries = rail_entries(&self.state);
+        if entries.is_empty() {
+            return;
+        }
+        self.state.rail_cursor = self.state.rail_cursor.min(entries.len() - 1);
+        let Some(row_top) = rail_entry_row_top(&self.state, self.state.rail_cursor) else {
+            return;
         };
-        let row_bottom = row_top + 38.0;
+        let row_h = match entries[self.state.rail_cursor] {
+            RailEntry::Device(_) => 50.0,
+            _ => 34.0,
+        };
+        let row_bottom = row_top + row_h;
         if row_top < self.state.rail_scroll {
             self.state.rail_scroll = row_top;
         } else if row_bottom > self.state.rail_scroll + area.h {
@@ -1007,13 +1890,15 @@ impl App {
             .state
             .rail_scroll
             .clamp(0.0, self.layout.rail_max_scroll());
+        let _ = (rail_row_height, rail_rows);
     }
 
     fn move_rail_cursor(&mut self, delta: isize) {
-        if self.state.places.is_empty() {
+        let len = rail_entries(&self.state).len();
+        if len == 0 {
             return;
         }
-        let max = self.state.places.len() as isize - 1;
+        let max = len as isize - 1;
         let next = (self.state.rail_cursor as isize + delta).clamp(0, max) as usize;
         self.state.rail_cursor = next;
         self.ensure_rail_cursor_visible();
@@ -1176,6 +2061,24 @@ impl App {
                 let req = OperationRequest::rename(source.clone(), os_name);
                 self.state.dialog = None;
                 self.submit_op(req);
+            }
+            DialogKind::BookmarkName { id, name } => {
+                if let Err(err) = crate::bookmarks::Bookmarks::validate_label(&name.text) {
+                    set_error(self, err);
+                    return;
+                }
+                if let Err(err) = self.state.bookmarks.rename(*id, &name.text) {
+                    set_error(self, err);
+                    return;
+                }
+                self.state.dialog = None;
+                self.save_bookmarks();
+                self.state.set_transient(
+                    "Bookmark renamed",
+                    Duration::from_secs(2),
+                    Instant::now(),
+                );
+                self.mark_dirty();
             }
         }
     }
@@ -1704,12 +2607,340 @@ impl App {
             }
             return true;
         }
+        if self.state.open_with.is_some() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) if !event.repeat => self.close_open_with(),
+                Key::Named(NamedKey::ArrowUp) => {
+                    if let Some(ow) = self.state.open_with.as_mut()
+                        && !ow.apps.is_empty()
+                    {
+                        ow.selected = ow.selected.saturating_sub(1);
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    if let Some(ow) = self.state.open_with.as_mut()
+                        && !ow.apps.is_empty()
+                    {
+                        ow.selected = (ow.selected + 1).min(ow.apps.len() - 1);
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Home) => {
+                    if let Some(ow) = self.state.open_with.as_mut() {
+                        ow.selected = 0;
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::End) => {
+                    if let Some(ow) = self.state.open_with.as_mut()
+                        && !ow.apps.is_empty()
+                    {
+                        ow.selected = ow.apps.len() - 1;
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Enter) if !event.repeat => self.launch_open_with(),
+                _ => {}
+            }
+            return true;
+        }
+        if self.state.properties.is_some() {
+            if matches!(
+                &event.logical_key,
+                Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Enter)
+            ) && !event.repeat
+            {
+                self.close_properties();
+            }
+            return true;
+        }
+        if self.state.archive_browser.is_some() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) if !event.repeat => self.close_archive_browser(),
+                Key::Named(NamedKey::ArrowUp) => self.archive_move_cursor(-1, None),
+                Key::Named(NamedKey::ArrowDown) => self.archive_move_cursor(1, None),
+                Key::Named(NamedKey::PageUp) => self.archive_move_cursor(-1, Some(10)),
+                Key::Named(NamedKey::PageDown) => self.archive_move_cursor(1, Some(10)),
+                Key::Named(NamedKey::Home) => {
+                    if let Some(archive) = self.state.archive_browser.as_mut() {
+                        archive.cursor = 0;
+                        archive.scroll = 0;
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::End) => {
+                    if let Some(archive) = self.state.archive_browser.as_mut()
+                        && !archive.entries.is_empty()
+                    {
+                        archive.cursor = archive.entries.len() - 1;
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Tab) if !event.repeat => {
+                    if let Some(archive) = self.state.archive_browser.as_mut() {
+                        let next = if self.modifiers.shift_key() {
+                            match archive.button_focus {
+                                None | Some(0) => 2,
+                                Some(n) => n - 1,
+                            }
+                        } else {
+                            match archive.button_focus {
+                                None | Some(2) => 0,
+                                Some(n) => n + 1,
+                            }
+                        };
+                        archive.button_focus = Some(next);
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Enter) if !event.repeat => {
+                    let focus = self
+                        .state
+                        .archive_browser
+                        .as_ref()
+                        .and_then(|a| a.button_focus);
+                    match focus {
+                        Some(0) => self.submit_archive_extract(false),
+                        Some(1) => self.submit_archive_extract(true),
+                        Some(_) => self.close_archive_browser(),
+                        None => self.toggle_archive_entry(),
+                    }
+                }
+                Key::Character(t) if t == " " && !event.repeat => {
+                    self.toggle_archive_entry();
+                }
+                Key::Character(t)
+                    if self.modifiers.control_key() && t.eq_ignore_ascii_case("a") =>
+                {
+                    self.select_all_archive_entries();
+                }
+                _ => {}
+            }
+            return true;
+        }
         false
     }
 
     // -----------------------------------------------------------------
     // Scan messages
     // -----------------------------------------------------------------
+
+    fn process_async_events(&mut self) -> bool {
+        let mut changed = false;
+        let now = Instant::now();
+
+        self.search_client.begin_drain();
+        while let Some(result) = self.search_client.try_recv() {
+            if result.request_id != self.state.search.request_id
+                || result.generation != self.state.dir.generation
+                || result.path != self.state.dir.path
+                || result.query != self.state.search_query
+            {
+                continue;
+            }
+            changed = true;
+            self.state.search.loading = false;
+            if let Some(err) = result.error {
+                self.state.search.error = Some(err);
+                self.state.search.matches = None;
+                self.state.dir.set_search_filter(None);
+            } else if let Some(matches) = result.matches {
+                let count = matches.len();
+                self.state.search.matches = Some(count);
+                self.state.search.error = None;
+                self.state.dir.set_search_filter(Some(matches));
+            } else {
+                self.state.search.matches = None;
+                self.state.search.error = None;
+                self.state.dir.set_search_filter(None);
+            }
+        }
+
+        let display_item = |path: &Path| -> String {
+            path.file_name()
+                .map(crate::fs::sanitize_os_str)
+                .unwrap_or_else(|| crate::fs::sanitize_os_str(path.as_os_str()))
+        };
+
+        self.open_client.begin_drain();
+        while let Some(event) = self.open_client.try_recv() {
+            changed = true;
+            match event {
+                OpenEvent::Opened {
+                    path: _, app_name, ..
+                } => {
+                    self.state.set_transient(
+                        format!("Opened with {app_name}"),
+                        Duration::from_secs(3),
+                        now,
+                    );
+                }
+                OpenEvent::NoAssociation { path, mime, .. } => {
+                    self.state.set_transient(
+                        format!("No default application for {mime}; choose Open With…"),
+                        Duration::from_secs(3),
+                        now,
+                    );
+                    self.open_with_dialog(path);
+                }
+                OpenEvent::Failed { path, error, .. } => {
+                    self.state.set_transient(
+                        format!("Could not open {}: {error}", display_item(&path)),
+                        Duration::from_secs(5),
+                        now,
+                    );
+                }
+                OpenEvent::Apps {
+                    request_id,
+                    path,
+                    mime,
+                    result,
+                } => {
+                    if let Some(ow) = self.state.open_with.as_mut()
+                        && ow.request_id == request_id
+                        && ow.path == path
+                    {
+                        ow.loading = false;
+                        match result {
+                            Ok(apps) => {
+                                ow.mime = Some(mime);
+                                ow.apps = apps;
+                                ow.selected = 0;
+                                ow.error = None;
+                            }
+                            Err(err) => {
+                                ow.error = Some(err);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.properties_client.begin_drain();
+        while let Some(event) = self.properties_client.try_recv() {
+            match event {
+                PropertiesEvent::Basic {
+                    request_id,
+                    path,
+                    result,
+                } => {
+                    if let Some(props) = self.state.properties.as_mut()
+                        && props.request_id == request_id
+                        && props.path == path
+                    {
+                        changed = true;
+                        props.loading = false;
+                        match result {
+                            Ok(data) => {
+                                props.data = Some(data);
+                                props.error = None;
+                            }
+                            Err(err) => {
+                                props.error = Some(err);
+                            }
+                        }
+                    }
+                }
+                PropertiesEvent::Sized {
+                    request_id,
+                    path,
+                    state,
+                } => {
+                    if let Some(props) = self.state.properties.as_mut()
+                        && props.request_id == request_id
+                        && props.path == path
+                        && let Some(data) = props.data.as_mut()
+                    {
+                        changed = true;
+                        data.dir_size = state;
+                    }
+                }
+            }
+        }
+
+        self.archive_client.begin_drain();
+        while let Some(ArchiveClientEvent::Listed {
+            request_id,
+            path,
+            destination,
+            result,
+        }) = self.archive_client.try_recv()
+        {
+            if let Some(archive) = self.state.archive_browser.as_mut()
+                && archive.request_id == request_id
+                && archive.path == path
+                && archive.destination == destination
+            {
+                changed = true;
+                archive.loading = false;
+                match result {
+                    Ok((kind, entries)) => {
+                        archive.kind = Some(kind);
+                        archive.entries = entries;
+                        archive.selected.clear();
+                        archive.cursor = 0;
+                        archive.scroll = 0;
+                        archive.button_focus = None;
+                        archive.error = None;
+                    }
+                    Err(err) => {
+                        archive.error = Some(err);
+                    }
+                }
+            }
+        }
+
+        self.devices_client.begin_drain();
+        while let Some(event) = self.devices_client.try_recv() {
+            match event {
+                DeviceEvent::List {
+                    request_id,
+                    devices,
+                } => {
+                    if request_id == self.state.devices.request_id {
+                        changed = true;
+                        self.state.devices.loading = false;
+                        self.state.devices.devices = devices;
+                        self.state.devices.error = None;
+                        self.state.bump_ui_revision();
+                    }
+                }
+                DeviceEvent::ActionResult {
+                    request_id,
+                    kind,
+                    device,
+                    result,
+                } => {
+                    changed = true;
+                    if self.state.devices.action_pending == Some(request_id) {
+                        self.state.devices.action_pending = None;
+                    }
+                    let name = display_item(&device);
+                    match result {
+                        Ok(msg) => {
+                            self.state.set_transient(
+                                format!("{} {name}: {msg}", kind.verb()),
+                                Duration::from_secs(4),
+                                now,
+                            );
+                        }
+                        Err(err) => {
+                            self.state.devices.error = Some(err.clone());
+                            self.state.set_transient(
+                                format!("{} {name} failed: {err}", kind.verb()),
+                                Duration::from_secs(5),
+                                now,
+                            );
+                        }
+                    }
+                    self.refresh_devices();
+                }
+            }
+        }
+        changed
+    }
 
     fn process_wakeups(&mut self, event_loop: &dyn ActiveEventLoop) {
         // Accessibility actions queued from another thread.
@@ -1735,6 +2966,9 @@ impl App {
             self.handle_scan_message(event_loop, message);
         }
         if self.process_op_events() {
+            received += 1;
+        }
+        if self.process_async_events() {
             received += 1;
         }
         if received > 0 {
@@ -1851,6 +3085,9 @@ impl App {
                 }
                 self.reveal_primary_next =
                     self.state.dir.primary_pos.is_some() || self.state.dir.pending_select.is_some();
+                if self.state.search.active && !self.state.search_query.trim().is_empty() {
+                    self.request_search();
+                }
                 self.frame_dirty = true;
                 // A dropped regular file lands on NotADirectory: open its
                 // parent folder and select the file, all without UI-thread IO.
@@ -1978,6 +3215,15 @@ impl App {
                 self.state.drag_pending = None;
                 self.state.last_click = None;
                 self.open_context_menu(x, y, MenuTarget::Entry(name));
+            }
+            Some(Target::Bookmark(index)) => {
+                self.open_context_menu(x, y, MenuTarget::Bookmark(index));
+            }
+            Some(Target::Recent(index)) => {
+                self.open_context_menu(x, y, MenuTarget::Recent(index));
+            }
+            Some(Target::Device(index)) => {
+                self.open_context_menu(x, y, MenuTarget::Device(index));
             }
             None if self.layout.list_area.contains(x, y)
                 && !self.layout.rail_overlay
@@ -2123,6 +3369,127 @@ impl App {
                 self.state.menu = None;
                 self.restore_trash_selection();
             }
+            MenuAction::Open => match target {
+                MenuTarget::Entry(name) => {
+                    if let Some(pos) = self.state.dir.visible_pos_of_name(name)
+                        && let Some(entry) = self.state.dir.visible_entry(pos)
+                    {
+                        let kind = entry.kind;
+                        let path = entry.path_in(&self.state.dir.path);
+                        if kind == EntryKind::Directory {
+                            self.navigate_to(path, true, true);
+                        } else if crate::ops::archive::kind_from_extension(Path::new(name))
+                            .is_some()
+                        {
+                            self.open_archive_browser(path);
+                        } else {
+                            self.open_default_path(path);
+                        }
+                    }
+                }
+                MenuTarget::Bookmark(index) => self.activate_bookmark(*index),
+                MenuTarget::Recent(index) => self.activate_recent(*index),
+                MenuTarget::Device(index) => self.activate_device(*index),
+                MenuTarget::Empty => {}
+            },
+            MenuAction::OpenWith => {
+                if let MenuTarget::Entry(name) = target
+                    && let Some(pos) = self.state.dir.visible_pos_of_name(name)
+                    && let Some(entry) = self.state.dir.visible_entry(pos)
+                {
+                    let path = entry.path_in(&self.state.dir.path);
+                    self.open_with_dialog(path);
+                }
+            }
+            MenuAction::Properties => match target {
+                MenuTarget::Entry(name) => {
+                    let path = self.state.dir.path.join(name);
+                    self.open_properties_path(path);
+                }
+                MenuTarget::Empty => {
+                    let path = self.state.dir.path.clone();
+                    self.open_properties_path(path);
+                }
+                MenuTarget::Bookmark(index) => {
+                    if let Some(b) = self.state.bookmarks.list().get(*index) {
+                        self.open_properties_path(b.path.clone());
+                    }
+                }
+                MenuTarget::Recent(index) => {
+                    if let Some(p) = self.state.recent.get(*index) {
+                        self.open_properties_path(p.clone());
+                    }
+                }
+                MenuTarget::Device(_) => {}
+            },
+            MenuAction::BrowseArchive => {
+                if let MenuTarget::Entry(name) = target {
+                    let path = self.state.dir.path.join(name);
+                    self.open_archive_browser(path);
+                }
+            }
+            MenuAction::AddBookmark => match target {
+                MenuTarget::Entry(name) => {
+                    let path = self.state.dir.path.join(name);
+                    let label = crate::fs::sanitize_os_str(name);
+                    self.add_bookmark_path(path, label);
+                }
+                _ => self.add_bookmark_current(),
+            },
+            MenuAction::RemoveBookmark => {
+                if let MenuTarget::Bookmark(index) = target {
+                    self.remove_bookmark(*index);
+                }
+            }
+            MenuAction::RenameBookmark => {
+                if let MenuTarget::Bookmark(index) = target {
+                    self.rename_bookmark_dialog(*index);
+                }
+            }
+            MenuAction::BookmarkMoveUp => {
+                if let MenuTarget::Bookmark(index) = target {
+                    self.move_bookmark(*index, true);
+                }
+            }
+            MenuAction::BookmarkMoveDown => {
+                if let MenuTarget::Bookmark(index) = target {
+                    self.move_bookmark(*index, false);
+                }
+            }
+            MenuAction::RemoveRecent => {
+                if let MenuTarget::Recent(index) = target {
+                    self.remove_recent(*index);
+                }
+            }
+            MenuAction::DeviceMount => {
+                if let MenuTarget::Device(index) = target {
+                    self.request_device_action(*index, DeviceActionKind::Mount);
+                }
+            }
+            MenuAction::DeviceUnmount => {
+                if let MenuTarget::Device(index) = target {
+                    self.request_device_action(*index, DeviceActionKind::Unmount);
+                }
+            }
+            MenuAction::DeviceEject => {
+                if let MenuTarget::Device(index) = target {
+                    self.request_device_action(*index, DeviceActionKind::Eject);
+                }
+            }
+            MenuAction::Search => {
+                self.state.menu = None;
+                if !self.state.search.active {
+                    self.toggle_search();
+                }
+                self.mark_dirty();
+            }
+            MenuAction::NewTab => self.new_tab(),
+            MenuAction::DuplicateTab => self.duplicate_current_tab(),
+            MenuAction::CloseTab => {
+                let active = self.state.active_tab;
+                self.close_tab_index(active, event_loop);
+            }
+            MenuAction::ReopenTab => self.reopen_closed_tab(),
         }
     }
 
@@ -2173,6 +3540,60 @@ impl App {
         let ctrl = self.modifiers.control_key();
         let shift = self.modifiers.shift_key();
         match target {
+            Some(Target::SearchToggle) => self.toggle_search(),
+            Some(Target::SearchField) => {
+                self.state.focus = FocusRegion::List;
+                self.mark_dirty();
+            }
+            Some(Target::Tab(index)) => self.switch_tab_index(index),
+            Some(Target::TabClose(index)) => {
+                self.close_tab_index(index, event_loop);
+            }
+            Some(Target::TabNew) => self.new_tab(),
+            Some(Target::Bookmark(index)) => self.activate_bookmark(index),
+            Some(Target::Recent(index)) => self.activate_recent(index),
+            Some(Target::Device(index)) => self.activate_device(index),
+            Some(Target::PropertiesClose) => self.close_properties(),
+            Some(Target::OpenWithClose) => self.close_open_with(),
+            Some(Target::OpenWithItem(index)) => {
+                if let Some(ow) = self.state.open_with.as_mut()
+                    && index < ow.apps.len()
+                {
+                    ow.selected = index;
+                }
+                if is_double {
+                    self.launch_open_with();
+                } else {
+                    self.mark_dirty();
+                }
+            }
+            Some(Target::OpenWithButton(index)) => match index {
+                0 => self.launch_open_with(),
+                _ => self.close_open_with(),
+            },
+            Some(Target::ArchiveClose) => self.close_archive_browser(),
+            Some(Target::ArchiveItem(index)) => {
+                if let Some(archive) = self.state.archive_browser.as_mut()
+                    && index < archive.entries.len()
+                {
+                    archive.cursor = index;
+                }
+                self.toggle_archive_entry();
+            }
+            Some(Target::ArchiveButton(index)) => match index {
+                0 => self.submit_archive_extract(false),
+                1 => self.submit_archive_extract(true),
+                _ => self.close_archive_browser(),
+            },
+            Some(Target::CloseModal) => {
+                if self.state.open_with.is_some() {
+                    self.close_open_with();
+                } else if self.state.properties.is_some() {
+                    self.close_properties();
+                } else if self.state.archive_browser.is_some() {
+                    self.close_archive_browser();
+                }
+            }
             Some(Target::Back) => self.go_back(),
             Some(Target::Forward) => self.go_forward(),
             Some(Target::Up) => self.go_up(),
@@ -2223,14 +3644,13 @@ impl App {
                     } else if kind == EntryKind::Directory {
                         let path = self.state.dir.path.join(&name);
                         self.navigate_to(path, true, true);
-                    } else if let Some(entry) = self.state.dir.selected_entry() {
-                        let display = self.state.display_entry_name(entry);
-                        self.state.set_transient(
-                            format!("{display} — files are not opened in this build"),
-                            Duration::from_secs(3),
-                            now,
-                        );
-                        self.mark_dirty();
+                    } else {
+                        let path = self.state.dir.path.join(&name);
+                        if crate::ops::archive::kind_from_extension(Path::new(&name)).is_some() {
+                            self.open_archive_browser(path);
+                        } else {
+                            self.open_default_path(path);
+                        }
                     }
                     return;
                 }
@@ -2577,6 +3997,32 @@ impl App {
     }
 
     fn open_context_menu_for_keyboard(&mut self) {
+        if self.state.focus == FocusRegion::Rail
+            && self.focusable_rail()
+            && let Some(entry) = rail_entries(&self.state)
+                .get(self.state.rail_cursor)
+                .copied()
+        {
+            let target = match entry {
+                RailEntry::Place(_) => None,
+                RailEntry::Bookmark(index) => Some(MenuTarget::Bookmark(index)),
+                RailEntry::Recent(index) => Some(MenuTarget::Recent(index)),
+                RailEntry::Device(index) => Some(MenuTarget::Device(index)),
+            };
+            if let Some(target) = target {
+                let rail = self.layout.rail.unwrap_or(self.layout.content);
+                let anchor = (
+                    rail.x + rail.w * 0.5,
+                    (rail.y + 120.0 + self.state.rail_cursor as f32 * 30.0)
+                        .min(rail.bottom() - 20.0),
+                );
+                self.open_context_menu(anchor.0, anchor.1, target);
+                if let Some(menu) = self.state.menu.as_mut() {
+                    menu.hovered = Some(0);
+                }
+                return;
+            }
+        }
         if let Some(pos) = self.state.dir.primary_pos
             && let Some(entry) = self.state.dir.visible_entry(pos)
         {
@@ -2634,6 +4080,9 @@ impl App {
             self.mark_dirty();
         }
         if self.handle_path_edit_key(event_loop, &event) {
+            return;
+        }
+        if self.handle_search_key(&event) {
             return;
         }
         let mods = self.modifiers;
@@ -2732,7 +4181,7 @@ impl App {
             }
             Key::Named(NamedKey::End) => {
                 if rail_focus {
-                    self.state.rail_cursor = self.state.places.len().saturating_sub(1);
+                    self.state.rail_cursor = rail_entries(&self.state).len().saturating_sub(1);
                     self.ensure_rail_cursor_visible();
                     self.mark_dirty();
                 } else {
@@ -2748,10 +4197,19 @@ impl App {
                     }
                 }
             }
+            Key::Named(NamedKey::Enter) if alt && !repeat => {
+                self.open_properties_selected();
+            }
             Key::Named(NamedKey::Enter) if !repeat => {
                 if rail_focus {
                     let index = self.state.rail_cursor;
-                    self.activate_place(index, false);
+                    match rail_entries(&self.state).get(index).copied() {
+                        Some(RailEntry::Place(i)) => self.activate_place(i, false),
+                        Some(RailEntry::Bookmark(i)) => self.activate_bookmark(i),
+                        Some(RailEntry::Recent(i)) => self.activate_recent(i),
+                        Some(RailEntry::Device(i)) => self.activate_device(i),
+                        None => {}
+                    }
                 } else {
                     self.activate_selected();
                 }
@@ -2777,8 +4235,22 @@ impl App {
                     self.state.drag_pending = None;
                 }
             }
+            Key::Named(NamedKey::Tab) if ctrl && !repeat => {
+                self.cycle_tab(if shift { -1 } else { 1 });
+            }
             Key::Named(NamedKey::Tab) if !repeat => self.cycle_focus(shift),
             Key::Named(NamedKey::F5) if !repeat => self.refresh_all(),
+            Key::Character(text) if alt && !ctrl && !repeat => {
+                if let Some(ch) = text.chars().next()
+                    && let Some(digit) = ch.to_digit(10)
+                    && (1..=9).contains(&digit)
+                {
+                    let idx = (digit - 1) as usize;
+                    if idx < self.state.tabs.len() {
+                        self.switch_tab_index(idx);
+                    }
+                }
+            }
             Key::Character(text) if !ctrl && !alt && text == " " && !rail_focus => {
                 if let Some(pos) = self.state.dir.primary_pos {
                     self.state.dir.toggle_select(pos);
@@ -2806,6 +4278,15 @@ impl App {
                             self.state.focus = FocusRegion::List;
                             self.state.dir.select_all_visible();
                             self.mark_dirty();
+                        }
+                        'f' => self.toggle_search(),
+                        'd' if shift => self.duplicate_current_tab(),
+                        'd' => self.add_bookmark_current(),
+                        't' if shift => self.reopen_closed_tab(),
+                        't' => self.new_tab(),
+                        'w' => {
+                            let active = self.state.active_tab;
+                            self.close_tab_index(active, event_loop);
                         }
                         _ => {}
                     }
@@ -3211,6 +4692,72 @@ impl App {
         }
         let id = request.target_node.0;
         match request.target_node {
+            SEARCH_TOGGLE => self.toggle_search(),
+            SEARCH_FIELD => self.mark_dirty(),
+            TAB_NEW => self.new_tab(),
+            OPENWITH_CLOSE => self.close_open_with(),
+            PROPERTIES_CLOSE => self.close_properties(),
+            ARCHIVE_CLOSE => self.close_archive_browser(),
+            _ if (OPENWITH_BUTTON_BASE..OPENWITH_BUTTON_BASE + 4).contains(&id) => {
+                if id == OPENWITH_BUTTON_BASE {
+                    self.launch_open_with();
+                } else {
+                    self.close_open_with();
+                }
+            }
+            _ if (ARCHIVE_BUTTON_BASE..ARCHIVE_BUTTON_BASE + 4).contains(&id) => {
+                match id - ARCHIVE_BUTTON_BASE {
+                    0 => self.submit_archive_extract(false),
+                    1 => self.submit_archive_extract(true),
+                    _ => self.close_archive_browser(),
+                }
+            }
+            _ if (UI_COLLECTION_BASE..UI_COLLECTION_BASE + 7 * UI_COLLECTION_STRIDE)
+                .contains(&id) =>
+            {
+                if let Some(index) =
+                    crate::platform::a11y::resolve_tab_action(&self.state, request.target_node)
+                {
+                    self.switch_tab_index(index);
+                } else if let Some(index) = crate::platform::a11y::resolve_tab_close_action(
+                    &self.state,
+                    request.target_node,
+                ) {
+                    self.close_tab_index(index, event_loop);
+                } else if let Some(index) =
+                    crate::platform::a11y::resolve_bookmark_action(&self.state, request.target_node)
+                {
+                    self.activate_bookmark(index);
+                } else if let Some(index) =
+                    crate::platform::a11y::resolve_recent_action(&self.state, request.target_node)
+                {
+                    self.activate_recent(index);
+                } else if let Some(index) =
+                    crate::platform::a11y::resolve_device_action(&self.state, request.target_node)
+                {
+                    self.activate_device(index);
+                } else if let Some(index) =
+                    crate::platform::a11y::resolve_openwith_action(&self.state, request.target_node)
+                {
+                    if let Some(ow) = self.state.open_with.as_mut()
+                        && index < ow.apps.len()
+                    {
+                        ow.selected = index;
+                    }
+                    self.mark_dirty();
+                } else if let Some(index) =
+                    crate::platform::a11y::resolve_archive_action(&self.state, request.target_node)
+                {
+                    if let Some(archive) = self.state.archive_browser.as_mut()
+                        && index < archive.entries.len()
+                    {
+                        archive.cursor = index;
+                    }
+                    self.toggle_archive_entry();
+                } else {
+                    self.mark_dirty();
+                }
+            }
             BACK => self.go_back(),
             FORWARD => self.go_forward(),
             UP => self.go_up(),
@@ -3337,6 +4884,54 @@ impl App {
         let Some(capture) = self.options.capture.clone() else {
             return;
         };
+        if self.state.devices.loading {
+            return;
+        }
+        if capture.search.is_some() && self.state.search.loading {
+            return;
+        }
+        if capture.properties {
+            if self.state.properties.is_none() {
+                self.open_properties_selected();
+                return;
+            }
+            if let Some(props) = &self.state.properties {
+                if props.loading {
+                    return;
+                }
+                if let Some(data) = &props.data
+                    && matches!(
+                        data.dir_size,
+                        crate::fs::properties::DirSizeState::Calculating
+                    )
+                {
+                    return;
+                }
+            }
+        }
+        if let Some(path) = &capture.archive {
+            if self.state.archive_browser.is_none() {
+                self.open_archive_browser(path.clone());
+                return;
+            }
+            if self
+                .state
+                .archive_browser
+                .as_ref()
+                .is_some_and(|a| a.loading)
+            {
+                return;
+            }
+        }
+        if let Some(path) = &capture.open_with {
+            if self.state.open_with.is_none() {
+                self.open_with_dialog(path.clone());
+                return;
+            }
+            if self.state.open_with.as_ref().is_some_and(|o| o.loading) {
+                return;
+            }
+        }
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -3948,7 +5543,7 @@ impl ApplicationHandler for App {
             use winit::platform::wayland::WindowAttributesWayland;
             attrs = attrs.with_platform_attributes(Box::new(
                 WindowAttributesWayland::default()
-                    .with_name("zet-files", "zet-files")
+                    .with_name("org.zetfiles.ZetFiles", "org.zetfiles.ZetFiles")
                     .with_prefer_csd(false),
             ));
         }
@@ -4009,7 +5604,10 @@ impl ApplicationHandler for App {
             return;
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.persist_session();
+                event_loop.exit();
+            }
             WindowEvent::RedrawRequested => self.draw(event_loop),
             WindowEvent::SurfaceResized(size) => {
                 if let Some(renderer) = &mut self.renderer {
@@ -4214,7 +5812,8 @@ fn dialog_edit_mut(dialog: &mut Option<DialogState>) -> Option<&mut PathEdit> {
     match &mut dialog.as_mut()?.kind {
         DialogKind::NewFile { name }
         | DialogKind::NewFolder { name }
-        | DialogKind::Rename { name, .. } => Some(name),
+        | DialogKind::Rename { name, .. }
+        | DialogKind::BookmarkName { name, .. } => Some(name),
     }
 }
 

@@ -56,6 +56,9 @@ pub enum IconId {
     FolderPlus,
     Restore,
     Activity,
+    Search,
+    Plus,
+    Star,
     Folder,
     File,
     Logo,
@@ -145,6 +148,9 @@ const LINE_ICONS: &[(IconId, &str)] = &[
         IconId::Activity,
         include_str!("../assets/icons/activity.svg"),
     ),
+    (IconId::Search, include_str!("../assets/icons/search.svg")),
+    (IconId::Plus, include_str!("../assets/icons/plus.svg")),
+    (IconId::Star, include_str!("../assets/icons/star.svg")),
 ];
 
 const COLORED_ICONS: &[(IconId, &str, u32)] = &[
@@ -165,7 +171,7 @@ const COLORED_ICONS: &[(IconId, &str, u32)] = &[
     ),
 ];
 
-pub const ICON_COUNT: usize = 41;
+pub const ICON_COUNT: usize = 44;
 
 pub const ALL_ICONS: [IconId; ICON_COUNT] = [
     IconId::Home,
@@ -200,6 +206,9 @@ pub const ALL_ICONS: [IconId; ICON_COUNT] = [
     IconId::FolderPlus,
     IconId::Restore,
     IconId::Activity,
+    IconId::Search,
+    IconId::Plus,
+    IconId::Star,
     IconId::Alert,
     IconId::Lock,
     IconId::Symlink,
