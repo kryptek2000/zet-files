@@ -1,0 +1,16 @@
+date_utc=2026-12-21T07:14:06Z
+binary_sha256=338941198c8d031beb5431ce6349ca549ea9384b4ddba8120645b44af243c301
+target/release/zet-files: zet-files 0.1.0
+rustc=rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo=cargo 1.99.1 (5f94df478 2026-08-27)
+kernel=7.3.6-17-omarchy
+os=Omarchy
+omarchy_version_file=4.0.0.alpha
+hyprland=Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+monitor=eDP-1 1920 x 1080 scale 1.5
+gpu=Intel Kaby Lake-U GT2 [HD Graphics 620] / Mesa 26.3.1-arch1.3 Vulkan integrated
+default_inode_directory=folio.desktop
+owner_config_zet_files_exists=no
+owner_state_zet_files_exists=no
+probe_isolation=disposable /tmp/zet-zf03-* and /tmp/opencode/zf03-* dirs; ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR overrides
+default_manager_unchanged=no xdg-mime default or Hyprland/Omarchy config write performed

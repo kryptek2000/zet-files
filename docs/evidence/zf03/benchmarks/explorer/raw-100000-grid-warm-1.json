@@ -1,0 +1,129 @@
+{
+  "schema": "zet-files-benchmark-v1",
+  "started_unix": 1797837171,
+  "pid": 1205357,
+  "directory": "/home/bandit/Projects/zet-files/target/zet-files-bench-68e_ai1y/fixture-100000",
+  "entries": 100001,
+  "batch_size_max": 256,
+  "batches": 391,
+  "max_batch_entries": 256,
+  "result_queue_capacity": 24,
+  "worker_threads": 1,
+  "theme": "gruvbox",
+  "theme_palette": "dark",
+  "view": "grid",
+  "show_hidden": false,
+  "surface_format": "Some(Rgba8UnormSrgb)",
+  "adapter": "Vulkan / IntegratedGpu / Intel(R) HD Graphics 620 (KBL GT2) / Intel open-source Mesa driver / \"Mesa 26.3.1-arch1.3\"",
+  "present_mode": "Some(Mailbox)",
+  "window_px": [
+    630,
+    674
+  ],
+  "logical_size": [
+    630.0,
+    674.0
+  ],
+  "scale": 1.5,
+  "startup": {
+    "first_frame_ms": 171.63
+  },
+  "listing": {
+    "first_batch_ms": 163.546,
+    "first_rows_presented_ms": 206.536,
+    "complete_ms": 411.324,
+    "first_batch_from_process_ms": 171.727,
+    "first_rows_from_process_ms": 214.717,
+    "complete_from_process_ms": 419.505
+  },
+  "idle": {
+    "wall_ms": 3000.198,
+    "in_app_cpu_ms": 0.347,
+    "in_app_cpu_percent": 0.0116
+  },
+  "scroll": {
+    "requested_steps": 120,
+    "presented": 120,
+    "page_flip_steps": 15,
+    "total_ms": {
+      "count": 120,
+      "min": 0.333,
+      "p50": 1.077,
+      "p95": 1.831,
+      "p99": 3.398,
+      "max": 3.915,
+      "mean": 1.164
+    },
+    "cpu_input_to_submit_ms": {
+      "count": 120,
+      "min": 0.282,
+      "p50": 0.539,
+      "p95": 1.021,
+      "p99": 1.719,
+      "max": 2.174,
+      "mean": 0.604
+    },
+    "rebuild_scene_ms": {
+      "count": 120,
+      "min": 0.037,
+      "p50": 0.064,
+      "p95": 0.18,
+      "p99": 0.226,
+      "max": 0.269,
+      "mean": 0.078
+    },
+    "renderer_prepare_ms": {
+      "count": 120,
+      "min": 0.049,
+      "p50": 0.091,
+      "p95": 0.335,
+      "p99": 0.589,
+      "max": 0.711,
+      "mean": 0.123
+    },
+    "renderer_submit_ms": {
+      "count": 120,
+      "min": 0.187,
+      "p50": 0.37,
+      "p95": 0.544,
+      "p99": 1.129,
+      "max": 1.566,
+      "mean": 0.402
+    },
+    "acquire_wait_ms": {
+      "count": 120,
+      "min": 0.049,
+      "p50": 0.535,
+      "p95": 1.063,
+      "p99": 2.068,
+      "max": 2.494,
+      "mean": 0.556
+    }
+  },
+  "navigation": {
+    "target": "/home/bandit/Projects/zet-files/target/zet-files-bench-68e_ai1y/fixture-100000/sub",
+    "entries": 100,
+    "failed": false,
+    "first_batch_ms": 4.92,
+    "first_rows_presented_ms": 6.32,
+    "complete_ms": 4.925
+  },
+  "read_only": true,
+  "external": {
+    "wall_process_ms": 4131.608,
+    "wall_startup_first_frame_ms": 173.35273599019274,
+    "rss_idle_start_kb": 99008,
+    "threads_idle": 17,
+    "vmsize_kb": 1016072,
+    "rss_idle_end_kb": 99008,
+    "vm_hwm_kb": 114652,
+    "idle_cpu_ms": 0.0,
+    "idle_cpu_percent": 0.0,
+    "idle_wall_ms": 3000.198
+  },
+  "run": {
+    "label": "warm-1",
+    "view": "grid",
+    "repeat": 1
+  }
+}

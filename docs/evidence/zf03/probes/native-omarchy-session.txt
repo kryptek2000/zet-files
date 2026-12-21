@@ -1,0 +1,50 @@
+== ZF-03 native Omarchy session probe ==
+date_utc=2026-12-21T07:14:06Z
+binary=/home/bandit/Projects/zet-files/target/release/zet-files
+binary_sha256=338941198c8d031beb5431ce6349ca549ea9384b4ddba8120645b44af243c301
+os=Omarchy
+omarchy_version_file=4.0.0.alpha
+hyprland=Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+monitor=eDP-1 1920 x 1080 scale 1.5
+default_inode_directory=folio.desktop
+owner_config_zet_files_exists=no
+owner_state_zet_files_exists=no
+atspi_enabled_now=(<false>,)
+session_note=Owner Omarchy session lock screen was active (omarchy-shell lock isLocked=true) during the final probe, so whole-desktop grim capture showed only the lock overlay and is not presented as app evidence. The native app was launched under the real Omarchy/Hyprland Wayland session and verified via hyprctl and AT-SPI; interactive screenshots were captured in the nested headless Wayland probe and offscreen native Vulkan capture suite.
+
+-- hyprctl clients entry for final binary --
+address=0x5570d20d4b90
+pid=1205478
+class=org.zetfiles.ZetFiles
+initialClass=org.zetfiles.ZetFiles
+title=ZET Files
+workspace={'address': '5', 'id': 5, 'type': 'normal', 'name': '5'}
+at=[647, 38]
+size=[621, 670]
+mapped=True
+hidden=False
+floating=False
+
+-- native unit log (Vulkan renderer, isolated config/state/trash) --
+[2026-12-21T07:13:50Z WARN  winit_wayland::window::state] `xdg_toplevel_icon_manager_v1` is not supported
+zet-files: renderer ready: Vulkan / IntegratedGpu / Intel(R) HD Graphics 620 (KBL GT2) / Intel open-source Mesa driver / "Mesa 26.3.1-arch1.3" (surface Rgba8UnormSrgb, 630x674 px, scale 1)
+zet-files: first frame presented: startup=141.8ms scan_so_far=134.3ms entries=0 theme=gruvbox
+zet-files: status: Loading… | 4 entries | theme gruvbox
+zet-files: status: 3 items · 1 hidden | 4 entries | theme gruvbox
+
+-- AT-SPI action transcript --
+A11Y frame before: 'ZET Files — Documents'
+AT-SPI action Show places rail: True
+AT-SPI action Search this folder: True
+
+-- real device nodes exposed in native AT-SPI rail --
+    [button] name='Device root: /' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /var/log' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /home' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /var/cache/pacman/pkg' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device SK hynix SC311 S · sda1: /boot' description='/dev/sda1; 1.7 GiB free of 2.0 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device SK hynix SC311 S · sda: not mounted' description='/dev/sda; 238 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device SK hynix SC311 S · sda2: not mounted' description='/dev/sda2; 236 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /var/log' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /home' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0

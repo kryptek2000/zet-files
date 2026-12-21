@@ -1,0 +1,113 @@
+A11Y frame before: 'ZET Files — Documents'
+[frame] name='ZET Files — Documents' description='/tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents' actions=[] states=active,enabled,sensitive,showing,visible children=5
+  [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=12
+    [button] name='Back' actions=[] states=showing,visible children=0
+    [button] name='Forward' actions=[] states=showing,visible children=0
+    [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [toggle button] name='Search this folder' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Show places rail' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Show inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [toggle button] name='List view' actions=['click'] states=enabled,pressed,sensitive,showing,visible children=0
+    [toggle button] name='Grid view' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [toggle button] name='Show hidden files' description='1 hidden entry in this folder' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [link] name='Go to Root' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [link] name='Current location: Documents' actions=[] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [button] name='Edit folder path' description='/tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [page tab list] name='Tabs' actions=[] states=enabled,horizontal,sensitive,showing,visible children=3
+    [page tab] name='Tab 1: Documents' description='/tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents (active tab)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [button] name='Close tab 1' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='New tab' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [list box] name='Files in /tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents — 3 items, 1 hidden item' actions=[] states=enabled,focusable,focused,sensitive,showing,vertical,visible children=3
+    [list item] name='Reports' description='Folder, not applicable, modified Dec 21 2026, 00:48, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list item] name='Meeting Notes.txt' description='Text document, 53 bytes, modified Dec 21 2026, 00:48, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list item] name='README.md' description='Markdown document, 93 bytes, modified Dec 21 2026, 00:48, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [status bar] name='3 items · 1 hidden' actions=[] states=enabled,sensitive,showing,visible children=0
+  [button] name='Operations' actions=['click'] states=enabled,sensitive,showing,visible children=0
+AT-SPI action Show places rail: True
+--- tree after Show places rail (depth 3) ---
+[frame] name='ZET Files — Documents' description='/tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents' actions=[] states=active,enabled,sensitive,showing,visible children=6
+  [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=12
+    [button] name='Back' actions=[] states=showing,visible children=0
+    [button] name='Forward' actions=[] states=showing,visible children=0
+    [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [toggle button] name='Search this folder' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Hide places rail' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Show inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [toggle button] name='List view' actions=['click'] states=enabled,pressed,sensitive,showing,visible children=0
+    [toggle button] name='Grid view' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [toggle button] name='Show hidden files' description='1 hidden entry in this folder' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [link] name='Go to Root' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [link] name='Current location: Documents' actions=[] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [button] name='Edit folder path' description='/tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [page tab list] name='Tabs' actions=[] states=enabled,horizontal,sensitive,showing,visible children=3
+    [page tab] name='Tab 1: Documents' description='/tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents (active tab)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [button] name='Close tab 1' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='New tab' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [landmark] name='Places' actions=[] states=enabled,sensitive,showing,visible children=18
+    [button] name='Close places' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Home: ~' description='~' actions=['click'] states=enabled,focusable,focused,sensitive,showing,visible children=0
+    [button] name='Documents: ~/Documents' description='~/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Downloads: ~/Downloads' description='~/Downloads' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Music: ~/Music' description='~/Music' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Pictures: ~/Pictures' description='~/Pictures' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Videos: ~/Videos' description='~/Videos' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='File System: /' description='Current folder. /' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [button] name='Trash: Trash' description='Deleted items (restore-only; nothing permanently deleted here)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Bookmark Documents: available' description='Bookmarked folder /tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [button] name='Bookmark Field Laptop (unavailable): unavailable' description='Bookmark unavailable: /media/sid/field-laptop-missing is missing or unreadable' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /var/log' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /home' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /var/cache/pacman/pkg' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device SK hynix SC311 S · sda1: /boot' description='/dev/sda1; 1.7 GiB free of 2.0 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device SK hynix SC311 S · sda: not mounted' description='/dev/sda; 238 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device SK hynix SC311 S · sda2: not mounted' description='/dev/sda2; 236 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [list box] name='Files in /tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents — 3 items, 1 hidden item' actions=[] states=enabled,sensitive,showing,vertical,visible children=3
+    [list item] name='Reports' description='Folder, not applicable, modified Dec 21 2026, 00:48, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list item] name='Meeting Notes.txt' description='Text document, 53 bytes, modified Dec 21 2026, 00:48, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list item] name='README.md' description='Markdown document, 93 bytes, modified Dec 21 2026, 00:48, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [status bar] name='3 items · 1 hidden' actions=[] states=enabled,sensitive,showing,visible children=0
+  [button] name='Operations' actions=['click'] states=enabled,sensitive,showing,visible children=0
+AT-SPI action Search this folder: True
+--- tree after Search this folder (depth 4) ---
+[frame] name='ZET Files — Documents' description='/tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents' actions=[] states=active,enabled,sensitive,showing,visible children=6
+  [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=10
+    [button] name='Back' actions=[] states=showing,visible children=0
+    [button] name='Forward' actions=[] states=showing,visible children=0
+    [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [toggle button] name='Close quick search' actions=['click'] states=enabled,pressed,sensitive,showing,visible children=0
+    [button] name='Hide places rail' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Show inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [toggle button] name='List view' actions=['click'] states=enabled,pressed,sensitive,showing,visible children=0
+    [toggle button] name='Grid view' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [toggle button] name='Show hidden files' description='1 hidden entry in this folder' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [entry] name='Search this folder' description='Type to filter visible filenames in this folder; results filter existing entries and never create mutation targets' actions=[] states=editable,enabled,focusable,focused,selectable-text,sensitive,showing,single-line,visible children=0
+  [page tab list] name='Tabs' actions=[] states=enabled,horizontal,sensitive,showing,visible children=3
+    [page tab] name='Tab 1: Documents' description='/tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents (active tab)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [button] name='Close tab 1' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='New tab' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [landmark] name='Places' actions=[] states=enabled,sensitive,showing,visible children=18
+    [button] name='Close places' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Home: ~' description='~' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Documents: ~/Documents' description='~/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Downloads: ~/Downloads' description='~/Downloads' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Music: ~/Music' description='~/Music' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Pictures: ~/Pictures' description='~/Pictures' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Videos: ~/Videos' description='~/Videos' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='File System: /' description='Current folder. /' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [button] name='Trash: Trash' description='Deleted items (restore-only; nothing permanently deleted here)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Bookmark Documents: available' description='Bookmarked folder /tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+    [button] name='Bookmark Field Laptop (unavailable): unavailable' description='Bookmark unavailable: /media/sid/field-laptop-missing is missing or unreadable' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /var/log' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /home' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device root: /var/cache/pacman/pkg' description='/dev/mapper/root; 87.4 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device SK hynix SC311 S · sda1: /boot' description='/dev/sda1; 1.7 GiB free of 2.0 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device SK hynix SC311 S · sda: not mounted' description='/dev/sda; 238 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [button] name='Device SK hynix SC311 S · sda2: not mounted' description='/dev/sda2; 236 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [list box] name='Files in /tmp/opencode/zet-files-zf03-acceptance/Sid-Workspace/Documents — 3 items, 1 hidden item' actions=[] states=enabled,sensitive,showing,vertical,visible children=3
+    [list item] name='Reports' description='Folder, not applicable, modified Dec 21 2026, 00:48, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list item] name='Meeting Notes.txt' description='Text document, 53 bytes, modified Dec 21 2026, 00:48, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list item] name='README.md' description='Markdown document, 93 bytes, modified Dec 21 2026, 00:48, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+  [status bar] name='3 items · 1 hidden' actions=[] states=enabled,sensitive,showing,visible children=0
+  [button] name='Operations' actions=['click'] states=enabled,sensitive,showing,visible children=0
