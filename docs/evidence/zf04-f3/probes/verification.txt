@@ -1,0 +1,12 @@
+date_utc=2026-12-22T19:06:12Z
+binary_sha256=be9cd4ac45d58913e909c4dd81c8d68ca06a233b6621a6298c6af60590708992
+cargo fmt --all -- --check: pass
+cargo check --offline --workspace --all-targets: pass
+cargo clippy --offline --workspace --all-targets -- -D warnings: pass
+cargo test --offline --workspace -- --test-threads=1: 183 passed
+cargo build --release --locked --offline: pass
+installed_package_sha256=ef3f39fa27735a4408d0ec8a01e2d9d2d74e87544caac0d5696d052042d8f275
+default_inode_directory=folio.desktop
+owner_config_bookmarks_sha256=6b44840a538b8b0d38914a5e3252414571ffd3f6f4b0dda89aa4934120341842
+owner_config_session_sha256=dd5012cf237e50e29712a33a0da4bb64b0ea7cb691f3d3b971362fb699c45924
+owner_cache_zet_files_exists=no

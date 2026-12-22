@@ -4,7 +4,7 @@
 pkgname=zet-files
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Native keyboard-first safe file manager with Signature Edition UI"
+pkgdesc="Native keyboard-first safe file manager with ZET Lens, Commander and Instant Navigator"
 arch=('x86_64')
 url="https://github.com/kryptek2000/zet-files"
 license=('MIT')

@@ -1,4 +1,4 @@
-# ZET Files — Desktop Integration (ZF-03)
+# ZET Files — Desktop Integration (ZF-03, preserved in ZF-04)
 
 This document describes the native application identity, launcher assets,
 Arch-compatible packaging recipe, and **optional** default-manager/Hyprland
@@ -96,6 +96,18 @@ Rollback:
 
 No configuration file is written by ZET Files, the package recipe, or the
 verification script.
+
+## ZF-04 note
+
+ZF-04 (ZET Lens & Commander) preserves the same native app ID, desktop entry,
+icon, optional default-manager/Hyprland instructions and packaging payload. It
+adds only an app-owned bounded thumbnail cache under
+`$XDG_CACHE_HOME/zet-files/thumbnails` (or `ZET_FILES_CACHE_DIR`). It does not
+install or replace the system package, change the default handler, or modify
+Omarchy/Hyprland configuration. Optional `pdfinfo`/`pdftoppm` (poppler-utils)
+and `ffprobe`/`ffmpeg` are runtime decoders used when already installed; they
+are not added as hard package dependencies and absence produces honest
+unsupported notices and fallback icons.
 
 ## Archive support in this phase
 

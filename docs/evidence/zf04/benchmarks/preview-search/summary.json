@@ -1,0 +1,918 @@
+{
+  "hardware": {
+    "date_utc": "2026-12-22T13:37:13Z",
+    "platform": "Linux-7.3.6-17-omarchy-x86_64-with-glibc2.44",
+    "kernel": "7.3.6-17-omarchy",
+    "architecture": "x86_64",
+    "cpu_model": "Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz",
+    "cpu_count": 4,
+    "mem_total": "7998248 kB",
+    "filesystem": "tmpfs",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27)",
+    "binary": "/home/bandit/Projects/zet-files/target/release/zet-files",
+    "binary_sha256": "ccef5eb6adf4c9bb7a4eab3c76253ca6cf11464b0d8109c5729b424c355f6558",
+    "decoders": {
+      "pdfinfo": "pdfinfo version 26.11.0",
+      "pdftoppm": "pdftoppm version 26.11.0",
+      "ffprobe": "ffprobe version n9.1 Copyright (c) 2007-2026 the FFmpeg developers",
+      "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers"
+    },
+    "isolation": "disposable fixture + fresh ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR/CACHE_DIR under temp dir",
+    "page_cache": "not dropped (requires root); preview runs repeat 3x and thumbnails record cold + warm cache hits"
+  },
+  "summary": {
+    "preview": {
+      "runs_per_file": 3,
+      "files": [
+        {
+          "name": "clip.mp4",
+          "bytes": 180982,
+          "ok": true,
+          "kind": "Video",
+          "error": null,
+          "runs_ms": [
+            170.839,
+            174.689,
+            170.579
+          ],
+          "median_ms": 170.839,
+          "min_ms": 170.579,
+          "max_ms": 174.689
+        },
+        {
+          "name": "guide.md",
+          "bytes": 78960,
+          "ok": true,
+          "kind": "Markdown",
+          "error": null,
+          "runs_ms": [
+            8.255,
+            8.397,
+            8.477
+          ],
+          "median_ms": 8.397,
+          "min_ms": 8.255,
+          "max_ms": 8.477
+        },
+        {
+          "name": "image.png",
+          "bytes": 27872,
+          "ok": true,
+          "kind": "Image",
+          "error": null,
+          "runs_ms": [
+            26.783,
+            27.245,
+            25.066
+          ],
+          "median_ms": 26.783,
+          "min_ms": 25.066,
+          "max_ms": 27.245
+        },
+        {
+          "name": "notes.txt",
+          "bytes": 122000,
+          "ok": true,
+          "kind": "Text",
+          "error": null,
+          "runs_ms": [
+            8.242,
+            8.6,
+            8.373
+          ],
+          "median_ms": 8.373,
+          "min_ms": 8.242,
+          "max_ms": 8.6
+        },
+        {
+          "name": "photo.jpg",
+          "bytes": 61854,
+          "ok": true,
+          "kind": "Image",
+          "error": null,
+          "runs_ms": [
+            20.643,
+            25.397,
+            20.664
+          ],
+          "median_ms": 20.664,
+          "min_ms": 20.643,
+          "max_ms": 25.397
+        },
+        {
+          "name": "report.pdf",
+          "bytes": 1161,
+          "ok": true,
+          "kind": "PDF",
+          "error": null,
+          "runs_ms": [
+            69.027,
+            68.985,
+            68.505
+          ],
+          "median_ms": 68.985,
+          "min_ms": 68.505,
+          "max_ms": 69.027
+        },
+        {
+          "name": "source.rs",
+          "bytes": 90300,
+          "ok": true,
+          "kind": "Source",
+          "error": null,
+          "runs_ms": [
+            18.529,
+            18.766,
+            16.712
+          ],
+          "median_ms": 18.529,
+          "min_ms": 16.712,
+          "max_ms": 18.766
+        },
+        {
+          "name": "tone.wav",
+          "bytes": 160044,
+          "ok": true,
+          "kind": "Audio",
+          "error": null,
+          "runs_ms": [
+            8.419,
+            8.417,
+            8.613
+          ],
+          "median_ms": 8.419,
+          "min_ms": 8.417,
+          "max_ms": 8.613
+        },
+        {
+          "name": "vector.svg",
+          "bytes": 311,
+          "ok": true,
+          "kind": "Image",
+          "error": null,
+          "runs_ms": [
+            12.622,
+            14.578,
+            12.548
+          ],
+          "median_ms": 12.622,
+          "min_ms": 12.548,
+          "max_ms": 14.578
+        }
+      ]
+    },
+    "thumbnails": {
+      "count": 24,
+      "cold_total_ms": 673.579,
+      "cold_median_ms": 8.499,
+      "cold_ok": 24,
+      "warm_total_ms": 51.817,
+      "warm_median_ms": 2.212,
+      "warm_ok": 24,
+      "warm_cache_hits": 24,
+      "cache_files_after": 24,
+      "cache_bytes_after": 79878
+    },
+    "navigator": {
+      "fuzzy": {
+        "runs": 3,
+        "total_medians_ms": 4.157,
+        "total_runs_ms": [
+          4.306,
+          4.147,
+          4.157
+        ],
+        "first_batch_medians_ms": 2.066,
+        "first_progress_medians_ms": 2.064,
+        "results": 80,
+        "scanned_entries": 6509,
+        "scanned_bytes": 0,
+        "truncated": null
+      },
+      "content": {
+        "runs": 3,
+        "total_medians_ms": 37.439,
+        "total_runs_ms": [
+          37.442,
+          37.427,
+          37.439
+        ],
+        "first_batch_medians_ms": 4.129,
+        "first_progress_medians_ms": 2.065,
+        "results": 400,
+        "scanned_entries": 6509,
+        "scanned_bytes": 1809200,
+        "truncated": null
+      }
+    },
+    "limits": {
+      "max_image_pixels": 12000000,
+      "max_preview_dimension": 2048,
+      "max_text_bytes": 2097152,
+      "max_text_lines": 4000,
+      "max_text_spans": 24000,
+      "navigator_max_depth": 12,
+      "navigator_max_entries": 50000,
+      "navigator_max_results": 500,
+      "navigator_max_scan_bytes": 67108864,
+      "navigator_workers": 2,
+      "preview_address_space_bytes": 1610612736,
+      "preview_child_timeout_seconds": 8,
+      "thumbnail_max_bytes": 16777216,
+      "thumbnail_max_files": 512,
+      "thumbnail_memory_bytes": 25165824,
+      "thumbnail_memory_entries": 128
+    }
+  },
+  "raw": {
+    "fixture_dir": "/tmp/zet-zf04-bench-ephc1w_7/zf04-fixture",
+    "generated_at_unix": 1797946633,
+    "limits": {
+      "max_image_pixels": 12000000,
+      "max_preview_dimension": 2048,
+      "max_text_bytes": 2097152,
+      "max_text_lines": 4000,
+      "max_text_spans": 24000,
+      "navigator_max_depth": 12,
+      "navigator_max_entries": 50000,
+      "navigator_max_results": 500,
+      "navigator_max_scan_bytes": 67108864,
+      "navigator_workers": 2,
+      "preview_address_space_bytes": 1610612736,
+      "preview_child_timeout_seconds": 8,
+      "thumbnail_max_bytes": 16777216,
+      "thumbnail_max_files": 512,
+      "thumbnail_memory_bytes": 25165824,
+      "thumbnail_memory_entries": 128
+    },
+    "navigator": {
+      "content": [
+        {
+          "batches": 26,
+          "cancelled": false,
+          "first_batch_ms": 4.131,
+          "first_event_ms": 2.067,
+          "first_progress_ms": 2.067,
+          "mode": "content",
+          "progress_events": 50,
+          "query": "target payload",
+          "results": 400,
+          "scanned_bytes": 1809200,
+          "scanned_entries": 6509,
+          "total_ms": 37.442,
+          "truncated": null
+        },
+        {
+          "batches": 26,
+          "cancelled": false,
+          "first_batch_ms": 4.129,
+          "first_event_ms": 2.065,
+          "first_progress_ms": 2.065,
+          "mode": "content",
+          "progress_events": 50,
+          "query": "target payload",
+          "results": 400,
+          "scanned_bytes": 1809200,
+          "scanned_entries": 6509,
+          "total_ms": 37.427,
+          "truncated": null
+        },
+        {
+          "batches": 26,
+          "cancelled": false,
+          "first_batch_ms": 4.125,
+          "first_event_ms": 2.065,
+          "first_progress_ms": 2.065,
+          "mode": "content",
+          "progress_events": 50,
+          "query": "target payload",
+          "results": 400,
+          "scanned_bytes": 1809200,
+          "scanned_entries": 6509,
+          "total_ms": 37.439,
+          "truncated": null
+        }
+      ],
+      "fuzzy": [
+        {
+          "batches": 6,
+          "cancelled": false,
+          "first_batch_ms": 2.066,
+          "first_event_ms": 2.064,
+          "first_progress_ms": 2.064,
+          "mode": "fuzzy",
+          "progress_events": 49,
+          "query": "needle",
+          "results": 80,
+          "scanned_bytes": 0,
+          "scanned_entries": 6509,
+          "total_ms": 4.306,
+          "truncated": null
+        },
+        {
+          "batches": 6,
+          "cancelled": false,
+          "first_batch_ms": 2.065,
+          "first_event_ms": 2.063,
+          "first_progress_ms": 2.063,
+          "mode": "fuzzy",
+          "progress_events": 49,
+          "query": "needle",
+          "results": 80,
+          "scanned_bytes": 0,
+          "scanned_entries": 6509,
+          "total_ms": 4.147,
+          "truncated": null
+        },
+        {
+          "batches": 6,
+          "cancelled": false,
+          "first_batch_ms": 2.084,
+          "first_event_ms": 2.081,
+          "first_progress_ms": 2.081,
+          "mode": "fuzzy",
+          "progress_events": 49,
+          "query": "needle",
+          "results": 80,
+          "scanned_bytes": 0,
+          "scanned_entries": 6509,
+          "total_ms": 4.157,
+          "truncated": null
+        }
+      ],
+      "root": "/tmp/zet-zf04-bench-ephc1w_7/zf04-fixture/search",
+      "runs_per_mode": 3
+    },
+    "preview": {
+      "files": [
+        {
+          "bytes": 180982,
+          "kind": "Video",
+          "name": "clip.mp4",
+          "ok": true,
+          "runs_ms": [
+            170.839,
+            174.689,
+            170.579
+          ]
+        },
+        {
+          "bytes": 78960,
+          "kind": "Markdown",
+          "name": "guide.md",
+          "ok": true,
+          "runs_ms": [
+            8.255,
+            8.397,
+            8.477
+          ]
+        },
+        {
+          "bytes": 27872,
+          "kind": "Image",
+          "name": "image.png",
+          "ok": true,
+          "runs_ms": [
+            26.783,
+            27.245,
+            25.066
+          ]
+        },
+        {
+          "bytes": 122000,
+          "kind": "Text",
+          "name": "notes.txt",
+          "ok": true,
+          "runs_ms": [
+            8.242,
+            8.6,
+            8.373
+          ]
+        },
+        {
+          "bytes": 61854,
+          "kind": "Image",
+          "name": "photo.jpg",
+          "ok": true,
+          "runs_ms": [
+            20.643,
+            25.397,
+            20.664
+          ]
+        },
+        {
+          "bytes": 1161,
+          "kind": "PDF",
+          "name": "report.pdf",
+          "ok": true,
+          "runs_ms": [
+            69.027,
+            68.985,
+            68.505
+          ]
+        },
+        {
+          "bytes": 90300,
+          "kind": "Source",
+          "name": "source.rs",
+          "ok": true,
+          "runs_ms": [
+            18.529,
+            18.766,
+            16.712
+          ]
+        },
+        {
+          "bytes": 160044,
+          "kind": "Audio",
+          "name": "tone.wav",
+          "ok": true,
+          "runs_ms": [
+            8.419,
+            8.417,
+            8.613
+          ]
+        },
+        {
+          "bytes": 311,
+          "kind": "Image",
+          "name": "vector.svg",
+          "ok": true,
+          "runs_ms": [
+            12.622,
+            14.578,
+            12.548
+          ]
+        }
+      ],
+      "runs_per_file": 3
+    },
+    "thumbnails": {
+      "cache_bytes_after": 79878,
+      "cache_dir": "/tmp/zet-zf04-bench-ephc1w_7/cache/thumbnails",
+      "cache_files_after": 24,
+      "cold": [
+        {
+          "bytes": 180982,
+          "cache_key": "b768cec808a2561704a5d7021f07d1c7",
+          "elapsed_ms": 170.974,
+          "from_cache": false,
+          "height": 72,
+          "name": "clip-00.mp4",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 180982,
+          "cache_key": "ed851e704bdf2bace7eafab825ef471c",
+          "elapsed_ms": 170.139,
+          "from_cache": false,
+          "height": 72,
+          "name": "clip-01.mp4",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 601,
+          "cache_key": "4f106f259ba481e57728cadf61e1a855",
+          "elapsed_ms": 68.953,
+          "from_cache": false,
+          "height": 77,
+          "name": "document-00.pdf",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 601,
+          "cache_key": "df7412909259030d67d010d725ae2ddd",
+          "elapsed_ms": 69.044,
+          "from_cache": false,
+          "height": 77,
+          "name": "document-01.pdf",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 6091,
+          "cache_key": "ca27fb58d18dce0b21cb08efd4a2d65b",
+          "elapsed_ms": 8.494,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-00.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 5967,
+          "cache_key": "65a0339cc0f7f03c1a30d968860222ec",
+          "elapsed_ms": 8.338,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-01.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 5962,
+          "cache_key": "53b7d659af8921ac6cb03573478d179c",
+          "elapsed_ms": 8.474,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-02.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 6164,
+          "cache_key": "dd5305cb0e615e6b7f056330a91ba27b",
+          "elapsed_ms": 8.495,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-03.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 6116,
+          "cache_key": "da0345f471d43f3dd6cb20d748a8bd4d",
+          "elapsed_ms": 8.469,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-04.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 6159,
+          "cache_key": "24e7fe3c21cdca687ab292978b2fd7f8",
+          "elapsed_ms": 8.425,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-05.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 6140,
+          "cache_key": "4c0c8cdc05f00498ec0e1b7f134e0488",
+          "elapsed_ms": 8.266,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-06.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 5986,
+          "cache_key": "18d9f2ae3ac7ff2732bd5ac869255bd7",
+          "elapsed_ms": 8.424,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-07.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 6123,
+          "cache_key": "23646fe167dceaa172b50c9c4404dcd1",
+          "elapsed_ms": 8.345,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-08.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 6094,
+          "cache_key": "5eb967314bfec10cd9fb8221122a6f3c",
+          "elapsed_ms": 12.893,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-09.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 6244,
+          "cache_key": "ab1e7e9434097dc6719f2cf2ac7df6f6",
+          "elapsed_ms": 8.472,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-10.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 6127,
+          "cache_key": "365dc0c0789799d73d132afbce662647",
+          "elapsed_ms": 8.491,
+          "from_cache": false,
+          "height": 80,
+          "name": "img-11.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 18781,
+          "cache_key": "1a87104c7401a9396e9abf1e73639a89",
+          "elapsed_ms": 12.906,
+          "from_cache": false,
+          "height": 80,
+          "name": "photo-00.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 18796,
+          "cache_key": "87b681b4446188127d806ad81d7e1442",
+          "elapsed_ms": 12.766,
+          "from_cache": false,
+          "height": 80,
+          "name": "photo-01.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 18842,
+          "cache_key": "77bb46fca2f4302433349a2a59ee3754",
+          "elapsed_ms": 8.373,
+          "from_cache": false,
+          "height": 80,
+          "name": "photo-02.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 18635,
+          "cache_key": "5621e3c4409972d0152efb76d36f7da0",
+          "elapsed_ms": 8.503,
+          "from_cache": false,
+          "height": 80,
+          "name": "photo-03.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 18610,
+          "cache_key": "062a2e743ae9ecd71fc3cddd74e817e7",
+          "elapsed_ms": 12.568,
+          "from_cache": false,
+          "height": 80,
+          "name": "photo-04.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 18625,
+          "cache_key": "57d4804dec11bff813df97d2221bf048",
+          "elapsed_ms": 8.507,
+          "from_cache": false,
+          "height": 80,
+          "name": "photo-05.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 313,
+          "cache_key": "732051319f91fdec78d827cf57715afc",
+          "elapsed_ms": 12.551,
+          "from_cache": false,
+          "height": 80,
+          "name": "vector-00.svg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "bytes": 313,
+          "cache_key": "e244a8ae7b40d3e47340d364185e5bd4",
+          "elapsed_ms": 12.709,
+          "from_cache": false,
+          "height": 80,
+          "name": "vector-01.svg",
+          "ok": true,
+          "width": 128
+        }
+      ],
+      "max_dim": 128,
+      "timeout_seconds": 8,
+      "warm": [
+        {
+          "elapsed_ms": 2.064,
+          "from_cache": true,
+          "height": 72,
+          "name": "clip-00.mp4",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.058,
+          "from_cache": true,
+          "height": 72,
+          "name": "clip-01.mp4",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.095,
+          "from_cache": true,
+          "height": 77,
+          "name": "document-00.pdf",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.059,
+          "from_cache": true,
+          "height": 77,
+          "name": "document-01.pdf",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.223,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-00.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.207,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-01.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.23,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-02.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.056,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-03.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.224,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-04.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.236,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-05.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.257,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-06.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.256,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-07.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.06,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-08.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.063,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-09.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.23,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-10.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.229,
+          "from_cache": true,
+          "height": 80,
+          "name": "img-11.png",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.236,
+          "from_cache": true,
+          "height": 80,
+          "name": "photo-00.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.105,
+          "from_cache": true,
+          "height": 80,
+          "name": "photo-01.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.091,
+          "from_cache": true,
+          "height": 80,
+          "name": "photo-02.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.094,
+          "from_cache": true,
+          "height": 80,
+          "name": "photo-03.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.067,
+          "from_cache": true,
+          "height": 80,
+          "name": "photo-04.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.235,
+          "from_cache": true,
+          "height": 80,
+          "name": "photo-05.jpg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.226,
+          "from_cache": true,
+          "height": 80,
+          "name": "vector-00.svg",
+          "ok": true,
+          "width": 128
+        },
+        {
+          "elapsed_ms": 2.216,
+          "from_cache": true,
+          "height": 80,
+          "name": "vector-01.svg",
+          "ok": true,
+          "width": 128
+        }
+      ]
+    },
+    "worker_binary": "/home/bandit/Projects/zet-files/target/release/zet-files",
+    "hardware": {
+      "date_utc": "2026-12-22T13:37:13Z",
+      "platform": "Linux-7.3.6-17-omarchy-x86_64-with-glibc2.44",
+      "kernel": "7.3.6-17-omarchy",
+      "architecture": "x86_64",
+      "cpu_model": "Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz",
+      "cpu_count": 4,
+      "mem_total": "7998248 kB",
+      "filesystem": "tmpfs",
+      "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+      "cargo": "cargo 1.99.1 (5f94df478 2026-08-27)",
+      "binary": "/home/bandit/Projects/zet-files/target/release/zet-files",
+      "binary_sha256": "ccef5eb6adf4c9bb7a4eab3c76253ca6cf11464b0d8109c5729b424c355f6558",
+      "decoders": {
+        "pdfinfo": "pdfinfo version 26.11.0",
+        "pdftoppm": "pdftoppm version 26.11.0",
+        "ffprobe": "ffprobe version n9.1 Copyright (c) 2007-2026 the FFmpeg developers",
+        "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers"
+      },
+      "isolation": "disposable fixture + fresh ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR/CACHE_DIR under temp dir",
+      "page_cache": "not dropped (requires root); preview runs repeat 3x and thumbnails record cold + warm cache hits"
+    }
+  }
+}

@@ -7,7 +7,7 @@ use zet_files::app::{App, AppOptions, CaptureMenu, CaptureOptions, OverlayChoice
 use zet_files::state::ViewMode;
 use zet_files::theme::load_current_theme;
 
-const HELP: &str = "ZET Files — native everyday file manager (ZF-03)
+const HELP: &str = "ZET Files — native everyday file manager (ZF-04)
 
 USAGE:
     zet-files [OPTIONS] [DIRECTORY]
@@ -39,6 +39,8 @@ OPTIONS:
     --window-size <WxH>      Initial logical window size for live runs (default 1280x800)
     --copy-benchmark <SRC>   Headless copy benchmark: copy SRC into --copy-benchmark-dest
     --copy-benchmark-dest <DIR>  Destination folder for --copy-benchmark (must exist)
+    --benchmark-zf04-json <PATH>  Headless ZF-04 preview/thumbnail/Navigator benchmark for
+                             a disposable fixture directory (see tools/bench/bench_zf04.py)
     -h, --help               Show this help
     -V, --version            Show version
 
@@ -99,6 +101,40 @@ fn parse_size_u32(value: &str) -> Result<(u32, u32), String> {
 }
 
 fn main() {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if raw_args.get(1).and_then(|a| a.to_str()) == Some("--preview-worker") {
+        let Some(path) = raw_args.get(2) else {
+            eprintln!("--preview-worker requires a path");
+            std::process::exit(2);
+        };
+        let page = raw_args
+            .get(3)
+            .and_then(|a| a.to_str())
+            .and_then(|a| a.parse::<usize>().ok())
+            .unwrap_or(1);
+        let work_dir = raw_args.get(4).map(std::path::PathBuf::from);
+        let code =
+            zet_files::preview::worker_main(std::path::Path::new(path), page, work_dir.as_deref());
+        std::process::exit(code);
+    }
+    if raw_args.get(1).and_then(|a| a.to_str()) == Some("--thumbnail-worker") {
+        let Some(path) = raw_args.get(2) else {
+            eprintln!("--thumbnail-worker requires a path");
+            std::process::exit(2);
+        };
+        let max_dim = raw_args
+            .get(3)
+            .and_then(|a| a.to_str())
+            .and_then(|a| a.parse::<u32>().ok())
+            .unwrap_or(zet_files::thumbnail::THUMBNAIL_MAX_DIM);
+        let work_dir = raw_args.get(4).map(std::path::PathBuf::from);
+        let code = zet_files::thumbnail::worker_main(
+            std::path::Path::new(path),
+            max_dim,
+            work_dir.as_deref(),
+        );
+        std::process::exit(code);
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut options = AppOptions::default();
     let mut capture_path: Option<PathBuf> = None;
@@ -114,6 +150,16 @@ fn main() {
     let mut capture_properties = false;
     let mut capture_archive: Option<PathBuf> = None;
     let mut capture_openwith: Option<PathBuf> = None;
+    let mut capture_commander = false;
+    let mut capture_commander_right: Option<PathBuf> = None;
+    let mut capture_lens = false;
+    let mut capture_lens_page: usize = 1;
+    let mut capture_navigator: Option<String> = None;
+    let mut capture_content: Option<String> = None;
+    let mut capture_nav_root: Option<PathBuf> = None;
+    let mut capture_palette: Option<String> = None;
+    let mut capture_thumbnails = false;
+    let mut benchmark_zf04_json: Option<PathBuf> = None;
     let mut overlay = OverlayChoice::None;
     let mut copy_benchmark: Option<PathBuf> = None;
     let mut copy_benchmark_dest: Option<PathBuf> = None;
@@ -230,6 +276,61 @@ fn main() {
             "--capture-openwith" => {
                 capture_openwith = Some(PathBuf::from(need_value("--capture-openwith")));
             }
+            "--capture-commander" => capture_commander = true,
+            "--capture-commander-right" => {
+                capture_commander = true;
+                capture_commander_right =
+                    Some(PathBuf::from(need_value("--capture-commander-right")));
+            }
+            "--capture-lens" => capture_lens = true,
+            "--capture-lens-page" => {
+                let value = need_value("--capture-lens-page");
+                capture_lens_page = value
+                    .to_str()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|v| *v > 0)
+                    .unwrap_or_else(|| {
+                        eprintln!("zet-files: invalid --capture-lens-page value");
+                        std::process::exit(2);
+                    });
+            }
+            "--capture-navigator" => {
+                let value = need_value("--capture-navigator");
+                match value.to_str() {
+                    Some(text) => capture_navigator = Some(text.to_string()),
+                    None => {
+                        eprintln!("zet-files: --capture-navigator expects UTF-8 text");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--capture-content-search" => {
+                let value = need_value("--capture-content-search");
+                match value.to_str() {
+                    Some(text) => capture_content = Some(text.to_string()),
+                    None => {
+                        eprintln!("zet-files: --capture-content-search expects UTF-8 text");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--capture-navigator-root" => {
+                capture_nav_root = Some(PathBuf::from(need_value("--capture-navigator-root")));
+            }
+            "--capture-palette" => {
+                let value = need_value("--capture-palette");
+                match value.to_str() {
+                    Some(text) => capture_palette = Some(text.to_string()),
+                    None => {
+                        eprintln!("zet-files: --capture-palette expects UTF-8 text");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--capture-thumbnails" => capture_thumbnails = true,
+            "--benchmark-zf04-json" => {
+                benchmark_zf04_json = Some(PathBuf::from(need_value("--benchmark-zf04-json")));
+            }
             "--capture-menu" => {
                 let value = need_value("--capture-menu");
                 capture_menu = match value.to_str() {
@@ -316,7 +417,33 @@ fn main() {
             properties: capture_properties,
             archive: capture_archive,
             open_with: capture_openwith,
+            commander: capture_commander,
+            commander_right: capture_commander_right,
+            lens: capture_lens,
+            lens_page: capture_lens_page,
+            navigator_query: capture_navigator.or(capture_content.clone()),
+            navigator_content: capture_content.is_some(),
+            navigator_root: capture_nav_root,
+            palette_query: capture_palette,
+            wait_thumbnails: capture_thumbnails,
         });
+    }
+
+    if let Some(out_json) = benchmark_zf04_json {
+        let Some(fixture) = options.start_dir.clone() else {
+            eprintln!("zet-files: --benchmark-zf04-json requires a fixture directory");
+            std::process::exit(2);
+        };
+        match zet_files::zf04_bench::run_zf04_benchmark(&out_json, &fixture) {
+            Ok(()) => {
+                println!("ZF04_BENCH ok path={}", out_json.display());
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("zet-files: ZF-04 benchmark failed: {err}");
+                std::process::exit(1);
+            }
+        }
     }
 
     if copy_benchmark.is_some() || copy_benchmark_dest.is_some() {

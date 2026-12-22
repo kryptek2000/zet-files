@@ -1,0 +1,32 @@
+== ZF-04-F2 live native Hyprland verification ==
+date_utc=2026-12-22T19:05:37Z
+binary=/home/bandit/Projects/zet-files/target/release/zet-files
+binary_sha256=be9cd4ac45d58913e909c4dd81c8d68ca06a233b6621a6298c6af60590708992
+compositor=Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+monitor_scale=1.5
+fixture=/tmp/zet-zf04-f2-live-3apifylq/fixture (disposable)
+isolation=ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR/CACHE_DIR under /tmp/zet-zf04-f2-live-3apifylq/app
+system_scroll={'input:natural_scroll': 'bool: false | set: false', 'input:touchpad:natural_scroll': 'bool: false | set: true', 'input:scroll_factor': 'float: 1.000000 | set: false', 'input:touchpad:scroll_factor': 'float: 0.400000 | set: true'}
+
+== F2-01 Commander pane refresh live verification ==
+launched pid=1554826 window=[647, 38] size=[621, 670]
+active pane before: ['copy-me.txt', 'keep.txt', 'move-me.txt']
+commander: ZET Commander — Left pane active
+inactive pane initial: ['Left', 'Lens']
+after copy: active=['copy-me.txt', 'keep.txt', 'move-me.txt'] inactive=['Left', 'Lens', 'copy-me.txt']
+after move: active=['copy-me.txt', 'keep.txt'] inactive=['Left', 'Lens', 'copy-me.txt', 'move-me.txt']
+
+== F2-02 ZET Lens scrolling live verification ==
+launched pid=1555113 window=[647, 38] size=[621, 670] scale=1.5
+Lens open: lines 1-19 of 120; explorer visible=['00-long.txt', 'filler-01.txt', 'filler-02.txt', 'filler-03.txt', 'filler-04.txt', 'filler-05.txt', 'filler-06.txt', 'filler-07.txt', 'filler-08.txt', 'filler-09.txt', 'filler-10.txt', 'filler-11.txt']
+Lens description: /tmp/zet-zf04-f2-live-3apifylq/fixture/Lens/00-long.txt; read-only preview in isolated worker; lines 1-19 of 120
+wheel down over explorer: explorer visible=['filler-03.txt', 'filler-04.txt', 'filler-05.txt', 'filler-06.txt', 'filler-07.txt', 'filler-08.txt', 'filler-09.txt', 'filler-10.txt', 'filler-11.txt', 'filler-12.txt', 'filler-13.txt', 'filler-14.txt']; Lens lines=(1, 19, 120)
+wheel down over Lens: Lens lines=4-22 of 120; explorer visible=['filler-03.txt', 'filler-04.txt', 'filler-05.txt', 'filler-06.txt', 'filler-07.txt', 'filler-08.txt', 'filler-09.txt', 'filler-10.txt', 'filler-11.txt', 'filler-12.txt', 'filler-13.txt', 'filler-14.txt']
+wheel up over Lens: Lens lines=1-19; explorer visible=['filler-03.txt', 'filler-04.txt', 'filler-05.txt', 'filler-06.txt', 'filler-07.txt', 'filler-08.txt', 'filler-09.txt', 'filler-10.txt', 'filler-11.txt', 'filler-12.txt', 'filler-13.txt', 'filler-14.txt']
+Lens scroll up past boundary: lines=(1, 19, 120)
+Lens scroll down past boundary: lines=(102, 120, 120)
+modal Navigator open + wheel: explorer=['filler-03.txt', 'filler-04.txt', 'filler-05.txt', 'filler-06.txt', 'filler-07.txt', 'filler-08.txt', 'filler-09.txt', 'filler-10.txt', 'filler-11.txt', 'filler-12.txt', 'filler-13.txt', 'filler-14.txt'] (before=['filler-03.txt', 'filler-04.txt', 'filler-05.txt', 'filler-06.txt', 'filler-07.txt', 'filler-08.txt', 'filler-09.txt', 'filler-10.txt', 'filler-11.txt', 'filler-12.txt', 'filler-13.txt', 'filler-14.txt']); Lens=(102, 120, 120) (before=(102, 120, 120))
+system scroll preferences: {'input:natural_scroll': 'bool: false | set: false', 'input:touchpad:natural_scroll': 'bool: false | set: true', 'input:scroll_factor': 'float: 1.000000 | set: false', 'input:touchpad:scroll_factor': 'float: 0.400000 | set: true'}
+direction check: wheel down moves explorer row forward and Lens line offset forward; both share the same normalized wheel_scroll_units mapping, so compositor/system natural-scroll sign preferences apply identically to both.
+
+== F2 live probe complete ==

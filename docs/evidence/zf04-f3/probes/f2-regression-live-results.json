@@ -1,0 +1,80 @@
+{
+  "date_utc": "2026-12-22T19:05:59Z",
+  "binary_sha256": "be9cd4ac45d58913e909c4dd81c8d68ca06a233b6621a6298c6af60590708992",
+  "fixture": "/tmp/zet-zf04-f2-live-3apifylq/fixture",
+  "system_scroll": {
+    "input:natural_scroll": "bool: false | set: false",
+    "input:touchpad:natural_scroll": "bool: false | set: true",
+    "input:scroll_factor": "float: 1.000000 | set: false",
+    "input:touchpad:scroll_factor": "float: 0.400000 | set: true"
+  },
+  "results": {
+    "f2_01": {
+      "before_active": [
+        "copy-me.txt",
+        "keep.txt",
+        "move-me.txt"
+      ],
+      "after_copy_active": [
+        "copy-me.txt",
+        "keep.txt",
+        "move-me.txt"
+      ],
+      "after_copy_inactive": [
+        "Left",
+        "Lens",
+        "copy-me.txt"
+      ],
+      "after_move_active": [
+        "copy-me.txt",
+        "keep.txt"
+      ],
+      "after_move_inactive": [
+        "Left",
+        "Lens",
+        "copy-me.txt",
+        "move-me.txt"
+      ],
+      "copy_target_exists": true,
+      "move_target_exists": true,
+      "move_source_exists": false,
+      "commander_label_after_move": "ZET Commander \u2014 Left pane active"
+    },
+    "f2_02": {
+      "lens_initial": [
+        1,
+        19,
+        120
+      ],
+      "explorer_initial_first": "00-long.txt",
+      "explorer_after_wheel_down_first": "filler-03.txt",
+      "lens_after_wheel_down": [
+        4,
+        22,
+        120
+      ],
+      "lens_after_wheel_up": [
+        1,
+        19
+      ],
+      "lens_top_boundary": [
+        1,
+        19,
+        120
+      ],
+      "lens_bottom_boundary": [
+        102,
+        120,
+        120
+      ],
+      "explorer_unchanged_while_lens_consumes": true,
+      "modal_navigator_wheel_isolated": true,
+      "system_scroll_preferences": {
+        "input:natural_scroll": "bool: false | set: false",
+        "input:touchpad:natural_scroll": "bool: false | set: true",
+        "input:scroll_factor": "float: 1.000000 | set: false",
+        "input:touchpad:scroll_factor": "float: 0.400000 | set: true"
+      }
+    }
+  }
+}

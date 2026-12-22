@@ -3,6 +3,7 @@
 //! them by the current Wayland output scale.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::icons::IconId;
 use crate::text::ShapedText;
@@ -173,6 +174,47 @@ pub struct IconPrim {
     pub tint: Rgba,
 }
 
+/// Decoded RGBA8 image ready for upload as a renderer texture. Identity is
+/// the monotonic `id`; replacement images always get a new id so cached GPU
+/// textures cannot alias stale content.
+pub struct ImageTexture {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for ImageTexture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageTexture")
+            .field("id", &self.id)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes", &self.rgba.len())
+            .finish()
+    }
+}
+
+impl ImageTexture {
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            width,
+            height,
+            rgba,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ImagePrim {
+    pub rect: Rect,
+    pub clip: Option<Rect>,
+    pub image: Arc<ImageTexture>,
+    pub opacity: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct TextPrim {
     pub shaped: Arc<ShapedText>,
@@ -187,6 +229,7 @@ pub struct TextPrim {
 pub struct Layer {
     pub rects: Vec<RectPrim>,
     pub icons: Vec<IconPrim>,
+    pub images: Vec<ImagePrim>,
     pub texts: Vec<TextPrim>,
 }
 
@@ -198,6 +241,22 @@ impl Layer {
 
     pub fn icon(&mut self, rect: Rect, icon: IconId, tint: Rgba) -> &mut Self {
         self.icons.push(IconPrim { rect, icon, tint });
+        self
+    }
+
+    pub fn image(
+        &mut self,
+        rect: Rect,
+        image: Arc<ImageTexture>,
+        clip: Option<Rect>,
+        opacity: f32,
+    ) -> &mut Self {
+        self.images.push(ImagePrim {
+            rect,
+            clip,
+            image,
+            opacity,
+        });
         self
     }
 

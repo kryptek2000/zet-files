@@ -5,16 +5,83 @@ outcome-aware terminal. Native Rust + wgpu + winit + AccessKit, built to feel at
 home on [Omarchy](https://omarchy.org): keyboard-first, raw-byte safe, honest
 about failures and secure by default.
 
-## Current candidate: ZF-03 Everyday File Manager Replacement
+## Current candidate: ZF-04 ZET Lens & Commander
 
-This branch (`feat/zf03-everyday-replacement`) builds on accepted ZF-00 through
-ZF-02-F1 with the **ZF-03 Everyday Replacement** milestone from the
+This branch (`feat/zf04-lens-commander`) builds on accepted ZF-00 through
+ZF-03-F1 with the **ZF-04 ZET Lens & Commander** milestone from the
 [game plan](docs/ZET-FILES-GAMEPLAN.md). Every filesystem mutation still flows
-through the journaled ZF-02 engine. Permanent deletion/Empty Trash and elevated
-privilege helpers remain deliberately absent; ZET Files does not install itself
-as a default handler or modify global Omarchy/Hyprland configuration.
+through the journaled ZF-02 engine. Previews, thumbnails and Navigator results
+are read-only navigation/preview hints and never mutation authority; Command
+Palette entries dispatch only to existing supported actions/commands. Permanent
+deletion/Empty Trash and elevated privilege
+helpers remain deliberately absent; ZET Files does not install itself as a
+default handler or modify global Omarchy/Hyprland configuration.
 
-Implemented in ZF-03:
+Implemented in ZF-04:
+
+- **ZET Commander dual panes**: `Ctrl+\` opens/closes a split Commander with
+  two independent panes (path, history, view, hidden flag, selection, scroll
+  and quick-search state preserved per pane), active-pane highlight, keyboard
+  focus (`Tab` switches panes), pointer divider drag, persisted ratio
+  (28–72%) and both pane tabs in `session.json`, plus `Copy →` / `Move →`
+  (`Alt+C` / `Alt+M`) that submit explicit captured source/destination targets
+  through the authoritative ZF-02 operation engine with normal conflicts,
+  progress, cancellation, journal receipts and revalidation. Affected panes
+  refresh automatically after copy/move receipts (including partial successes/
+  failures and both panes displaying the same directory) against actual
+  filesystem state, preserving active focus, navigation history, view mode,
+  scroll position and unaffected selections, with stale scan generations
+  rejected. The transferred target is automatically selected and minimally
+  revealed in the destination pane (including when it sorts outside the
+  current visible rows) with render invalidation and frame-presentation retry
+  so both panes update visually without clicks, focus changes or navigation.
+- **Read-only ZET Lens previews** (`Space` opens/closes; `+`/`-` zoom;
+  `PageUp`/`PageDown` browse PDF pages): real decoded images (PNG/JPEG/GIF/
+  WebP/BMP/ICO/PNM/SVG), syntax-highlighted source/text with line numbers,
+  a safe native Markdown subset (headings/lists/code/quotes; raw HTML is shown
+  literally, links are inert labels), PDF pages via optional `pdfinfo`/
+  `pdftoppm` (poppler), and audio/video metadata/poster/waveform via optional
+  `ffprobe`/`ffmpeg` plus a pure-Rust bounded WAV path. Decoding runs in
+  isolated constrained `--preview-worker` child processes with RLIMIT CPU/AS/
+  FSIZE/NOFILE/CORE, `no_new_privs`, seccomp denying network socket syscalls,
+  **kernel Landlock filesystem isolation** (read-only exact selected input,
+  read/execute trusted runtime resources, writable private 0700 workspace only;
+  inherited by all optional decoder children; fail closed with an honest
+  unsupported notice if isolation cannot be established), bounded
+  output/timeout, cancellation and stale-result rejection. Mouse-wheel and
+  high-resolution touchpad scrolling use the same normalized direction and
+  accumulation as the main explorer, clamp at Lens preview boundaries, and
+  consume wheel input over Lens/modals without scrolling the explorer
+  underneath. No scripts, HTML, external resources or network are
+  executed/loaded; malformed, oversized, symlink and unsupported inputs report
+  honest errors/notices.
+- **Lazy real thumbnails**: only visible grid cards request real image, PDF
+  page and video-poster thumbnails through a bounded `--thumbnail-worker`;
+  metadata/identity-keyed cache (raw path + device/inode/size/mtime/ctime/mode
+  + size) under `$XDG_CACHE_HOME/zet-files/thumbnails` (or
+  `ZET_FILES_CACHE_DIR`) bounded to 512 files / 16 MiB disk and 128 entries /
+  24 MiB memory; safe fallback icons for unsupported/failed entries; no
+  UI-thread file IO.
+- **Instant Navigator** (`Ctrl+P` fuzzy names, `Ctrl+Shift+F` names + content):
+  scoped recursive search of an explicit editable root with hidden-file
+  preference, default exclusions (`.git`, `node_modules`, `target`, `.cache`,
+  `dist`), incremental progress/batches, cancellation, stale-request rejection,
+  2 bounded traversal workers, depth 12 / 50,000 entries / 64 MiB content /
+  2 MiB per-file / 500 results limits, symlink-loop prevention (links never
+  followed), no persistent index, and explicit truncated/cancelled/error
+  status. Activating a result navigates normally and re-resolves authoritative
+  entries; results are never mutation targets.
+- **Searchable Command Palette** (`Ctrl+Shift+P`): real supported commands
+  only, multi-token fuzzy filtering over labels/categories/shortcut labels,
+  live contextual availability with honest disabled reasons, keyboard/pointer
+  activation and AccessKit dialog/entry/list-item nodes with stale-token
+  rejection.
+- **Preserved ZF-00/01/02/03** behavior and native Signature UI: tabs,
+  bookmarks/recents, quick search, Open With, properties, devices/archives,
+  safe engine/journal/Trash, themes, list/grid, clipboard/DnD and
+  accessibility, with responsive wide/narrow/fractional/HiDPI layouts.
+
+Preserved ZF-03 feature summary:
 
 - **Native tabs and session management**: open/close/duplicate/switch tabs,
   per-tab directory, history, selection, scroll, view/hidden/sort and search,
@@ -77,12 +144,18 @@ cargo build --release --locked
 ZET_FILES_CONFIG_DIR=/tmp/cfg ZET_FILES_STATE_DIR=/tmp/state \
 ZET_FILES_TRASH_DIR=/tmp/trash ./target/release/zet-files \
   --capture /tmp/out.png --view grid .
-# new ZF-03 capture hooks
+# ZF-03/ZF-04 capture hooks
 ... --capture-search "report"   # quick search scene
 ... --capture-tab /some/dir     # extra tab (repeatable)
 ... --capture-properties        # properties modal
 ... --capture-archive /path/file.zip
 ... --capture-openwith /path/file.txt
+... --capture-commander --capture-commander-right /other/pane
+... --capture-lens [--capture-lens-page 2]
+... --capture-navigator "rdm" --capture-navigator-root /search/root
+... --capture-content-search "needle" --capture-navigator-root /search/root
+... --capture-palette commander
+... --view grid --capture-thumbnails /media/folder
 
 # desktop entry validation and isolated packaging build/verify
 desktop-file-validate packaging/org.zetfiles.ZetFiles.desktop
@@ -112,6 +185,12 @@ tools/package/verify_packaging.sh
 | `Ctrl+J` | Toggle non-modal Operations center |
 | `Ctrl+Shift+N` / `Ctrl+Alt+N` | New Folder / New File dialog |
 | `Ctrl+H` / `Ctrl+B` / `Ctrl+I` | Toggle hidden files / Places rail / Inspector |
+| `Ctrl+\` | Toggle ZET Commander dual panes |
+| `Tab` (Commander list focus) / `Alt+C` / `Alt+M` | Switch active pane / Copy selection to other pane / Move selection to other pane (header arrows point to the destination pane, flipping left when the right pane is active) |
+| `Space` / `Shift+Space` | Open/close ZET Lens for primary selection / Toggle primary selection |
+| `+`/`=` / `-` / `PageUp`/`PageDown` (Lens PDF) | Zoom Lens image/PDF / Previous/next PDF page |
+| `Ctrl+P` / `Ctrl+Shift+F` | Instant Navigator fuzzy names / scoped names + content |
+| `Ctrl+Shift+P` | Searchable Command Palette |
 | `Ctrl+R` / `F5` | Refresh folder/Trash/theme/bookmarks/devices |
 | Esc | Close modal/menu/search/path edit/ops/toast/drawer |
 | Mouse | Tabs/closes/new, rail (places/bookmarks/recents/devices incl right-click menu), items, dialogs, modals, ops center, scrollbar |
@@ -134,6 +213,9 @@ Extract All / Extract Selected / Close.
 - Trash: freedesktop home Trash plus topdir volume trash when needed
   (`ZET_FILES_TRASH_DIR` override). Validation requires owner-only 0700 and
   symlink-free ancestors.
+- Thumbnail cache: `$XDG_CACHE_HOME/zet-files/thumbnails` (`ZET_FILES_CACHE_DIR`
+  override); bounded 512 files / 16 MiB on disk (24 MiB / 128 entries memory).
+  Safe to delete at any time; metadata changes regenerate keys automatically.
 - Theme: read-only Omarchy current theme (`ZET_FILES_THEME_DIR` override).
 - Omarchy/Hyprland/default-manager configuration is never written. Optional
   integration steps and rollback instructions are in
@@ -160,9 +242,24 @@ python3 tools/bench/bench_copy.py --binary target/release/zet-files \
   --out docs/evidence/zf03/benchmarks --runs 3
 ```
 
-ZF-03 evidence is indexed in [`docs/evidence/zf03/README.md`](docs/evidence/zf03/README.md);
-closure is [`docs/ZF-03-CLOSURE.md`](docs/ZF-03-CLOSURE.md). Prior accepted
-evidence/closure remain under `docs/evidence/` and `docs/ZF-0*-CLOSURE.md`.
+ZF-04 evidence commands:
+
+```bash
+tools/capture/run_zf04_captures.sh docs/evidence/zf04/captures
+tools/probes/zf04_live_probe.sh docs/evidence/zf04
+tools/probes/zf04_native_probe.sh docs/evidence/zf04/probes
+python3 tools/bench/bench_zf04.py --binary target/release/zet-files \
+  --out docs/evidence/zf04/benchmarks/preview-search
+python3 tools/bench/run_benchmarks.py --binary target/release/zet-files \
+  --out docs/evidence/zf04/benchmarks/explorer --sizes 10000,100000 \
+  --views list,grid --warm-runs 3 --baseline-summary docs/evidence/benchmarks/summary.json
+```
+
+ZF-04 evidence is indexed in [`docs/evidence/zf04/README.md`](docs/evidence/zf04/README.md);
+closure is [`docs/ZF-04-CLOSURE.md`](docs/ZF-04-CLOSURE.md). Preserved ZF-03
+evidence is indexed in [`docs/evidence/zf03/README.md`](docs/evidence/zf03/README.md);
+prior accepted evidence/closure remain under `docs/evidence/` and
+`docs/ZF-0*-CLOSURE.md`.
 
 ## Supported archive formats and limits
 
@@ -177,11 +274,47 @@ evidence/closure remain under `docs/evidence/` and `docs/ZF-0*-CLOSURE.md`.
   symlinks and any extraction limit overflow. Selection revalidates archive
   identity; extraction stages via the safe engine and uses conflict rules.
 
-## Known limitations (ZF-03, honest)
+## Known limitations (ZF-04, honest)
 
-- No ZF-04 features: no split-pane Commander, no content previews/thumbnails,
-  no recursive or content search/indexing, no Git intelligence, AI or remote
-  transports. Search is current-directory filename filtering only.
+- ZET Lens PDF page rendering requires optional `pdfinfo`/`pdftoppm`
+  (poppler-utils); audio/video decoding beyond pure-Rust WAV requires optional
+  `ffprobe`/`ffmpeg`. When a decoder is absent Lens reports an honest
+  unsupported notice (metadata-only is never faked). PDF rendering is one page
+  per isolated request; huge PDF pages or images outside pixel/size limits are
+  rejected honestly. Markdown is a bounded safe native subset, not a full
+  CommonMark/GFM implementation; links are inert labels, raw HTML is literal
+  and remote images/resources are never fetched.
+- Preview/thumbnail workers are constrained child processes (rlimits,
+  `no_new_privs`, network-denying seccomp, bounded output/timeout, kernel
+  Landlock filesystem isolation) and external decoders run with direct argv
+  and a `file`-only protocol whitelist. Landlock allows read-only access to the
+  exact selected input file (opened `O_PATH|O_NOFOLLOW` for the rule), trusted
+  runtime directories/files for the dynamic loader and optional poppler/ffmpeg
+  internals, and write access only inside a per-request mode-0700 workspace
+  that is removed by the parent after the child exits/is killed. Sibling
+  files, absolute paths, symlink targets and decoder-driven external playlist/
+  file references are denied by the kernel (`EACCES`), and if the workspace is
+  invalid or Landlock cannot be installed the worker refuses to decode rather
+  than falling back. The address-space limit is generous enough for optional
+  media decoders and is still a bounded per-child limit; a decoder crash/
+  timeout/limit is surfaced as an honest Lens/thumbnail fallback, never a
+  crash. Thumbnail decoding of very large images is bounded by the same image
+  limits and lazy visible-only request queue.
+- Instant Navigator is an ephemeral bounded scan, not a persistent index:
+  large trees stop at entry/depth/byte/result limits and report explicit
+  truncation; content search reads UTF-8/NUL-free text files up to 2 MiB each
+  and 64 MiB total; binary/non-UTF-8/oversized files are skipped for content
+  matching. Exclusions default to `.git`, `node_modules`, `target`, `.cache`
+  and `dist`; hidden inclusion follows the explorer hidden-file preference at
+  open time and can be toggled inside Navigator. There is no Git intelligence,
+  AI, remote/SFTP/SMB, duplicate finder, batch rename or storage visualization
+  (ZF-05+ scope).
+- Command Palette lists only implemented supported actions; disabled actions
+  explain why and do not pretend to work. Commander copies/moves use the same
+  ZF-02 engine and conflict/revalidation/journal rules as single-pane
+  operations; no new mutation path exists. System package installation and
+  default-manager changes remain out of scope (the installed ZF-03-F1 package
+  is intentionally left untouched during ZF-04 development).
 - Archive browsing supports the listed formats only and parses archive metadata
   on a bounded worker; extraction reads selected entries one at a time (tar.gz
   rescans the stream per entry), so very large multi-entry compressed archives
@@ -209,9 +342,11 @@ evidence/closure remain under `docs/evidence/` and `docs/ZF-0*-CLOSURE.md`.
 
 ## Status
 
-ZF-03 implementation candidate. Independent audit, owner live acceptance,
-merge, installation, default-manager change and release require separate owner
-authorization.
+ZF-04 implementation/evidence candidate. Independent audit, owner live
+acceptance, merge, installation, default-manager change and release require
+separate owner authorization. The existing system package remains ZF-03-F1
+(`zet-files 0.1.0-1`, SHA-256
+`ef3f39fa27735a4408d0ec8a01e2d9d2d74e87544caac0d5696d052042d8f275`).
 
 ## License
 

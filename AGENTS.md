@@ -5,7 +5,7 @@ These instructions derive from the owner-approved
 [ZF-00 execution contract](docs/phases/ZF-00-NATIVE-FOUNDATION.md). They apply
 to every change in this repository until the owner approves a new phase.
 
-## Current milestone: ZF-03 (Everyday File Manager Replacement)
+## Current milestone: ZF-04 (ZET Lens & Commander)
 
 - ZET Files is a **safe writable** native everyday file manager; every
   filesystem mutation must go through the authoritative engine in `src/ops/`
@@ -19,7 +19,7 @@ to every change in this repository until the owner approves a new phase.
   details, persistent journal receipts and non-destructive crash
   reconciliation, metadata/hardlink/sparse handling, bounded clipboard/DnD
   copy, native dialogs and Operations center.
-- ZF-03 scope added: native tabs with per-tab directory/history/selection/
+- Preserved ZF-03 scope: native tabs with per-tab directory/history/selection/
   scroll/view and persistent session restore (missing locations fail honestly);
   persistent bookmarks and recent locations in XDG config; bounded cancellable
   quick filename search that only filters authoritative entries; XDG default
@@ -27,11 +27,34 @@ to every change in this repository until the owner approves a new phase.
   cancellable directory sizing; discovered mounted/block devices and UDisks2
   mount/unmount/eject (no elevated helpers; block unmount/eject during active
   operations); bounded TAR/TGZ/ZIP browsing and safe extraction through the
-  operation engine (reject traversal/unsafe links/special entries/escapes and
-  enforce decompression limits); native application ID `org.zetfiles.ZetFiles`,
-  desktop entry, icon, Arch PKGBUILD and isolated packaging verification.
-  Search results and archive listings are never authority for mutations; the
-  engine always resolves raw paths and conflicts.
+  operation engine; native application ID `org.zetfiles.ZetFiles`, desktop
+  entry, icon, Arch PKGBUILD and isolated packaging verification. Search
+  results and archive listings are never authority for mutations; the engine
+  always resolves raw paths and conflicts.
+- ZF-04 scope added: dual-pane ZET Commander with independent pane state,
+  focus/divider persistence, automatic post-copy/move refresh of affected panes
+  against actual filesystem state (both panes same directory, partial success/
+  failure, preserved focus/history/view/scroll/unaffected selection, stale scan
+  generation rejection), automatic minimal reveal of transferred targets in
+  the inactive pane when they sort outside the visible rows, and render
+  invalidation/frame-presentation retry so visual frames update without input;
+  cross-pane Copy/Move submitted through the authoritative `src/ops/` engine;
+  read-only ZET Lens previews for images,
+  text/source, Markdown, PDF and optional audio/video via isolated constrained
+  child workers (`--preview-worker`/`--thumbnail-worker`, rlimits, no_new_privs,
+  network-denying seccomp, kernel Landlock filesystem allowlist for the exact
+  selected input + trusted runtime + private 0700 workspace, fail-closed when
+  isolation cannot be established, bounded output/timeout, stale/cancel
+  rejection; no scripts, HTML execution, external resources or network); lazy
+  bounded real thumbnails with
+  metadata/identity-keyed disk cache under `$XDG_CACHE_HOME/zet-files/thumbnails`;
+  Instant Navigator fuzzy-name and scoped recursive filename/content search
+  with explicit roots, hidden preference, exclusions, incremental progress,
+  cancellation, depth/entry/byte/result/concurrency bounds, symlink-loop
+  prevention and no persistent index; searchable contextual Command Palette of
+  real supported commands with shortcut labels and AccessKit focus/action
+  support. Previews, thumbnails and Navigator results are read-only navigation
+  hints and never mutation authority.
 - Hard safety rules:
   - Never overwrite silently. `ConflictPolicy::Ask` is the UI default;
     `ReplaceAuthorized`/Replace conflict choice requires an explicit user
@@ -66,15 +89,21 @@ to every change in this repository until the owner approves a new phase.
   override `ZET_FILES_CONFIG_DIR`). Operation journal/receipts live in
   `$XDG_STATE_HOME/zet-files/ops-journal.jsonl` (or `~/.local/state/zet-files`,
   diagnostic override `ZET_FILES_STATE_DIR`); Trash overrides use
-  `ZET_FILES_TRASH_DIR` for isolated tests/probes/captures. Never store journal
-  or Trash data in Omarchy/Hyprland config. Never touch the owner's real Trash
-  or state during tests/probes — use isolated temp dirs.
-- Do not begin ZF-04 or later features (split-pane Commander, advanced previews,
-  recursive content search, speculative indexing, Git intelligence, AI, remote
-  transport, batch organization). Preserve ZF-00/ZF-01/ZF-02 functionality and
-  visual language. Do not change the owner's actual default file manager or
-  global Omarchy/Hyprland configuration; optional instructions live only in
-  docs/ZF-03-DESKTOP-INTEGRATION.md and are never executed automatically.
+  `ZET_FILES_TRASH_DIR` for isolated tests/probes/captures. Thumbnail cache
+  lives in `$XDG_CACHE_HOME/zet-files/thumbnails` (diagnostic override
+  `ZET_FILES_CACHE_DIR`): bounded 512 files / 16 MiB disk, 128 entries /
+  24 MiB memory, metadata/identity-keyed invalidation. Never store journal,
+  navigator index or Trash data in Omarchy/Hyprland config. Never touch the
+  owner's real Trash, cache or state during tests/probes/captures — use
+  isolated temp dirs.
+- Do not begin ZF-05 or later features (batch rename, duplicate finder, storage
+  visualization, tags/smart collections, speculative indexing, Git
+  intelligence, AI, remote transport/SFTP/SMB, multi-window, batch
+  organization). Preserve ZF-00/ZF-01/ZF-02/ZF-03 functionality and visual
+  language. Do not change the owner's actual default file manager or global
+  Omarchy/Hyprland configuration; optional instructions live only in
+  docs/ZF-03-DESKTOP-INTEGRATION.md and are never executed automatically. Do
+  not replace the installed ZF-03-F1 system package during ZF-04 development.
 - Do not create fake controls or placeholder data. Every visible control,
   context-menu action, dialog and progress/cancel control must work; every
   count/byte/status must come from the filesystem, engine events or journal.
@@ -141,6 +170,11 @@ headless `--print-theme` smoke check.
 - `src/fs/search.rs`, `src/fs/properties.rs` — bounded cancellable filename search and async metadata/directory sizing
 - `src/platform/apps.rs`, `src/platform/devices.rs` — XDG MIME/app launch and UDisks2/device discovery/actions
 - `src/ops/archive.rs` — bounded TAR/TGZ/ZIP reader, validation/extraction limits and archive worker
+- `src/preview.rs` — ZET Lens read-only preview models, isolated preview child worker/sandbox and bounded PreviewClient
+- `src/thumbnail.rs` — constrained lazy thumbnail worker/client and metadata-keyed bounded XDG disk cache
+- `src/navigator.rs` — bounded cancellable recursive fuzzy-name/content Instant Navigator worker
+- `src/commands.rs` — real contextual Command Palette catalog and fuzzy command filter
+- `src/zf04_bench.rs` — headless benchmark driver for production preview/thumbnail/Navigator clients
 - `src/theme.rs` — Omarchy `colors.toml` parser, semantic palette, fallback
 - `src/text.rs` — cosmic-text shaping, font loading, layout cache
 - `src/icons.rs`, `assets/` — embedded vector icons and bundled OFL fonts
@@ -151,9 +185,13 @@ headless `--print-theme` smoke check.
 - `tools/probes/` — cooperating GTK4/clipboard/a11y/theme probes (not shipped)
 - `tools/zf-pointer/` — probe-only virtual pointer injector for pointer evidence
 - `tools/capture/`, `tools/bench/` — reproducible capture/benchmark scripts
-  (`run_zf02_captures.sh`, `bench_copy.py`, `run_benchmarks.py` with `--views list,grid`)
+  (`run_zf02_captures.sh`, `run_zf03_captures.sh`, `run_zf04_captures.sh`,
+  `bench_copy.py`, `bench_zf04.py`, `run_benchmarks.py` with `--views list,grid`)
+- `tools/probes/` — live Wayland interaction probe (`zf04_live_probe.sh`) and
+  native Omarchy/AT-SPI probe (`zf04_native_probe.sh`) plus cooperating probes
 - `docs/evidence/zf02/` — preserved ZF-02 captures, probes, journal, benchmarks
-- `docs/evidence/zf03/` — ZF-03 native UI captures, feature probes, repeated explorer and copy benchmarks, packaging verification
+- `docs/evidence/zf03/` — preserved ZF-03 native UI captures, feature probes, repeated explorer and copy benchmarks, packaging verification
+- `docs/evidence/zf04/` — ZF-04 native UI captures, live Wayland + native AT-SPI probes, repeated explorer and preview/thumbnail/Navigator benchmarks
 - `packaging/` — `org.zetfiles.ZetFiles.desktop`, app icon source and Arch-compatible `PKGBUILD`; `tools/package/verify_packaging.sh`
 - `docs/evidence/captures/`, `docs/evidence/zf01/` — accepted prior-phase evidence, preserved
 - `docs/adr/` — architecture decisions; `docs/evidence/` — recorded evidence

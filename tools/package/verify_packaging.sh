@@ -8,7 +8,7 @@ PKGVER=0.1.0
 mkdir -p "$REPO/target"
 # Build under the repo's gitignored target filesystem (disposable and removed
 # on exit) so a small /tmp tmpfs cannot cause a false build failure.
-WORK="$(mktemp -d "$REPO/target/zf03-packaging.XXXXXX")"
+WORK="$(mktemp -d "$REPO/target/zf04-packaging.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 
 echo "== validate desktop entry =="

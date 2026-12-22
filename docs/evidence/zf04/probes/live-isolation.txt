@@ -1,0 +1,10 @@
+cache_root=/tmp/zet-zf04-live.BrhYl7/cache
+thumbnails/171a05a8a52b190981298f69e5111759.png 4962
+thumbnails/2a2dea19c6e35c7ca09000fa643393ac.png 2202
+thumbnails/430e09273ad3699214469c89f2d0f9e2.png 5317
+thumbnails/5c3346520c676136d0c522420531f106.png 2183
+thumbnails/e10d110e83af26861ffdf5d189208276.png 1654
+config_files:
+config.toml
+session.json
+navigator_persistent_index_files: none

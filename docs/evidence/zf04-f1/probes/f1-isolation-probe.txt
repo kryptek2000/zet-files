@@ -1,0 +1,19 @@
+== ZF-04-F1 filesystem isolation probe ==
+date_utc=2026-12-22T16:23:10Z
+binary=/home/bandit/Projects/zet-files/target/release/zet-files
+binary_sha256=18ffceffd6b365e3e3f08e0eef975e7708fd988f0bd976a4dcd5227674c2ae7e
+kernel=7.3.6-17-omarchy
+landlock_lsm=landlock
+fixture=/tmp/zet-zf04-f1-probe.B7UnII/workspace (disposable; isolated work dirs)
+
+evil.mp4: rc=0 kind=error format=None audio_codec=None video_codec=None message="[concat @ 0x55616576cc80] Impossible to open '/tmp/zet-zf04-f1-probe.B7UnII/workspace/Security/secret.wav'\n/tmp/zet-zf04-f1-probe.B7UnII/workspace/Security/evil.mp4: Permission denied" stderr=''
+evil-link.mp4: rc=0 kind=error format=None audio_codec=None video_codec=None message="[concat @ 0x564431c6ac80] Impossible to open '/tmp/zet-zf04-f1-probe.B7UnII/workspace/Security/link.wav'\n/tmp/zet-zf04-f1-probe.B7UnII/workspace/Security/evil-link.mp4: Permission denied" stderr=''
+evil-abs.mp4: rc=0 kind=error format=None audio_codec=None video_codec=None message="[concat @ 0x556426c85c80] Unsafe file name '/tmp/zet-zf04-f1-probe.B7UnII/workspace/Security/secret.wav'\n/tmp/zet-zf04-f1-probe.B7UnII/workspace/Security/evil-abs.mp4: Operation not permitted" stderr=''
+evil-fileurl.mp4: rc=0 kind=error format=None audio_codec=None video_codec=None message="[concat @ 0x563668910c80] Unsafe file name 'file:///tmp/zet-zf04-f1-probe.B7UnII/workspace/Security/secret.wav'\n/tmp/zet-zf04-f1-probe.B7UnII/workspace/Security/evil-fileurl.mp4: Operation not permitted" stderr=''
+selected-video.mp4: rc=0 kind=media format=mov,mp4,m4a,3gp,3g2,mj2 audio_codec=None video_codec=h264 message=None stderr=''
+selected-report.pdf-page2: rc=0 kind=pdf format=None audio_codec=None video_codec=None message=None stderr=''
+invalid-workspace-preview: rc=0 kind=unsupported format=None audio_codec=None video_codec=None message='Filesystem isolation unavailable: private workspace permissions are not owner-only; preview refused' stderr=''
+invalid-workspace-thumbnail: rc=1 no-wire stdout=0 stderr='Filesystem isolation unavailable: private workspace permissions are not owner-only; preview refused'
+valid-thumbnail: rc=0 payload_bytes=40968 stderr=''
+
+isolation_mechanism=Landlock filesystem ruleset (selected input exact file read-only, private 0700 workspace writable/output, trusted runtime dirs read/execute) + rlimits + no_new_privs + network-denying seccomp + process group

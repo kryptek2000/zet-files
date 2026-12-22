@@ -17,10 +17,14 @@ use accesskit::{
 use accesskit_unix::Adapter;
 use winit::event_loop::EventLoopProxy;
 
+use crate::commands;
 use crate::fs::{
     Entry, EntryKind, display_path, format_modified, format_permissions, format_size_detail,
 };
-use crate::state::{AppState, DialogKind, DirStatus, FocusRegion, ViewMode, active_place_index};
+use crate::preview::PreviewData;
+use crate::state::{
+    AppState, DialogKind, DirStatus, FocusRegion, PaneSide, ViewMode, active_place_index,
+};
 use crate::ui::Layout;
 
 pub const ROOT: NodeId = NodeId(1);
@@ -93,6 +97,33 @@ pub const OPENWITH_ITEM_BASE: u64 = UI_COLLECTION_BASE + 5 * UI_COLLECTION_STRID
 pub const OPENWITH_SLOTS: u64 = 128;
 pub const ARCHIVE_ITEM_BASE: u64 = UI_COLLECTION_BASE + 6 * UI_COLLECTION_STRIDE;
 pub const ARCHIVE_SLOTS: u64 = 4096;
+pub const NAVIGATOR_ITEM_BASE: u64 = UI_COLLECTION_BASE + 7 * UI_COLLECTION_STRIDE;
+pub const NAVIGATOR_SLOTS: u64 = 512;
+pub const PALETTE_ITEM_BASE: u64 = UI_COLLECTION_BASE + 8 * UI_COLLECTION_STRIDE;
+pub const PALETTE_SLOTS: u64 = 256;
+pub const INACTIVE_ITEM_BASE: u64 = UI_COLLECTION_BASE + 9 * UI_COLLECTION_STRIDE;
+pub const INACTIVE_SLOTS: u64 = 1024;
+pub const COMMANDER_GROUP: NodeId = NodeId(860);
+pub const COMMANDER_LEFT: NodeId = NodeId(861);
+pub const COMMANDER_RIGHT: NodeId = NodeId(862);
+pub const COMMANDER_DIVIDER: NodeId = NodeId(863);
+pub const COMMANDER_COPY_OTHER: NodeId = NodeId(864);
+pub const COMMANDER_MOVE_OTHER: NodeId = NodeId(865);
+pub const LENS_PANEL: NodeId = NodeId(870);
+pub const LENS_CLOSE: NodeId = NodeId(871);
+pub const LENS_ZOOM_IN: NodeId = NodeId(872);
+pub const LENS_ZOOM_OUT: NodeId = NodeId(873);
+pub const LENS_PAGE_PREV: NodeId = NodeId(874);
+pub const LENS_PAGE_NEXT: NodeId = NodeId(875);
+pub const NAVIGATOR_PANEL: NodeId = NodeId(880);
+pub const NAVIGATOR_CLOSE: NodeId = NodeId(881);
+pub const NAVIGATOR_FIELD: NodeId = NodeId(882);
+pub const NAVIGATOR_ROOT_FIELD: NodeId = NodeId(883);
+pub const NAVIGATOR_MODE: NodeId = NodeId(884);
+pub const NAVIGATOR_HIDDEN: NodeId = NodeId(885);
+pub const PALETTE_PANEL: NodeId = NodeId(890);
+pub const PALETTE_CLOSE: NodeId = NodeId(891);
+pub const PALETTE_FIELD: NodeId = NodeId(892);
 
 /// Base and strides for generation + content-revision encoded item nodes.
 ///
@@ -311,6 +342,107 @@ pub fn resolve_archive_action(state: &AppState, id: NodeId) -> Option<usize> {
         ARCHIVE_SLOTS,
         token,
         archive.entries.len(),
+    )
+}
+
+fn navigator_token(state: &AppState, len: usize) -> u64 {
+    let request_id = state.navigator.as_ref().map(|n| n.request_id).unwrap_or(0);
+    ui_token(state, 0x6e617669, &[request_id, len as u64])
+}
+
+pub fn navigator_item_node(state: &AppState, index: usize) -> NodeId {
+    let len = state
+        .navigator
+        .as_ref()
+        .map(|n| n.results.len())
+        .unwrap_or(0);
+    collection_node(
+        NAVIGATOR_ITEM_BASE,
+        navigator_token(state, len),
+        NAVIGATOR_SLOTS,
+        index,
+    )
+}
+
+pub fn resolve_navigator_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let nav = state.navigator.as_ref()?;
+    resolve_collection(
+        id,
+        NAVIGATOR_ITEM_BASE,
+        NAVIGATOR_SLOTS,
+        navigator_token(state, nav.results.len()),
+        nav.results.len(),
+    )
+}
+
+fn palette_token(state: &AppState, query: &str, list: &[commands::PaletteCommand]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in query.as_bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut signature = 0x9e37_79b9_7f4a_7c15u64;
+    for command in list {
+        let id = command.id as u64;
+        signature ^= id ^ (u64::from(command.enabled) << 32);
+        signature = signature.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    ui_token(state, 0x70616c74, &[hash, list.len() as u64, signature])
+}
+
+pub fn palette_item_node(state: &AppState, index: usize) -> NodeId {
+    let query = state
+        .palette
+        .as_ref()
+        .map(|p| p.query.as_str())
+        .unwrap_or("");
+    let list = commands::filter_commands(state, query);
+    collection_node(
+        PALETTE_ITEM_BASE,
+        palette_token(state, query, &list),
+        PALETTE_SLOTS,
+        index,
+    )
+}
+
+pub fn resolve_palette_action(state: &AppState, id: NodeId) -> Option<usize> {
+    let palette = state.palette.as_ref()?;
+    let list = commands::filter_commands(state, &palette.query);
+    resolve_collection(
+        id,
+        PALETTE_ITEM_BASE,
+        PALETTE_SLOTS,
+        palette_token(state, &palette.query, &list),
+        list.len(),
+    )
+}
+
+fn inactive_token(state: &AppState) -> u64 {
+    let dir = &state.commander.inactive.dir;
+    let token = (dir.generation % GENERATION_SLOTS) * CONTENT_SLOTS
+        + (dir.content_revision % CONTENT_SLOTS);
+    mix64(token) & (UI_TOKEN_SLOTS - 1)
+}
+
+pub fn inactive_item_node(state: &AppState, pos: usize) -> NodeId {
+    collection_node(
+        INACTIVE_ITEM_BASE,
+        inactive_token(state),
+        INACTIVE_SLOTS,
+        pos,
+    )
+}
+
+pub fn resolve_inactive_action(state: &AppState, id: NodeId) -> Option<usize> {
+    if !state.commander.enabled {
+        return None;
+    }
+    resolve_collection(
+        id,
+        INACTIVE_ITEM_BASE,
+        INACTIVE_SLOTS,
+        inactive_token(state),
+        state.commander.inactive.dir.visible_len(),
     )
 }
 
@@ -1555,6 +1687,351 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         dialog_child = Some(DIALOG);
     }
 
+    // ---- ZF-04 Commander / Lens / Navigator / Command Palette ----
+    let mut commander_child = None;
+    if state.commander.enabled
+        && let Some((_, left_rect)) = layout.commander_panes.first()
+        && let Some((_, right_rect)) = layout.commander_panes.get(1)
+    {
+        let mut children = Vec::new();
+        let active = state.commander.active;
+        for (side, id, rect, path) in [
+            (PaneSide::Left, COMMANDER_LEFT, *left_rect, &state.dir.path),
+            (
+                PaneSide::Right,
+                COMMANDER_RIGHT,
+                *right_rect,
+                &state.dir.path,
+            ),
+        ] {
+            // The canonical path applies only to the active side; the other
+            // pane path comes from the inactive pane state.
+            let path = if side == active {
+                path
+            } else {
+                &state.commander.inactive.dir.path
+            };
+            let mut node = Node::new(Role::Button);
+            node.set_label(format!(
+                "{} pane{}",
+                side.label(),
+                if side == active { " (active)" } else { "" }
+            ));
+            node.set_description(format!(
+                "{}; {} entries",
+                display_path(path, Some(&state.home)),
+                if side == active {
+                    state.dir.visible_len()
+                } else {
+                    state.commander.inactive.dir.visible_len()
+                }
+            ));
+            node.set_bounds(scaled(rect, scale));
+            if side != active {
+                node.add_action(Action::Click);
+            }
+            if side == active {
+                node.set_selected(true);
+            }
+            nodes.push((id, node));
+            children.push(id);
+            let _ = PaneSide::Left;
+        }
+        if let Some(divider) = layout.commander_divider {
+            let mut node = Node::new(Role::Slider);
+            node.set_label("Commander divider");
+            node.set_description(format!(
+                "Adjustable pane split at {:.0}%",
+                state.commander.ratio * 100.0
+            ));
+            node.set_bounds(scaled(divider, scale));
+            node.add_action(Action::Increment);
+            node.add_action(Action::Decrement);
+            nodes.push((COMMANDER_DIVIDER, node));
+            children.push(COMMANDER_DIVIDER);
+        }
+        let destination = active.other();
+        let copy_label = format!(
+            "Copy selection to {} pane",
+            destination.label().to_lowercase()
+        );
+        let move_label = format!(
+            "Move selection to {} pane",
+            destination.label().to_lowercase()
+        );
+        for (id, label, rect) in [
+            (
+                COMMANDER_COPY_OTHER,
+                copy_label.as_str(),
+                layout.commander_copy_other,
+            ),
+            (
+                COMMANDER_MOVE_OTHER,
+                move_label.as_str(),
+                layout.commander_move_other,
+            ),
+        ] {
+            if let Some(rect) = rect {
+                let mut node = Node::new(Role::Button);
+                node.set_label(label);
+                node.set_bounds(scaled(rect, scale));
+                if state.dir.selected_count() > 0 {
+                    node.add_action(Action::Click);
+                } else {
+                    node.set_disabled();
+                }
+                nodes.push((id, node));
+                children.push(id);
+            }
+        }
+        for (pos, rect) in &layout.commander_inactive_items {
+            let Some(entry) = state.commander.inactive.dir.visible_entry(*pos) else {
+                continue;
+            };
+            let mut node = Node::new(Role::ListItem);
+            node.set_label(entry.display_name());
+            node.set_description(entry_summary(entry));
+            node.set_bounds(scaled(*rect, scale));
+            node.add_action(Action::Click);
+            if state.commander.inactive.dir.is_selected(&entry.name) {
+                node.set_selected(true);
+            }
+            let id = inactive_item_node(state, *pos);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        let mut group = Node::new(Role::Group);
+        group.set_label(format!("ZET Commander — {} pane active", active.label()));
+        group.set_children(children);
+        nodes.push((COMMANDER_GROUP, group));
+        commander_child = Some(COMMANDER_GROUP);
+    }
+
+    let mut lens_child = None;
+    if state.lens.open
+        && let Some(lens_layout) = &layout.lens
+    {
+        let mut children = Vec::new();
+        let mut close = Node::new(Role::Button);
+        close.set_label("Close ZET Lens");
+        close.set_bounds(scaled(lens_layout.close, scale));
+        close.add_action(Action::Click);
+        nodes.push((LENS_CLOSE, close));
+        children.push(LENS_CLOSE);
+        for (id, label, rect) in [
+            (LENS_ZOOM_IN, "Zoom in", lens_layout.zoom_in),
+            (LENS_ZOOM_OUT, "Zoom out", lens_layout.zoom_out),
+            (LENS_PAGE_PREV, "Previous PDF page", lens_layout.page_prev),
+            (LENS_PAGE_NEXT, "Next PDF page", lens_layout.page_next),
+        ] {
+            if let Some(rect) = rect {
+                let mut node = Node::new(Role::Button);
+                node.set_label(label);
+                node.set_bounds(scaled(rect, scale));
+                node.add_action(Action::Click);
+                nodes.push((id, node));
+                children.push(id);
+            }
+        }
+        let mut panel = Node::new(Role::Dialog);
+        let kind =
+            state
+                .lens
+                .data
+                .as_ref()
+                .map(|d| d.kind_label())
+                .unwrap_or(if state.lens.loading {
+                    "Loading"
+                } else {
+                    "Preview"
+                });
+        panel.set_label(format!("ZET Lens — {kind}"));
+        let mut desc = state
+            .lens
+            .path
+            .as_ref()
+            .map(|p| display_path(p, Some(&state.home)))
+            .unwrap_or_default();
+        desc.push_str("; read-only preview in isolated worker");
+        if state.lens.loading {
+            desc.push_str("; loading");
+        }
+        if let Some(err) = &state.lens.error {
+            desc.push_str(&format!("; {err}"));
+        }
+        if let Some(PreviewData::Pdf {
+            page, page_count, ..
+        }) = &state.lens.data
+        {
+            desc.push_str(&format!("; page {page} of {page_count}"));
+        }
+        if let Some(PreviewData::Text { lines, .. }) = &state.lens.data
+            && !lines.is_empty()
+        {
+            let inner_h = (lens_layout.content.h - 16.0).max(0.0);
+            let visible = (((inner_h - 22.0).max(17.0) / 17.0).floor() as usize).max(1);
+            let start = state.lens.scroll.min(lines.len().saturating_sub(1));
+            let end = (start + visible).min(lines.len());
+            desc.push_str(&format!("; lines {}-{} of {}", start + 1, end, lines.len()));
+        } else if let Some(PreviewData::Markdown { blocks, .. }) = &state.lens.data
+            && !blocks.is_empty()
+        {
+            desc.push_str(&format!(
+                "; scroll {} of {} blocks",
+                state.lens.scroll.min(state.lens.max_scroll(1)),
+                blocks.len()
+            ));
+        }
+        panel.set_description(desc);
+        panel.set_bounds(scaled(lens_layout.rect, scale));
+        panel.set_children(children);
+        nodes.push((LENS_PANEL, panel));
+        lens_child = Some(LENS_PANEL);
+    }
+
+    let mut navigator_child = None;
+    if let (Some(nav), Some(nav_layout)) = (&state.navigator, &layout.navigator) {
+        let mut children = Vec::new();
+        let mut close = Node::new(Role::Button);
+        close.set_label("Close Instant Navigator");
+        close.set_bounds(scaled(nav_layout.close, scale));
+        close.add_action(Action::Click);
+        nodes.push((NAVIGATOR_CLOSE, close));
+        children.push(NAVIGATOR_CLOSE);
+        let mut field = Node::new(Role::TextInput);
+        field.set_label("Navigator search query");
+        field.set_value(nav.query.clone());
+        field.set_bounds(scaled(nav_layout.field, scale));
+        nodes.push((NAVIGATOR_FIELD, field));
+        children.push(NAVIGATOR_FIELD);
+        let mut root_field = Node::new(Role::TextInput);
+        root_field.set_label("Navigator search root");
+        root_field.set_value(
+            nav.root_edit
+                .as_ref()
+                .map(|e| e.text.clone())
+                .unwrap_or_else(|| display_path(&nav.root, Some(&state.home))),
+        );
+        root_field.set_bounds(scaled(nav_layout.root_field, scale));
+        nodes.push((NAVIGATOR_ROOT_FIELD, root_field));
+        children.push(NAVIGATOR_ROOT_FIELD);
+        let mut mode = Node::new(Role::Switch);
+        mode.set_label(format!("Search mode: {}", nav.mode.label()));
+        mode.set_bounds(scaled(nav_layout.mode_toggle, scale));
+        mode.add_action(Action::Click);
+        nodes.push((NAVIGATOR_MODE, mode));
+        children.push(NAVIGATOR_MODE);
+        let mut hidden = Node::new(Role::Switch);
+        hidden.set_label(if nav.include_hidden {
+            "Hidden files included"
+        } else {
+            "Hidden files skipped"
+        });
+        hidden.set_toggled(if nav.include_hidden {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
+        hidden.set_bounds(scaled(nav_layout.hidden_toggle, scale));
+        hidden.add_action(Action::Click);
+        nodes.push((NAVIGATOR_HIDDEN, hidden));
+        children.push(NAVIGATOR_HIDDEN);
+        for (index, rect) in &nav_layout.items {
+            let Some(result) = nav.results.get(*index) else {
+                continue;
+            };
+            let mut node = Node::new(Role::ListItem);
+            let rel = result.path.strip_prefix(&nav.root).unwrap_or(&result.path);
+            node.set_label(crate::fs::sanitize_os_str(rel.as_os_str()));
+            let mut desc = match result.match_kind {
+                crate::navigator::NavigatorMatch::Name => "filename match".to_string(),
+                crate::navigator::NavigatorMatch::Content => {
+                    format!("content match line {}", result.line.unwrap_or(0))
+                }
+            };
+            if let Some(snippet) = &result.snippet {
+                desc.push_str(": ");
+                desc.push_str(snippet);
+            }
+            node.set_description(desc);
+            node.set_bounds(scaled(*rect, scale));
+            node.add_action(Action::Click);
+            if *index == nav.selected {
+                node.set_selected(true);
+            }
+            let id = navigator_item_node(state, *index);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        let mut panel = Node::new(Role::Dialog);
+        panel.set_label("Instant Navigator");
+        panel.set_description(format!(
+            "{} entries scanned, {} results{}",
+            nav.scanned_entries,
+            nav.results.len(),
+            nav.truncated
+                .as_ref()
+                .map(|t| format!("; {t}"))
+                .unwrap_or_default()
+        ));
+        panel.set_bounds(scaled(nav_layout.rect, scale));
+        panel.set_children(children);
+        nodes.push((NAVIGATOR_PANEL, panel));
+        navigator_child = Some(NAVIGATOR_PANEL);
+    }
+
+    let mut palette_child = None;
+    if let (Some(palette), Some(palette_layout)) = (&state.palette, &layout.palette) {
+        let list = commands::filter_commands(state, &palette.query);
+        let mut children = Vec::new();
+        let mut close = Node::new(Role::Button);
+        close.set_label("Close Command Palette");
+        close.set_bounds(scaled(palette_layout.close, scale));
+        close.add_action(Action::Click);
+        nodes.push((PALETTE_CLOSE, close));
+        children.push(PALETTE_CLOSE);
+        let mut field = Node::new(Role::TextInput);
+        field.set_label("Command palette search");
+        field.set_value(palette.query.clone());
+        field.set_bounds(scaled(palette_layout.field, scale));
+        nodes.push((PALETTE_FIELD, field));
+        children.push(PALETTE_FIELD);
+        for (index, rect) in &palette_layout.items {
+            let Some(command) = list.get(*index) else {
+                continue;
+            };
+            let mut node = Node::new(Role::ListItem);
+            node.set_label(command.label);
+            node.set_description(format!(
+                "{}; shortcut {}{}",
+                command.category,
+                command.shortcut,
+                command
+                    .reason
+                    .map(|r| format!("; unavailable: {r}"))
+                    .unwrap_or_default()
+            ));
+            node.set_bounds(scaled(*rect, scale));
+            if command.enabled {
+                node.add_action(Action::Click);
+            } else {
+                node.set_disabled();
+            }
+            if *index == palette.selected {
+                node.set_selected(true);
+            }
+            let id = palette_item_node(state, *index);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        let mut panel = Node::new(Role::Dialog);
+        panel.set_label("Command Palette");
+        panel.set_bounds(scaled(palette_layout.rect, scale));
+        panel.set_children(children);
+        nodes.push((PALETTE_PANEL, panel));
+        palette_child = Some(PALETTE_PANEL);
+    }
+
     // ---- Window root (assembled after children exist) ----
     let mut root_children: Vec<NodeId> = vec![TOPBAR];
     if let Some(tabbar) = tabbar_child {
@@ -1569,6 +2046,18 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
     }
     root_children.push(STATUS);
     root_children.push(OPS_TOGGLE);
+    if let Some(commander) = commander_child {
+        root_children.push(commander);
+    }
+    if let Some(lens) = lens_child {
+        root_children.push(lens);
+    }
+    if let Some(navigator) = navigator_child {
+        root_children.push(navigator);
+    }
+    if let Some(palette) = palette_child {
+        root_children.push(palette);
+    }
     if let Some(menu) = menu_child {
         root_children.push(menu);
     }
@@ -1602,7 +2091,11 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
     nodes.insert(0, (ROOT, root));
 
     // ---- Focus ----
-    let focus = if state.open_with.is_some() && layout.open_with.is_some() {
+    let focus = if state.palette.is_some() && layout.palette.is_some() {
+        PALETTE_FIELD
+    } else if state.navigator.is_some() && layout.navigator.is_some() {
+        NAVIGATOR_FIELD
+    } else if state.open_with.is_some() && layout.open_with.is_some() {
         if let Some(ow) = &state.open_with
             && let Some((index, _)) = layout.open_with.as_ref().and_then(|l| l.items.first())
         {
