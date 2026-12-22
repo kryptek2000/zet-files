@@ -1,0 +1,51 @@
+/home/bandit/Projects/zet-files/tools/probes/a11y_probe.py:39: DeprecationWarning: Atspi.Action.get_action_name is deprecated
+  names.append(Atspi.Action.get_action_name(node, i))
+A11Y frame before: 'ZET Files — Documents'
+[application] name='zet-files' actions=[] states= children=1
+  [frame] name='ZET Files — Documents' description='/tmp/zet-zf04-native.vuLklx/workspace/Documents' actions=[] states=active,enabled,sensitive,showing,visible children=6
+    [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=12
+      [button] name='Back' actions=[] states=showing,visible children=0
+      [button] name='Forward' actions=[] states=showing,visible children=0
+      [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [toggle button] name='Search this folder' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Show places rail' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Show inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [toggle button] name='List view' actions=['click'] states=enabled,pressed,sensitive,showing,visible children=0
+      [toggle button] name='Grid view' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [toggle button] name='Show hidden files' description='1 hidden entry in this folder' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to Root' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Current location: Documents' actions=[] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [button] name='Edit folder path' description='/tmp/zet-zf04-native.vuLklx/workspace/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [page tab list] name='Tabs' actions=[] states=enabled,horizontal,sensitive,showing,visible children=3
+      [page tab] name='Tab 1: Documents' description='/tmp/zet-zf04-native.vuLklx/workspace/Documents (active tab)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [button] name='Close tab 1' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='New tab' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list box] name='Files in /tmp/zet-zf04-native.vuLklx/workspace/Documents — 8 items, 1 hidden item' actions=[] states=enabled,sensitive,showing,vertical,visible children=8
+      [list item] name='Docs' description='Folder, not applicable, modified Dec 22 2026, 11:25, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Images' description='Folder, not applicable, modified Dec 22 2026, 11:25, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Media' description='Folder, not applicable, modified Dec 22 2026, 11:25, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Source' description='Folder, not applicable, modified Dec 22 2026, 11:25, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Unsupported' description='Folder, not applicable, modified Dec 22 2026, 11:25, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Meeting Notes.txt' description='Text document, 120 bytes, modified Dec 31 2025, 19:00, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Projects.txt' description='Text document, 59 bytes, modified Dec 31 2025, 19:00, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='README.md' description='Markdown document, 296 bytes, modified Dec 31 2025, 19:00, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [status bar] name='8 items · 1 hidden' actions=[] states=enabled,sensitive,showing,visible children=0
+    [button] name='Operations' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [dialog] name='Command Palette' actions=[] states=active,enabled,sensitive,showing,visible children=6
+      [button] name='Close Command Palette' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [entry] name='Command palette search' actions=[] states=editable,enabled,focusable,focused,selectable-text,sensitive,showing,single-line,visible children=0
+      [list item] name='Toggle ZET Commander' description='Layout; shortcut Ctrl+\\' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [list item] name='Copy selection to other pane' description='Commander; shortcut Alt+C; unavailable: Commander is not active' actions=[] states=showing,visible children=0
+      [list item] name='Focus other Commander pane' description='Commander; shortcut Tab; unavailable: Commander is not active' actions=[] states=showing,visible children=0
+      [list item] name='Move selection to other pane' description='Commander; shortcut Alt+M; unavailable: Commander is not active' actions=[] states=showing,visible children=0
+A11Y action click on [list item] 'Toggle ZET Commander': result=True
+A11Y frame after: 'ZET Files — Documents'
+[application] name='zet-files' actions=[] states= children=1
+  [frame] name='ZET Files — Documents' description='/tmp/zet-zf04-native.vuLklx/workspace/Documents' actions=[] states=active,enabled,sensitive,showing,visible children=7
+    [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=12
+    [page tab list] name='Tabs' actions=[] states=enabled,horizontal,sensitive,showing,visible children=3
+    [list box] name='Files in /tmp/zet-zf04-native.vuLklx/workspace/Documents — 8 items, 1 hidden item' actions=[] states=enabled,focusable,focused,sensitive,showing,vertical,visible children=8
+    [status bar] name='8 items · 1 hidden' actions=[] states=enabled,sensitive,showing,visible children=0
+    [button] name='Operations' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [panel] name='ZET Commander — Left pane active' actions=[] states=enabled,sensitive,showing,visible children=9
+    [status bar] name='ZET Commander active · Tab switches panes · Alt+C copy · Alt+M move' actions=[] states=enabled,sensitive,showing,visible children=0

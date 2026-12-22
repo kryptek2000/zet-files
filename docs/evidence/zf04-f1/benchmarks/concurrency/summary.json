@@ -1,0 +1,95 @@
+{
+  "date_utc": "2026-12-22T16:25:47Z",
+  "binary": "/home/bandit/Projects/zet-files/target/release/zet-files",
+  "binary_sha256": "18ffceffd6b365e3e3f08e0eef975e7708fd988f0bd976a4dcd5227674c2ae7e",
+  "platform": "Linux-7.3.6-17-omarchy-x86_64-with-glibc2.44",
+  "kernel": "7.3.6-17-omarchy",
+  "compositor": "nested headless Sway (sway version 1.12)",
+  "renderer": "WGPU_BACKEND=gl (llvmpipe software GL under headless wlroots)",
+  "isolation": "disposable fixture and ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR/CACHE_DIR under temp dir",
+  "fixture": {
+    "media_images": 12,
+    "media_dimensions": "3200x2400 PNG",
+    "parent_filler_files": 900,
+    "dual_pane_commander_enabled": true,
+    "thumbnail_cache_files": 9
+  },
+  "elapsed_seconds": 13.78,
+  "sampling_interval_ms": 10,
+  "samples": 1174,
+  "peak_combined_rss_kb": 468672,
+  "peak_app_rss_kb": 213104,
+  "peak_app_hwm_kb": 213104,
+  "peak_child_rss_kb": 148672,
+  "peak_child_hwm_kb": 148672,
+  "peak_app_threads": 28,
+  "peak_descendants": 2,
+  "peak_preview_workers": 1,
+  "peak_thumbnail_workers": 1,
+  "samples_with_preview_and_thumbnail": 54,
+  "samples_with_dual_pane_and_workers": 54,
+  "worker_observations": {
+    "thumbnail": {
+      "Seccomp": 2,
+      "Seccomp_filters": 1,
+      "NoNewPrivs": 1,
+      "Threads": 1,
+      "limits": {
+        "Max cpu time": {
+          "soft": "6",
+          "hard": "6"
+        },
+        "Max file size": {
+          "soft": "33554432",
+          "hard": "33554432"
+        },
+        "Max core file size": {
+          "soft": "0",
+          "hard": "0"
+        },
+        "Max open files": {
+          "soft": "64",
+          "hard": "64"
+        },
+        "Max address space": {
+          "soft": "1610612736",
+          "hard": "1610612736"
+        }
+      },
+      "peak_rss_kb": 148664,
+      "peak_hwm_kb": 148664,
+      "max_concurrent": 1
+    },
+    "preview": {
+      "Seccomp": 2,
+      "Seccomp_filters": 1,
+      "NoNewPrivs": 1,
+      "Threads": 1,
+      "limits": {
+        "Max cpu time": {
+          "soft": "6",
+          "hard": "6"
+        },
+        "Max file size": {
+          "soft": "33554432",
+          "hard": "33554432"
+        },
+        "Max core file size": {
+          "soft": "0",
+          "hard": "0"
+        },
+        "Max open files": {
+          "soft": "64",
+          "hard": "64"
+        },
+        "Max address space": {
+          "soft": "1610612736",
+          "hard": "1610612736"
+        }
+      },
+      "peak_rss_kb": 148672,
+      "peak_hwm_kb": 148672,
+      "max_concurrent": 1
+    }
+  }
+}

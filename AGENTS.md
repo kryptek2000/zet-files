@@ -35,9 +35,12 @@ to every change in this repository until the owner approves a new phase.
   focus/divider persistence and cross-pane Copy/Move submitted through the
   authoritative `src/ops/` engine; read-only ZET Lens previews for images,
   text/source, Markdown, PDF and optional audio/video via isolated constrained
-  child workers (`--preview-worker`, rlimits, no_new_privs, network-denying
-  seccomp, bounded output/timeout, stale/cancel rejection; no scripts, HTML
-  execution, external resources or network); lazy bounded real thumbnails with
+  child workers (`--preview-worker`/`--thumbnail-worker`, rlimits, no_new_privs,
+  network-denying seccomp, kernel Landlock filesystem allowlist for the exact
+  selected input + trusted runtime + private 0700 workspace, fail-closed when
+  isolation cannot be established, bounded output/timeout, stale/cancel
+  rejection; no scripts, HTML execution, external resources or network); lazy
+  bounded real thumbnails with
   metadata/identity-keyed disk cache under `$XDG_CACHE_HOME/zet-files/thumbnails`;
   Instant Navigator fuzzy-name and scoped recursive filename/content search
   with explicit roots, hidden preference, exclusions, incremental progress,

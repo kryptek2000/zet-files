@@ -64,3 +64,14 @@ python3 tools/bench/bench_zf04.py --binary target/release/zet-files \
 
 It is headless (no compositor/GPU claim) and does not drop the kernel page
 cache; raw run values are retained without smoothing.
+
+## ZF-04-F1 concurrent resource sample
+
+`bench_zf04_f1_concurrency.py` launches the release app under a disposable
+nested headless Sway session with a heavy image grid folder and a heavy parent
+folder for the inactive Commander pane, samples `/proc` for the app and all
+descendant workers at 10 ms intervals while opening Lens and toggling Commander,
+and writes `raw.json`/`summary.json`/`SUMMARY.md` with peak combined/app/worker
+RSS, threads, concurrent preview+thumbnail workers, observed child limits and
+seccomp/no_new_privs status. It uses software GL llvmpipe and is a focused
+resource sample, not a general performance optimization claim.

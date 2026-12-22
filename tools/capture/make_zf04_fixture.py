@@ -255,6 +255,15 @@ def main() -> int:
         bytes([0, 1, 2, 3, 0, 255, 12, 90, 80, 70, 0, 7]),
     )
 
+    # Security regression fixture: ffmpeg concat playlist referencing a sibling
+    # audio file; isolated workers must refuse the indirect open.
+    security = ws / "Security"
+    make_wav(security / "secret.wav")
+    write(
+        security / "evil.mp4",
+        b"ffconcat version 1.0\nfile 'secret.wav'\n",
+    )
+
     write(
         ws / "Projects" / "zf04" / "README.md",
         b"# zf04 project\n\nRight-pane fixture for ZET Commander.\n",

@@ -36,9 +36,13 @@ Implemented in ZF-04:
   `ffprobe`/`ffmpeg` plus a pure-Rust bounded WAV path. Decoding runs in
   isolated constrained `--preview-worker` child processes with RLIMIT CPU/AS/
   FSIZE/NOFILE/CORE, `no_new_privs`, seccomp denying network socket syscalls,
-  bounded output/timeout, cancellation and stale-result rejection. No scripts,
-  HTML, external resources or network are executed/loaded; malformed,
-  oversized, symlink and unsupported inputs report honest errors/notices.
+  **kernel Landlock filesystem isolation** (read-only exact selected input,
+  read/execute trusted runtime resources, writable private 0700 workspace only;
+  inherited by all optional decoder children; fail closed with an honest
+  unsupported notice if isolation cannot be established), bounded
+  output/timeout, cancellation and stale-result rejection. No scripts, HTML,
+  external resources or network are executed/loaded; malformed, oversized,
+  symlink and unsupported inputs report honest errors/notices.
 - **Lazy real thumbnails**: only visible grid cards request real image, PDF
   page and video-poster thumbnails through a bounded `--thumbnail-worker`;
   metadata/identity-keyed cache (raw path + device/inode/size/mtime/ctime/mode
@@ -170,7 +174,7 @@ tools/package/verify_packaging.sh
 | `Ctrl+Shift+N` / `Ctrl+Alt+N` | New Folder / New File dialog |
 | `Ctrl+H` / `Ctrl+B` / `Ctrl+I` | Toggle hidden files / Places rail / Inspector |
 | `Ctrl+\` | Toggle ZET Commander dual panes |
-| `Tab` (Commander list focus) / `Alt+C` / `Alt+M` | Switch active pane / Copy selection to other pane / Move selection to other pane |
+| `Tab` (Commander list focus) / `Alt+C` / `Alt+M` | Switch active pane / Copy selection to other pane / Move selection to other pane (header arrows point to the destination pane, flipping left when the right pane is active) |
 | `Space` / `Shift+Space` | Open/close ZET Lens for primary selection / Toggle primary selection |
 | `+`/`=` / `-` / `PageUp`/`PageDown` (Lens PDF) | Zoom Lens image/PDF / Previous/next PDF page |
 | `Ctrl+P` / `Ctrl+Shift+F` | Instant Navigator fuzzy names / scoped names + content |
@@ -269,13 +273,21 @@ prior accepted evidence/closure remain under `docs/evidence/` and
   CommonMark/GFM implementation; links are inert labels, raw HTML is literal
   and remote images/resources are never fetched.
 - Preview/thumbnail workers are constrained child processes (rlimits,
-  `no_new_privs`, network-denying seccomp, bounded output/timeout) and external
-  decoders run with direct argv and a `file`-only protocol whitelist. The
-  address-space limit is generous enough for optional media decoders and is
-  still a bounded per-child limit; a decoder crash/timeout/limit is surfaced as
-  an honest Lens/thumbnail fallback, never a crash. Thumbnail decoding of very
-  large images is bounded by the same image limits and lazy visible-only
-  request queue.
+  `no_new_privs`, network-denying seccomp, bounded output/timeout, kernel
+  Landlock filesystem isolation) and external decoders run with direct argv
+  and a `file`-only protocol whitelist. Landlock allows read-only access to the
+  exact selected input file (opened `O_PATH|O_NOFOLLOW` for the rule), trusted
+  runtime directories/files for the dynamic loader and optional poppler/ffmpeg
+  internals, and write access only inside a per-request mode-0700 workspace
+  that is removed by the parent after the child exits/is killed. Sibling
+  files, absolute paths, symlink targets and decoder-driven external playlist/
+  file references are denied by the kernel (`EACCES`), and if the workspace is
+  invalid or Landlock cannot be installed the worker refuses to decode rather
+  than falling back. The address-space limit is generous enough for optional
+  media decoders and is still a bounded per-child limit; a decoder crash/
+  timeout/limit is surfaced as an honest Lens/thumbnail fallback, never a
+  crash. Thumbnail decoding of very large images is bounded by the same image
+  limits and lazy visible-only request queue.
 - Instant Navigator is an ephemeral bounded scan, not a persistent index:
   large trees stop at entry/depth/byte/result limits and report explicit
   truncation; content search reads UTF-8/NUL-free text files up to 2 MiB each

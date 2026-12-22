@@ -65,6 +65,8 @@ if [[ -f "$WS/Documents/Media/clip.mp4" ]]; then
 fi
 cap lens-unsupported-wide --capture-size 1440x900 --capture-scale 1.5 \
   --capture-lens --select-index 0 "$WS/Documents/Unsupported"
+cap lens-isolation-blocked --capture-size 1440x900 --capture-scale 1.5 \
+  --capture-lens --select-index 0 "$WS/Security"
 
 # Instant Navigator: fuzzy names, scoped content search, narrow layout.
 cap navigator-fuzzy-wide --capture-size 1440x900 --capture-scale 1.5 \

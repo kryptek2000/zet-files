@@ -46,3 +46,8 @@ are never shipped in the application binary and are not run by headless CI.
   dumps the accessible Commander/divider/pane/item nodes. It records that the
   owner config and default handler remain unchanged and never takes a
   whole-desktop screenshot.
+
+- `zf04_f1_isolation_probe.sh [OUT_DIR]` — focused ZF-04-F1 security repair
+  probe: exercises the release preview/thumbnail workers under Landlock with
+  ffmpeg concat sibling/symlink/absolute/file-URL external references, selected
+  normal video/PDF decoding, and fail-closed invalid-workspace notices.
