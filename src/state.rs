@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use crate::fs::places::Place;
 use crate::fs::properties::PropertiesData;
-use crate::fs::scan::ScanOutcome;
+use crate::fs::scan::{ScanMessage, ScanOutcome};
 use crate::fs::{Entry, EntryKind, ScanError, SortColumn, SortSpec, sanitize_os_str};
 use crate::icons::IconId;
 use crate::navigator::{NavigatorEvent, NavigatorMode, NavigatorResult};
@@ -2055,6 +2055,17 @@ pub enum ScanDestination {
     Inactive,
 }
 
+/// Result of applying a generation-tagged scan message to the inactive
+/// Commander pane. `invalidate_frame` tells the app layer to request a new
+/// rendered frame; `reveal_name` carries the operation target that must be
+/// brought into view once the refresh completes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InactiveScanUpdate {
+    pub applied: bool,
+    pub invalidate_frame: bool,
+    pub reveal_name: Option<OsString>,
+}
+
 impl AppState {
     /// Map an operation receipt (including partial successes/failures) to the
     /// panes whose directory listings must be refreshed against actual
@@ -2140,6 +2151,80 @@ impl AppState {
         inactive.dir.generation = generation;
         inactive.dir.begin_refresh();
         Some((generation, inactive.dir.path.clone(), inactive.dir.sort))
+    }
+
+    /// Apply one scan message to the inactive Commander pane if (and only if)
+    /// its generation currently owns that pane. Stale or active-owned messages
+    /// are ignored (`applied == false`). Every applied message invalidates the
+    /// frame; completing a refresh with a pending operation target returns
+    /// that target name so the app can reveal it in the destination pane.
+    pub fn apply_inactive_scan_message(&mut self, message: ScanMessage) -> InactiveScanUpdate {
+        let generation = message.generation();
+        if self.scan_destination(generation) != Some(ScanDestination::Inactive) {
+            return InactiveScanUpdate::default();
+        }
+        match message {
+            ScanMessage::DirMeta { meta, .. } => {
+                self.commander.inactive.dir.dir_meta = meta;
+                InactiveScanUpdate {
+                    applied: true,
+                    invalidate_frame: true,
+                    reveal_name: None,
+                }
+            }
+            ScanMessage::Batch { entries, .. } => {
+                self.commander.inactive.dir.append_entries(entries);
+                InactiveScanUpdate {
+                    applied: true,
+                    invalidate_frame: true,
+                    reveal_name: None,
+                }
+            }
+            ScanMessage::Sorted { order, .. } => {
+                self.commander.inactive.dir.apply_order(order);
+                InactiveScanUpdate {
+                    applied: true,
+                    invalidate_frame: true,
+                    reveal_name: None,
+                }
+            }
+            ScanMessage::Complete { outcome, .. } => {
+                let pending = outcome
+                    .fatal
+                    .is_none()
+                    .then(|| self.commander.inactive.dir.pending_select.clone())
+                    .flatten();
+                self.commander.inactive.dir.complete(outcome);
+                let reveal_name = pending.filter(|name| {
+                    self.commander
+                        .inactive
+                        .dir
+                        .visible_pos_of_name(name)
+                        .is_some()
+                });
+                InactiveScanUpdate {
+                    applied: true,
+                    invalidate_frame: true,
+                    reveal_name,
+                }
+            }
+        }
+    }
+
+    /// Minimally scroll the inactive pane so `name` is visible in its current
+    /// view mode, preserving the active pane and any already-visible scroll
+    /// position. Returns true when the inactive scroll row changed.
+    pub fn reveal_inactive_target(&mut self, name: &OsStr, cols: usize, rows: usize) -> bool {
+        if !self.commander.initialized {
+            return false;
+        }
+        let inactive = &mut self.commander.inactive;
+        let Some(pos) = inactive.dir.visible_pos_of_name(name) else {
+            return false;
+        };
+        let before = inactive.dir.scroll_row;
+        inactive.dir.reveal_pos(pos, inactive.view, cols, rows);
+        inactive.dir.scroll_row != before
     }
 
     /// True when a modal owns pointer/wheel input and the underlying explorer

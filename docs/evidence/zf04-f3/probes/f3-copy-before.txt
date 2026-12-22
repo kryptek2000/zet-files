@@ -1,0 +1,58 @@
+[frame] name='ZET Files — fixture' description='/tmp/zet-zf04-f3-live-xjce8tty/f3-copy/fixture' actions=[] states=active,enabled,sensitive,showing,visible
+  [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Back' actions=[] states=showing,visible
+    [button] name='Forward' actions=[] states=showing,visible
+    [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible
+    [toggle button] name='Search this folder' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Refresh folder and theme' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Show places rail' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Show inspector' actions=['click'] states=enabled,sensitive,showing,visible
+    [toggle button] name='List view' actions=['click'] states=enabled,pressed,sensitive,showing,visible
+    [toggle button] name='Grid view' actions=['click'] states=enabled,sensitive,showing,visible
+    [toggle button] name='Show hidden files' description='0 hidden entries in this folder' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Go to Root' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Go to tmp' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Go to zet-zf04-f3-live-xjce8tty' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Go to f3-copy' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Current location: fixture' actions=[] states=enabled,selectable,selected,sensitive,showing,visible
+    [button] name='Edit folder path' description='/tmp/zet-zf04-f3-live-xjce8tty/f3-copy/fixture' actions=['click'] states=enabled,sensitive,showing,visible
+  [page tab list] name='Tabs' actions=[] states=enabled,horizontal,sensitive,showing,visible
+    [page tab] name='Tab 1: fixture' description='/tmp/zet-zf04-f3-live-xjce8tty/f3-copy/fixture (active tab)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible
+    [button] name='Close tab 1' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='New tab' actions=['click'] states=enabled,sensitive,showing,visible
+  [list box] name='Files in /tmp/zet-zf04-f3-live-xjce8tty/f3-copy/fixture — 27 items' actions=[] states=enabled,sensitive,showing,vertical,visible
+    [list item] name='s-14.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-15.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-16.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-17.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-18.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-19.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-20.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-21.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-22.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-23.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='s-24.txt' description='Text document, 17 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='zzz-new.txt' description='Text document, 24 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644); primary selection' actions=['click'] states=enabled,focusable,focused,selectable,selected,sensitive,showing,visible
+  [status bar] name='27 items · 1 selected' actions=[] states=enabled,sensitive,showing,visible
+  [button] name='Operations' actions=['click'] states=enabled,sensitive,showing,visible
+  [panel] name='ZET Commander — Right pane active' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Left pane' description='/tmp/zet-zf04-f3-live-xjce8tty/f3-copy/fixture/dest; 30 entries' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Right pane (active)' description='/tmp/zet-zf04-f3-live-xjce8tty/f3-copy/fixture; 27 entries' actions=[] states=enabled,selectable,selected,sensitive,showing,visible
+    [slider] name='Commander divider' description='Adjustable pane split at 50%' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Copy selection to left pane' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Move selection to left pane' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-01.txt' description='Text document, 21 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-02.txt' description='Text document, 21 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-03.txt' description='Text document, 21 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-04.txt' description='Text document, 21 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-05.txt' description='Text document, 21 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-06.txt' description='Text document, 21 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-07.txt' description='Text document, 21 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-08.txt' description='Text document, 21 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-09.txt' description='Text document, 21 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-10.txt' description='Text document, 22 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-11.txt' description='Text document, 22 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-12.txt' description='Text document, 22 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-13.txt' description='Text document, 22 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='a-14.txt' description='Text document, 22 bytes, modified Dec 22 2026, 14:05, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+  [status bar] name='ZET Commander active · Tab switches panes · Alt+C copy · Alt+M move' actions=[] states=enabled,sensitive,showing,visible

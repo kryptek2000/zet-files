@@ -297,6 +297,68 @@ struct DndFetch {
     serial: AsyncRequestSerial,
 }
 
+/// Bookkeeping for render invalidation and successful frame presentation.
+/// State updates mark the frame dirty; rebuilding consumes the dirty flag and
+/// increments `builds`; only a completed surface present increments
+/// `presentations`. If presentation is deferred/reconfigured, the dirty flag
+/// is restored so the updated state is presented on the next frame without
+/// requiring a user event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameState {
+    dirty: bool,
+    builds: u64,
+    presentations: u64,
+    pending_present: bool,
+}
+
+impl FrameState {
+    pub const fn new_dirty() -> Self {
+        Self {
+            dirty: true,
+            builds: 0,
+            presentations: 0,
+            pending_present: false,
+        }
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn begin_build(&mut self) {
+        self.dirty = false;
+        self.builds += 1;
+        self.pending_present = true;
+    }
+
+    pub fn mark_presented(&mut self) {
+        self.presentations += 1;
+        self.pending_present = false;
+    }
+
+    /// A surface acquisition/deferred outcome (timeout, occluded, outdated or
+    /// lost) did not display the rebuilt frame: keep the frame pending.
+    pub fn retry_after_missed_present(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+
+    pub fn presentations(&self) -> u64 {
+        self.presentations
+    }
+
+    pub fn has_unpresented_build(&self) -> bool {
+        self.pending_present
+    }
+}
+
 pub struct App {
     state: AppState,
     text: TextEngine,
@@ -317,7 +379,7 @@ pub struct App {
     a11y: A11yBridge,
     window: Option<Arc<WindowShell>>,
     renderer: Option<Renderer>,
-    frame_dirty: bool,
+    frames: FrameState,
     modifiers: ModifiersState,
     pointer_down: bool,
     scroll_drag: bool,
@@ -350,6 +412,9 @@ pub struct App {
     /// Reveal the primary selection on the next rebuilt frame (after a view,
     /// filter, sort or selection change).
     reveal_primary_next: bool,
+    /// Newly transferred operation target awaiting minimal reveal in the
+    /// inactive Commander pane once its refresh scan completes.
+    reveal_inactive_name: Option<OsString>,
     // Timings and capture.
     window_created_at: Option<Instant>,
     renderer_ready_at: Option<Instant>,
@@ -536,7 +601,7 @@ impl App {
             a11y,
             window: None,
             renderer: None,
-            frame_dirty: true,
+            frames: FrameState::new_dirty(),
             modifiers: ModifiersState::empty(),
             pointer_down: false,
             scroll_drag: false,
@@ -565,6 +630,7 @@ impl App {
             thumbnail_request_seq: 0,
             commander_drag: false,
             reveal_primary_next: false,
+            reveal_inactive_name: None,
             window_created_at: None,
             renderer_ready_at: None,
             first_frame_at: None,
@@ -603,7 +669,7 @@ impl App {
         // when it arrives) rather than depending on winit's Wayland frame
         // callback scheduling, which can stall when state changes arrive from
         // a background worker while the window is idle.
-        self.frame_dirty = true;
+        self.frames.mark_dirty();
     }
 
     fn rebuild_frame(&mut self) {
@@ -622,11 +688,38 @@ impl App {
                 self.state.dir.clamp_scroll(self.state.view, cols, rows);
             }
         }
+        // After a copy/move refresh completes, bring the transferred target
+        // into view in the inactive pane using the same geometry as rendering.
+        // Active pane scroll, focus, selection and navigation stay untouched.
+        if let Some(name) = self.reveal_inactive_name.take()
+            && self.state.commander.enabled
+        {
+            let active_side = self.state.active_pane_side();
+            let inactive_rect = frame
+                .layout
+                .commander_panes
+                .iter()
+                .find(|(side, _)| *side == active_side.other())
+                .map(|(_, rect)| *rect);
+            if let Some(rect) = inactive_rect {
+                let inactive_view = self.state.commander.inactive.view;
+                let (pane_cols, pane_rows) = ui::commander_inactive_viewport(rect, inactive_view);
+                if self
+                    .state
+                    .reveal_inactive_target(&name, pane_cols, pane_rows)
+                {
+                    frame = build_frame(&self.state, &mut self.text, self.state.viewport);
+                    cols = frame.layout.grid_cols.max(1);
+                    rows = frame.layout.visible_rows.max(1);
+                    self.state.dir.clamp_scroll(self.state.view, cols, rows);
+                }
+            }
+        }
         self.scene = frame.scene;
         self.layout = frame.layout;
         self.scene_has_rows = self.state.dir.visible_len() > 0
             && !matches!(self.state.dir.status, DirStatus::Failed(_));
-        self.frame_dirty = false;
+        self.frames.begin_build();
         self.state.rail_scroll = self
             .state
             .rail_scroll
@@ -643,7 +736,7 @@ impl App {
         };
         if hover != self.state.hover {
             self.state.hover = hover;
-            self.frame_dirty = true;
+            self.frames.mark_dirty();
         }
         self.request_visible_thumbnails();
         self.update_cursor();
@@ -3841,33 +3934,28 @@ impl App {
     }
 
     fn handle_scan_message(&mut self, event_loop: &dyn ActiveEventLoop, message: ScanMessage) {
-        match message {
-            ScanMessage::DirMeta { generation, meta } => {
-                match self.state.scan_destination(generation) {
-                    Some(ScanDestination::Active) => {
-                        self.state.dir.dir_meta = meta;
-                        self.frame_dirty = true;
-                    }
-                    Some(ScanDestination::Inactive) => {
-                        self.state.commander.inactive.dir.dir_meta = meta;
-                        self.frame_dirty = true;
-                    }
-                    None => {}
+        // Centralized generation routing: active/inactive ownership is checked
+        // before dispatch, and stale generations can never update either pane.
+        match self.state.scan_destination(message.generation()) {
+            Some(ScanDestination::Inactive) => {
+                let update = self.state.apply_inactive_scan_message(message);
+                if update.invalidate_frame {
+                    self.frames.mark_dirty();
                 }
+                if update.reveal_name.is_some() {
+                    self.reveal_inactive_name = update.reveal_name;
+                }
+                return;
             }
-            ScanMessage::Batch {
-                generation,
-                entries,
-            } => {
-                match self.state.scan_destination(generation) {
-                    Some(ScanDestination::Active) => {}
-                    Some(ScanDestination::Inactive) => {
-                        self.state.commander.inactive.dir.append_entries(entries);
-                        self.frame_dirty = true;
-                        return;
-                    }
-                    None => return,
-                }
+            Some(ScanDestination::Active) => {}
+            None => return,
+        }
+        match message {
+            ScanMessage::DirMeta { meta, .. } => {
+                self.state.dir.dir_meta = meta;
+                self.frames.mark_dirty();
+            }
+            ScanMessage::Batch { entries, .. } => {
                 let now = Instant::now();
                 if self.first_batch_at.is_none() {
                     self.first_batch_at = Some(now);
@@ -3901,44 +3989,27 @@ impl App {
                     }
                 }
                 self.state.dir.append_entries(entries);
-                self.frame_dirty = true;
+                self.frames.mark_dirty();
             }
             ScanMessage::Sorted {
-                generation,
                 request_id: _,
                 sort: _,
                 order,
+                ..
             } => {
-                match self.state.scan_destination(generation) {
-                    Some(ScanDestination::Active) => {}
-                    Some(ScanDestination::Inactive) => {
-                        self.state.commander.inactive.dir.apply_order(order);
-                        self.frame_dirty = true;
-                        return;
-                    }
-                    None => return,
-                }
                 // Responses arrive in request order and the worker updates its
                 // retained keys after each one; applying every response for
                 // the current generation keeps the worker keys and UI entries
                 // in lockstep even when several sort clicks were queued.
                 self.state.dir.apply_order(order);
                 self.reveal_primary_next = true;
-                self.frame_dirty = true;
+                self.frames.mark_dirty();
             }
             ScanMessage::Complete {
                 generation,
                 outcome,
+                ..
             } => {
-                match self.state.scan_destination(generation) {
-                    Some(ScanDestination::Active) => {}
-                    Some(ScanDestination::Inactive) => {
-                        self.state.commander.inactive.dir.complete(outcome);
-                        self.frame_dirty = true;
-                        return;
-                    }
-                    None => return,
-                }
                 let now = Instant::now();
                 self.complete_at = Some(now);
                 self.scan_complete_seen = true;
@@ -3986,7 +4057,7 @@ impl App {
                 if self.state.search.active && !self.state.search_query.trim().is_empty() {
                     self.request_search();
                 }
-                self.frame_dirty = true;
+                self.frames.mark_dirty();
                 // A dropped regular file lands on NotADirectory: open its
                 // parent folder and select the file, all without UI-thread IO.
                 if failed_kind == Some(ScanErrorKind::NotADirectory) {
@@ -4069,7 +4140,7 @@ impl App {
                 self.pointer_down = true;
                 if self.state.path_edit.is_some() && !self.layout.breadcrumb.contains(x, y) {
                     self.cancel_path_edit();
-                    self.frame_dirty = true;
+                    self.frames.mark_dirty();
                     self.rebuild_frame();
                 }
                 let target = ui::hit_test(&self.layout, &self.state, x, y);
@@ -4101,7 +4172,7 @@ impl App {
         self.state.pointer = (x, y);
         if self.state.path_edit.is_some() {
             self.cancel_path_edit();
-            self.frame_dirty = true;
+            self.frames.mark_dirty();
             self.rebuild_frame();
         }
         let target = {
@@ -6403,7 +6474,7 @@ impl App {
         if self.window.is_none() || self.renderer.is_none() {
             return;
         }
-        if !self.frame_dirty {
+        if !self.frames.is_dirty() {
             self.maybe_capture(event_loop);
             if self.pending_exit {
                 event_loop.exit();
@@ -6420,6 +6491,7 @@ impl App {
         };
         match outcome {
             RenderOutcome::Presented => {
+                self.frames.mark_presented();
                 let now = Instant::now();
                 self.last_present_at = Some(now);
                 if self.first_frame_at.is_none() {
@@ -6461,11 +6533,14 @@ impl App {
                 self.bench_after_present(now, timing);
             }
             RenderOutcome::Reconfigured => {
+                self.frames.retry_after_missed_present();
                 if let Some(window) = &self.window {
                     window.window.request_redraw();
                 }
             }
-            RenderOutcome::Skipped => {}
+            RenderOutcome::Skipped => {
+                self.frames.retry_after_missed_present();
+            }
         }
         self.maybe_capture(event_loop);
         if self.pending_exit {
@@ -6562,7 +6637,7 @@ impl App {
                 cols,
                 self.layout.visible_rows.max(1),
             );
-            self.frame_dirty = true;
+            self.frames.mark_dirty();
             let step_start = Instant::now();
             let rebuild_start = Instant::now();
             self.rebuild_frame();
@@ -6575,6 +6650,7 @@ impl App {
             };
             let elapsed_ms = step_start.elapsed().as_secs_f64() * 1000.0;
             if outcome == RenderOutcome::Presented {
+                self.frames.mark_presented();
                 presented += 1;
                 total.push(elapsed_ms);
                 cpu.push(rebuild_ms + timing.cpu_ms());
@@ -6903,7 +6979,7 @@ impl ApplicationHandler for App {
         self.renderer = Some(renderer);
         self.renderer_ready_at = Some(Instant::now());
         self.window = Some(window.clone());
-        self.frame_dirty = true;
+        self.frames.mark_dirty();
         self.rebuild_frame();
         window.window.request_redraw();
     }
@@ -6936,7 +7012,7 @@ impl ApplicationHandler for App {
                     (size.width as f32 / scale).max(1.0),
                     (size.height as f32 / scale).max(1.0),
                 );
-                self.frame_dirty = true;
+                self.frames.mark_dirty();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.state.scale = scale_factor as f32;
@@ -6945,7 +7021,7 @@ impl ApplicationHandler for App {
                     (size.width as f32 / self.state.scale).max(1.0),
                     (size.height as f32 / self.state.scale).max(1.0),
                 );
-                self.frame_dirty = true;
+                self.frames.mark_dirty();
             }
             WindowEvent::Focused(focused) => {
                 self.state.window_focused = focused;
@@ -7057,7 +7133,7 @@ impl ApplicationHandler for App {
         let now = Instant::now();
         self.sync_lens_selection();
         if self.state.expire_transient(now) {
-            self.frame_dirty = true;
+            self.frames.mark_dirty();
         }
         if self.options.probe_clipboard_read
             && !self.clipboard_probe_started
@@ -7077,7 +7153,7 @@ impl ApplicationHandler for App {
         // completed listing is always drawn immediately.
         let mut passes = 0;
         let mut throttle_until: Option<Instant> = None;
-        while self.frame_dirty && !self.capture_done && passes < 3 {
+        while self.frames.is_dirty() && !self.capture_done && passes < 3 {
             if self.state.dir.is_loading()
                 && let Some(last) = self.last_present_at
             {

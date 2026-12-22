@@ -45,6 +45,48 @@ const BRAND_TEXT_MIN: f32 = 800.0;
 const REFRESH_BUTTON_MIN: f32 = 900.0;
 const WHITE: Rgb = Rgb::new(255, 255, 255);
 
+const COMMANDER_INACTIVE_PAD: f32 = 6.0;
+const COMMANDER_INACTIVE_TOP: f32 = 40.0;
+const COMMANDER_LIST_HEADER_H: f32 = 26.0;
+const COMMANDER_LIST_TOP_GAP: f32 = 3.0;
+const COMMANDER_LIST_ROW_H: f32 = 32.0;
+const COMMANDER_GRID_MIN_W: f32 = 136.0;
+const COMMANDER_GRID_MAX_COLS: usize = 5;
+const COMMANDER_GRID_GAP: f32 = 8.0;
+const COMMANDER_GRID_CARD_H: f32 = 112.0;
+
+/// Body rectangle inside an inactive Commander pane (below its header).
+pub fn commander_inactive_body(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x + COMMANDER_INACTIVE_PAD,
+        rect.y + COMMANDER_INACTIVE_TOP,
+        (rect.w - COMMANDER_INACTIVE_PAD * 2.0).max(20.0),
+        (rect.h - COMMANDER_INACTIVE_TOP - COMMANDER_INACTIVE_PAD).max(20.0),
+    )
+}
+
+/// Visible grid/list viewport `(cols, rows)` of the inactive Commander pane.
+/// Shared by rendering and automatic target reveal so both use identical
+/// geometry.
+pub fn commander_inactive_viewport(rect: Rect, view: ViewMode) -> (usize, usize) {
+    let body = commander_inactive_body(rect);
+    match view {
+        ViewMode::List => {
+            let list_y = body.y + COMMANDER_LIST_HEADER_H + COMMANDER_LIST_TOP_GAP;
+            let list_h = (body.bottom() - list_y).max(1.0);
+            let rows = ((list_h / COMMANDER_LIST_ROW_H).floor() as usize).max(1);
+            (1, rows)
+        }
+        ViewMode::Grid => {
+            let cols = (((body.w + 10.0) / COMMANDER_GRID_MIN_W).floor() as usize)
+                .clamp(1, COMMANDER_GRID_MAX_COLS);
+            let rows =
+                ((body.h / (COMMANDER_GRID_CARD_H + COMMANDER_GRID_GAP)).floor() as usize).max(1);
+            (cols, rows)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Crumb {
     pub rect: Rect,
@@ -3972,12 +4014,8 @@ impl<'a> Builder<'a> {
         let s = self.state;
         let p = self.p;
         let pane = &s.commander.inactive;
-        let body = Rect::new(
-            rect.x + 6.0,
-            rect.y + 40.0,
-            (rect.w - 12.0).max(20.0),
-            (rect.h - 46.0).max(20.0),
-        );
+        let body = commander_inactive_body(rect);
+        let (inactive_cols, inactive_rows) = commander_inactive_viewport(rect, pane.view);
         let visible_len = pane.dir.visible_len();
         if visible_len == 0 || matches!(pane.dir.status, DirStatus::Failed(_)) {
             let msg = match &pane.dir.status {
@@ -4008,7 +4046,7 @@ impl<'a> Builder<'a> {
         }
         match pane.view {
             ViewMode::List => {
-                let header_h = 26.0;
+                let header_h = COMMANDER_LIST_HEADER_H;
                 layer.rect(RectPrim::solid(
                     Rect::new(body.x, body.y, body.w, header_h),
                     6.0,
@@ -4021,10 +4059,9 @@ impl<'a> Builder<'a> {
                     body.y + 7.0,
                     Rgba::opaque(p.text_muted),
                 );
-                let list_y = body.y + header_h + 3.0;
-                let list_h = (body.bottom() - list_y).max(1.0);
-                let row_h = 32.0;
-                let rows = ((list_h / row_h).floor() as usize).max(1);
+                let list_y = body.y + header_h + COMMANDER_LIST_TOP_GAP;
+                let row_h = COMMANDER_LIST_ROW_H;
+                let rows = inactive_rows;
                 let max_first = visible_len.saturating_sub(rows);
                 let first = pane.dir.scroll_row.min(max_first);
                 let end = (first + rows).min(visible_len);
@@ -4110,12 +4147,12 @@ impl<'a> Builder<'a> {
                 }
             }
             ViewMode::Grid => {
-                let cols = (((body.w + 10.0) / 136.0).floor() as usize).clamp(1, 5);
-                let gap = 8.0;
+                let cols = inactive_cols;
+                let gap = COMMANDER_GRID_GAP;
                 let cell_w =
                     ((body.w - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(60.0);
-                let cell_h = 112.0;
-                let rows = ((body.h / (cell_h + gap)).floor() as usize).max(1);
+                let cell_h = COMMANDER_GRID_CARD_H;
+                let rows = inactive_rows;
                 let total_rows = visible_len.div_ceil(cols);
                 let max_first = total_rows.saturating_sub(rows);
                 let first_row = pane.dir.scroll_row.min(max_first);

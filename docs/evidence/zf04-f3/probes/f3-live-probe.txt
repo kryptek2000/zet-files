@@ -1,0 +1,22 @@
+== ZF-04-F3 live native Hyprland rendered-frame verification ==
+date_utc=2026-12-22T19:05:07Z
+binary=/home/bandit/Projects/zet-files/target/release/zet-files
+binary_sha256=be9cd4ac45d58913e909c4dd81c8d68ca06a233b6621a6298c6af60590708992
+compositor=Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+monitor_scale=1.5
+fixture_root=/tmp/zet-zf04-f3-live-xjce8tty (disposable, isolated ZET_FILES_* dirs)
+input_policy=no pointer movement/clicks/focus changes/navigation after transfer shortcut
+
+== f3-copy ==
+f3-copy before: active=['s-14.txt', 's-15.txt', 's-16.txt', 's-17.txt', 's-18.txt', 's-19.txt', 's-20.txt', 's-21.txt', 's-22.txt', 's-23.txt', 's-24.txt', 'zzz-new.txt'] inactive_top=['a-01.txt', 'a-02.txt', 'a-03.txt', 'a-04.txt', 'a-05.txt', 'a-06.txt'] active_label='ZET Commander — Right pane active'
+f3-copy strict after (no input post-shortcut): active=['s-14.txt', 's-15.txt', 's-16.txt', 's-17.txt', 's-18.txt', 's-19.txt', 's-20.txt', 's-21.txt', 's-22.txt', 's-23.txt', 's-24.txt', 'zzz-new.txt'] inactive_visible=['a-18.txt', 'a-19.txt', 'a-20.txt', 'a-21.txt', 'a-22.txt', 'a-23.txt', 'a-24.txt', 'a-25.txt', 'a-26.txt', 'a-27.txt', 'a-28.txt', 'a-29.txt', 'a-30.txt', 'zzz-new.txt'] inactive_selected=['zzz-new.txt'] active_label='ZET Commander — Right pane active' destination_pixel_diff=0.3846
+f3-copy clean after Escape: active=['s-14.txt', 's-15.txt', 's-16.txt', 's-17.txt', 's-18.txt', 's-19.txt', 's-20.txt', 's-21.txt', 's-22.txt', 's-23.txt', 's-24.txt', 'zzz-new.txt'] inactive_visible=['a-18.txt', 'a-19.txt', 'a-20.txt', 'a-21.txt', 'a-22.txt', 'a-23.txt', 'a-24.txt', 'a-25.txt', 'a-26.txt', 'a-27.txt', 'a-28.txt', 'a-29.txt', 'a-30.txt', 'zzz-new.txt']
+f3-copy idle cpu ticks over 1s after settle: 0
+
+== f3-move ==
+f3-move before: active=['s-14.txt', 's-15.txt', 's-16.txt', 's-17.txt', 's-18.txt', 's-19.txt', 's-20.txt', 's-21.txt', 's-22.txt', 's-23.txt', 's-24.txt', 'zzz-move.txt'] inactive_top=['a-01.txt', 'a-02.txt', 'a-03.txt', 'a-04.txt', 'a-05.txt', 'a-06.txt'] active_label='ZET Commander — Right pane active'
+f3-move strict after (no input post-shortcut): active=['s-13.txt', 's-14.txt', 's-15.txt', 's-16.txt', 's-17.txt', 's-18.txt', 's-19.txt', 's-20.txt', 's-21.txt', 's-22.txt', 's-23.txt', 's-24.txt'] inactive_visible=['a-18.txt', 'a-19.txt', 'a-20.txt', 'a-21.txt', 'a-22.txt', 'a-23.txt', 'a-24.txt', 'a-25.txt', 'a-26.txt', 'a-27.txt', 'a-28.txt', 'a-29.txt', 'a-30.txt', 'zzz-move.txt'] inactive_selected=['zzz-move.txt'] active_label='ZET Commander — Right pane active' destination_pixel_diff=0.3847
+f3-move clean after Escape: active=['s-13.txt', 's-14.txt', 's-15.txt', 's-16.txt', 's-17.txt', 's-18.txt', 's-19.txt', 's-20.txt', 's-21.txt', 's-22.txt', 's-23.txt', 's-24.txt'] inactive_visible=['a-18.txt', 'a-19.txt', 'a-20.txt', 'a-21.txt', 'a-22.txt', 'a-23.txt', 'a-24.txt', 'a-25.txt', 'a-26.txt', 'a-27.txt', 'a-28.txt', 'a-29.txt', 'a-30.txt', 'zzz-move.txt']
+f3-move idle cpu ticks over 1s after settle: 0
+
+== F3 live probe complete ==

@@ -65,6 +65,19 @@ pub enum ScanMessage {
     },
 }
 
+impl ScanMessage {
+    /// Scan generation carried by every message variant, used for centralized
+    /// active/inactive/stale routing before dispatching the payload.
+    pub fn generation(&self) -> u64 {
+        match self {
+            ScanMessage::DirMeta { generation, .. }
+            | ScanMessage::Batch { generation, .. }
+            | ScanMessage::Complete { generation, .. }
+            | ScanMessage::Sorted { generation, .. } => *generation,
+        }
+    }
+}
+
 /// Final state of one scan. `fatal` means `read_dir` itself failed, so no
 /// entries exist and the directory is unreadable/missing rather than empty.
 /// `partial` means iteration stopped after some entries were produced.

@@ -58,3 +58,12 @@ are never shipped in the application binary and are not run by headless CI.
   `tools/zf-pointer` wheel events: verifies Commander copy/move pane refresh
   and ZET Lens scroll direction, boundaries, explorer non-scroll, modal wheel
   isolation and system scroll preference recording.
+
+- `zf04_f3_live_probe.py [--binary ...] [--out docs/evidence/zf04-f3]` — live
+  native Hyprland rendered-frame verification for ZF-04-F3 using disposable
+  fixtures and isolated app dirs: captures before/strict-after `grim` frames
+  for Commander copy and move without any pointer/click/focus/navigation input
+  after the transfer shortcut, checks that the off-screen destination target is
+  automatically revealed/selected in the rendered destination pane while the
+  active pane scroll/selection stays preserved, saves secondary clean frames,
+  and samples idle CPU ticks to confirm no continuous polling.

@@ -35,8 +35,11 @@ to every change in this repository until the owner approves a new phase.
   focus/divider persistence, automatic post-copy/move refresh of affected panes
   against actual filesystem state (both panes same directory, partial success/
   failure, preserved focus/history/view/scroll/unaffected selection, stale scan
-  generation rejection) and cross-pane Copy/Move submitted through the
-  authoritative `src/ops/` engine; read-only ZET Lens previews for images,
+  generation rejection), automatic minimal reveal of transferred targets in
+  the inactive pane when they sort outside the visible rows, and render
+  invalidation/frame-presentation retry so visual frames update without input;
+  cross-pane Copy/Move submitted through the authoritative `src/ops/` engine;
+  read-only ZET Lens previews for images,
   text/source, Markdown, PDF and optional audio/video via isolated constrained
   child workers (`--preview-worker`/`--thumbnail-worker`, rlimits, no_new_privs,
   network-denying seccomp, kernel Landlock filesystem allowlist for the exact

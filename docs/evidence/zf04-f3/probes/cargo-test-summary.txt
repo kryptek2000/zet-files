@@ -1,0 +1,27 @@
+     Running unittests src/lib.rs (target/debug/deps/zet_files-ec20c55ce3453751)
+test result: ok. 108 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.96s
+     Running unittests src/main.rs (target/debug/deps/zet_files-0b94e0b2a70c922a)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/zf00_fixtures.rs (target/debug/deps/zf00_fixtures-eb6bf2183bf3f978)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+     Running tests/zf01_explorer.rs (target/debug/deps/zf01_explorer-1c0dc3f42006b7cd)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+     Running tests/zf02_ops.rs (target/debug/deps/zf02_ops-eb61269f160b83dc)
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.79s
+     Running tests/zf02_ui.rs (target/debug/deps/zf02_ui-88400a90c4029738)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+     Running tests/zf03_features.rs (target/debug/deps/zf03_features-00023fe2f56c33b6)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+     Running tests/zf03_ui.rs (target/debug/deps/zf03_ui-ea92770377a626fb)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests/zf04_f1_isolation.rs (target/debug/deps/zf04_f1_isolation-fd3531c02c5f20f7)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.17s
+     Running tests/zf04_f2.rs (target/debug/deps/zf04_f2-8f1216ecf904ba4d)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/zf04_f3.rs (target/debug/deps/zf04_f3-4ee3da0a9637148c)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+     Running tests/zf04_features.rs (target/debug/deps/zf04_features-d41524e4f4fbd0c4)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.98s
+     Running tests/zf04_ui.rs (target/debug/deps/zf04_ui-c4778d1cc02cac62)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

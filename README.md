@@ -31,7 +31,10 @@ Implemented in ZF-04:
   failures and both panes displaying the same directory) against actual
   filesystem state, preserving active focus, navigation history, view mode,
   scroll position and unaffected selections, with stale scan generations
-  rejected.
+  rejected. The transferred target is automatically selected and minimally
+  revealed in the destination pane (including when it sorts outside the
+  current visible rows) with render invalidation and frame-presentation retry
+  so both panes update visually without clicks, focus changes or navigation.
 - **Read-only ZET Lens previews** (`Space` opens/closes; `+`/`-` zoom;
   `PageUp`/`PageDown` browse PDF pages): real decoded images (PNG/JPEG/GIF/
   WebP/BMP/ICO/PNM/SVG), syntax-highlighted source/text with line numbers,
