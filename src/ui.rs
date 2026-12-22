@@ -5,17 +5,20 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use crate::commands;
 use crate::fs::places::PlaceId;
 use crate::fs::{
     EntryKind, ScanError, SortColumn, display_path, format_modified, format_permissions,
     format_size_column, format_size_detail, sanitize_os_str,
 };
 use crate::icons::IconId;
+use crate::navigator::NavigatorMatch;
+use crate::preview::{MdBlockKind, PreviewData, SyntaxClass};
 use crate::scene::{Fill, Layer, Rect, RectPrim, Rgba, Scene};
 use crate::state::{
-    AppState, DialogKind, DirStatus, FocusRegion, GRID_CARD_H, GRID_GAP, GRID_ROW_HEIGHT, PathEdit,
-    ROW_HEIGHT, RailEntry, RailRow, SelectionSummary, Target, ViewMode, active_place_index,
-    is_trash_path, rail_row_height, rail_rows,
+    AppState, DialogKind, DirStatus, FocusRegion, GRID_CARD_H, GRID_GAP, GRID_ROW_HEIGHT, PaneSide,
+    PathEdit, ROW_HEIGHT, RailEntry, RailRow, SelectionSummary, Target, ViewMode,
+    active_place_index, is_trash_path, rail_row_height, rail_rows,
 };
 use crate::text::{ShapedText, TextAlign, TextEngine, TextStyle};
 use crate::theme::{Palette, Rgb};
@@ -93,6 +96,36 @@ pub struct ArchiveLayout {
 }
 
 #[derive(Debug, Clone)]
+pub struct LensLayout {
+    pub rect: Rect,
+    pub close: Rect,
+    pub zoom_in: Option<Rect>,
+    pub zoom_out: Option<Rect>,
+    pub page_prev: Option<Rect>,
+    pub page_next: Option<Rect>,
+    pub content: Rect,
+}
+
+#[derive(Debug, Clone)]
+pub struct NavigatorLayout {
+    pub rect: Rect,
+    pub close: Rect,
+    pub field: Rect,
+    pub root_field: Rect,
+    pub mode_toggle: Rect,
+    pub hidden_toggle: Rect,
+    pub items: Vec<(usize, Rect)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PaletteLayout {
+    pub rect: Rect,
+    pub close: Rect,
+    pub field: Rect,
+    pub items: Vec<(usize, Rect)>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Layout {
     pub viewport: (f32, f32),
     pub topbar: Rect,
@@ -151,6 +184,14 @@ pub struct Layout {
     pub archive: Option<ArchiveLayout>,
     pub ops: Option<OpsLayout>,
     pub ops_button: Rect,
+    pub lens: Option<LensLayout>,
+    pub navigator: Option<NavigatorLayout>,
+    pub palette: Option<PaletteLayout>,
+    pub commander_panes: Vec<(PaneSide, Rect)>,
+    pub commander_divider: Option<Rect>,
+    pub commander_copy_other: Option<Rect>,
+    pub commander_move_other: Option<Rect>,
+    pub commander_inactive_items: Vec<(usize, Rect)>,
 }
 
 pub struct Frame {
@@ -215,6 +256,14 @@ impl Layout {
             archive: None,
             ops: None,
             ops_button: Rect::new(0.0, 0.0, 0.0, 0.0),
+            lens: None,
+            navigator: None,
+            palette: None,
+            commander_panes: Vec::new(),
+            commander_divider: None,
+            commander_copy_other: None,
+            commander_move_other: None,
+            commander_inactive_items: Vec::new(),
         }
     }
 
@@ -406,6 +455,48 @@ fn hit_test_inner(
     y: f32,
     include_menu: bool,
 ) -> Option<Target> {
+    if state.palette.is_some()
+        && let Some(palette) = &layout.palette
+    {
+        if palette.field.contains(x, y) {
+            return Some(Target::PaletteField);
+        }
+        for (index, rect) in &palette.items {
+            if rect.contains(x, y) {
+                return Some(Target::PaletteItem(*index));
+            }
+        }
+        return Some(Target::PaletteClose);
+    }
+    if state.navigator.is_some()
+        && let Some(nav) = &layout.navigator
+    {
+        if nav.close.contains(x, y) {
+            return Some(Target::NavigatorClose);
+        }
+        if nav.field.contains(x, y) {
+            return Some(Target::NavigatorField);
+        }
+        if nav.root_field.contains(x, y) {
+            return Some(Target::NavigatorRootField);
+        }
+        if nav.mode_toggle.contains(x, y) {
+            return Some(Target::NavigatorModeToggle);
+        }
+        if nav.hidden_toggle.contains(x, y) {
+            return Some(Target::NavigatorHiddenToggle);
+        }
+        for (index, rect) in &nav.items {
+            if rect.contains(x, y) {
+                return Some(Target::NavigatorItem(*index));
+            }
+        }
+        if nav.rect.contains(x, y) {
+            return None;
+        }
+        return Some(Target::NavigatorClose);
+    }
+
     // Modal dialogs (including conflict resolution) capture all pointer input.
     if state.dialog.is_some() || state.conflict.is_some() {
         if let Some(dialog) = &layout.dialog {
@@ -504,6 +595,57 @@ fn hit_test_inner(
             }
         }
         return Some(Target::CloseMenu);
+    }
+
+    if state.lens.open
+        && let Some(lens) = &layout.lens
+        && lens.rect.contains(x, y)
+    {
+        if lens.close.contains(x, y) {
+            return Some(Target::LensClose);
+        }
+        if lens.zoom_in.is_some_and(|r| r.contains(x, y)) {
+            return Some(Target::LensZoomIn);
+        }
+        if lens.zoom_out.is_some_and(|r| r.contains(x, y)) {
+            return Some(Target::LensZoomOut);
+        }
+        if lens.page_prev.is_some_and(|r| r.contains(x, y)) {
+            return Some(Target::LensPagePrev);
+        }
+        if lens.page_next.is_some_and(|r| r.contains(x, y)) {
+            return Some(Target::LensPageNext);
+        }
+        return None;
+    }
+
+    if state.commander.enabled {
+        if layout.commander_divider.is_some_and(|r| r.contains(x, y)) {
+            return Some(Target::CommanderDivider);
+        }
+        if layout
+            .commander_copy_other
+            .is_some_and(|r| r.contains(x, y))
+        {
+            return Some(Target::CommanderCopyOther);
+        }
+        if layout
+            .commander_move_other
+            .is_some_and(|r| r.contains(x, y))
+        {
+            return Some(Target::CommanderMoveOther);
+        }
+        for (pos, rect) in &layout.commander_inactive_items {
+            if rect.contains(x, y) {
+                return Some(Target::InactiveItem(*pos));
+            }
+        }
+        let active = state.commander.active;
+        for (side, rect) in &layout.commander_panes {
+            if *side != active && rect.contains(x, y) {
+                return Some(Target::PaneFocus(*side));
+            }
+        }
     }
 
     // Top bar controls remain active even while a drawer is open.
@@ -1462,7 +1604,16 @@ impl<'a> Builder<'a> {
             Rgba::opaque(color),
         );
         let right_text = if layout.viewport.0 >= 700.0 {
-            format!("Safe file ops · theme: {}", s.theme.label())
+            let mut parts: Vec<String> = Vec::new();
+            if s.commander.enabled {
+                parts.push(format!("Commander · {} active", s.commander.active.label()));
+            }
+            if s.lens.open {
+                parts.push("ZET Lens".to_string());
+            }
+            parts.push("Safe file ops".to_string());
+            parts.push(format!("theme: {}", s.theme.label()));
+            parts.join(" · ")
         } else {
             "Safe file ops".to_string()
         };
@@ -2798,23 +2949,43 @@ impl<'a> Builder<'a> {
             icon_size,
             icon_size,
         );
-        let icon = if s.is_trash() {
-            IconId::Trash
-        } else if entry.kind == EntryKind::Directory {
-            IconId::Folder
+        let full_path = entry.path_in(&s.dir.path);
+        let thumbnail = s.thumbnails.cache.get(&full_path).filter(|_| !s.is_trash());
+        if let Some(tex) = thumbnail {
+            let (w, h) = (tex.width.max(1) as f32, tex.height.max(1) as f32);
+            let scale = (icon_rect.w / w).min(icon_rect.h / h);
+            let iw = w * scale;
+            let ih = h * scale;
+            layer.image(
+                Rect::new(
+                    icon_rect.center_x() - iw * 0.5,
+                    icon_rect.center_y() - ih * 0.5,
+                    iw,
+                    ih,
+                ),
+                tex.clone(),
+                Some(icon_rect),
+                1.0,
+            );
         } else {
-            IconId::File
-        };
-        let tint = if s.is_trash() {
-            Rgba::opaque(p.accent_bright)
-        } else if entry.kind == EntryKind::Other {
-            Rgba::new(p.text_muted, 1.0)
-        } else if entry.meta.is_none() && entry.kind != EntryKind::Directory {
-            Rgba::new(WHITE, 0.58)
-        } else {
-            Rgba::opaque(WHITE)
-        };
-        layer.icon(icon_rect, icon, tint);
+            let icon = if s.is_trash() {
+                IconId::Trash
+            } else if entry.kind == EntryKind::Directory {
+                IconId::Folder
+            } else {
+                IconId::File
+            };
+            let tint = if s.is_trash() {
+                Rgba::opaque(p.accent_bright)
+            } else if entry.kind == EntryKind::Other {
+                Rgba::new(p.text_muted, 1.0)
+            } else if entry.meta.is_none() && entry.kind != EntryKind::Directory {
+                Rgba::new(WHITE, 0.58)
+            } else {
+                Rgba::opaque(WHITE)
+            };
+            layer.icon(icon_rect, icon, tint);
+        }
         if entry.kind == EntryKind::Symlink {
             let badge = Rect::new(
                 icon_rect.right() - 24.0,
@@ -3606,6 +3777,1520 @@ impl<'a> Builder<'a> {
             rect,
             close,
             cancel_buttons,
+        });
+    }
+
+    fn draw_commander_header(
+        &mut self,
+        layer: &mut Layer,
+        layout: &mut Layout,
+        rect: Rect,
+        side: PaneSide,
+    ) {
+        let s = self.state;
+        let p = self.p;
+        let active = s.commander.active == side;
+        let header = Rect::new(rect.x, rect.y, rect.w, 34.0);
+        layer.rect(
+            RectPrim::vertical(rect, PANEL_RADIUS, p.panel, p.panel_bottom)
+                .border(
+                    if active { 1.4 } else { 1.0 },
+                    if active {
+                        p.accent_bright
+                    } else {
+                        p.panel_border
+                    },
+                )
+                .glow(
+                    if active { 4.0 } else { 0.0 },
+                    p.selection_glow,
+                    if active { 0.22 } else { 0.0 },
+                ),
+        );
+        layer.rect(
+            RectPrim::vertical(header, 11.0, p.panel, p.panel_bottom).border(
+                if active { 1.4 } else { 1.0 },
+                if active {
+                    p.accent_bright
+                } else {
+                    p.panel_border
+                },
+            ),
+        );
+        if active {
+            layer.rect(
+                RectPrim::solid(
+                    Rect::new(
+                        header.x + 10.0,
+                        header.bottom() - 2.0,
+                        (header.w - 20.0).max(10.0),
+                        2.0,
+                    ),
+                    1.0,
+                    p.accent_bright,
+                )
+                .fill_alpha(0.85),
+            );
+        }
+        let pane = if active {
+            None
+        } else {
+            Some(&s.commander.inactive)
+        };
+        let path = if let Some(pane) = pane {
+            pane.dir.path.clone()
+        } else {
+            s.dir.path.clone()
+        };
+        let title = format!(
+            "{}{}",
+            if side == PaneSide::Left {
+                "LEFT PANE"
+            } else {
+                "RIGHT PANE"
+            },
+            if active { " · ACTIVE" } else { "" }
+        );
+        let badge_style = TextStyle::sans(10.5, 700).tracked(0.06);
+        let badge = self.shape(&title, badge_style);
+        let badge_color = if active {
+            p.accent_bright
+        } else {
+            p.text_muted
+        };
+        layer.rect(
+            RectPrim::solid(
+                Rect::new(header.x + 10.0, header.y + 8.0, badge.width + 16.0, 18.0),
+                5.0,
+                if active {
+                    p.accent.mix(p.panel, 0.35)
+                } else {
+                    p.chip
+                },
+            )
+            .border(
+                1.0,
+                if active {
+                    p.accent_bright
+                } else {
+                    p.panel_border
+                },
+            ),
+        );
+        layer.text(
+            badge.clone(),
+            header.x + 18.0,
+            header.y + 11.0,
+            Rgba::opaque(badge_color),
+        );
+        let mut right_reserve = 0.0;
+        if active {
+            let show_actions = header.w >= 330.0;
+            if show_actions {
+                let bw = 64.0;
+                let bh = 24.0;
+                let by = header.y + 5.0;
+                let move_rect = Rect::new(header.right() - 10.0 - bw, by, bw, bh);
+                let copy_rect = Rect::new(move_rect.x - 6.0 - bw, by, bw, bh);
+                for (r, label, target) in [
+                    (copy_rect, "Copy →", Target::CommanderCopyOther),
+                    (move_rect, "Move →", Target::CommanderMoveOther),
+                ] {
+                    let hovered = s.hover == Some(target);
+                    layer.rect(
+                        RectPrim::solid(r, 6.0, if hovered { p.button_hover } else { p.button })
+                            .border(1.0, p.panel_border),
+                    );
+                    let ls = self
+                        .text
+                        .fit_line(label, TextStyle::sans(11.0, 600), r.w - 8.0);
+                    layer.text(
+                        ls.clone(),
+                        r.center_x() - ls.width * 0.5,
+                        r.center_y() - ls.height * 0.5,
+                        Rgba::opaque(if hovered { p.text } else { p.text_secondary }),
+                    );
+                }
+                layout.commander_copy_other = Some(copy_rect);
+                layout.commander_move_other = Some(move_rect);
+                right_reserve = bw * 2.0 + 26.0;
+            } else {
+                let bw = 24.0;
+                let bh = 24.0;
+                let by = header.y + 5.0;
+                let move_rect = Rect::new(header.right() - 8.0 - bw, by, bw, bh);
+                let copy_rect = Rect::new(move_rect.x - 4.0 - bw, by, bw, bh);
+                for (r, icon, target) in [
+                    (copy_rect, IconId::Copy, Target::CommanderCopyOther),
+                    (move_rect, IconId::ArrowRight, Target::CommanderMoveOther),
+                ] {
+                    layer.rect(
+                        RectPrim::solid(
+                            r,
+                            6.0,
+                            if s.hover == Some(target) {
+                                p.button_hover
+                            } else {
+                                p.button
+                            },
+                        )
+                        .border(1.0, p.panel_border),
+                    );
+                    layer.icon(
+                        Rect::new(r.center_x() - 7.0, r.center_y() - 7.0, 14.0, 14.0),
+                        icon,
+                        Rgba::opaque(p.text_secondary),
+                    );
+                }
+                layout.commander_copy_other = Some(copy_rect);
+                layout.commander_move_other = Some(move_rect);
+                right_reserve = bw * 2.0 + 18.0;
+            }
+        }
+        let path_label = display_path(&path, Some(&s.home));
+        let text_x = header.x + 18.0 + badge.width + 16.0;
+        let avail = (header.right() - 8.0 - right_reserve - text_x).max(20.0);
+        let path_shape = self
+            .text
+            .fit_line(&path_label, TextStyle::mono(11.0, 500), avail);
+        layer.text(
+            path_shape,
+            text_x,
+            header.center_y() - 8.0,
+            Rgba::opaque(if active { p.text } else { p.text_secondary }),
+        );
+        let _ = layout.commander_panes.len();
+    }
+
+    fn draw_commander_inactive(&mut self, layer: &mut Layer, layout: &mut Layout, rect: Rect) {
+        let s = self.state;
+        let p = self.p;
+        let pane = &s.commander.inactive;
+        let body = Rect::new(
+            rect.x + 6.0,
+            rect.y + 40.0,
+            (rect.w - 12.0).max(20.0),
+            (rect.h - 46.0).max(20.0),
+        );
+        let visible_len = pane.dir.visible_len();
+        if visible_len == 0 || matches!(pane.dir.status, DirStatus::Failed(_)) {
+            let msg = match &pane.dir.status {
+                DirStatus::Failed(err) => format!("{}: {}", err.title(), err.message),
+                DirStatus::Loading => "Loading pane…".to_string(),
+                DirStatus::Loaded => {
+                    if pane.dir.entries.is_empty() {
+                        "Empty folder".to_string()
+                    } else {
+                        "No visible items".to_string()
+                    }
+                }
+            };
+            let shaped = self
+                .text
+                .fit_line(&msg, TextStyle::sans(12.5, 500), body.w - 16.0);
+            layer.text(
+                shaped,
+                body.x + 8.0,
+                body.y + 12.0,
+                Rgba::opaque(if matches!(pane.dir.status, DirStatus::Failed(_)) {
+                    p.warning
+                } else {
+                    p.text_muted
+                }),
+            );
+            return;
+        }
+        match pane.view {
+            ViewMode::List => {
+                let header_h = 26.0;
+                layer.rect(RectPrim::solid(
+                    Rect::new(body.x, body.y, body.w, header_h),
+                    6.0,
+                    p.chip,
+                ));
+                let name_shape = self.shape("Name", TextStyle::sans(11.5, 600));
+                layer.text(
+                    name_shape,
+                    body.x + 34.0,
+                    body.y + 7.0,
+                    Rgba::opaque(p.text_muted),
+                );
+                let list_y = body.y + header_h + 3.0;
+                let list_h = (body.bottom() - list_y).max(1.0);
+                let row_h = 32.0;
+                let rows = ((list_h / row_h).floor() as usize).max(1);
+                let max_first = visible_len.saturating_sub(rows);
+                let first = pane.dir.scroll_row.min(max_first);
+                let end = (first + rows).min(visible_len);
+                for pos in first..end {
+                    let Some(entry) = pane.dir.visible_entry(pos) else {
+                        continue;
+                    };
+                    let row = Rect::new(
+                        body.x,
+                        list_y + (pos - first) as f32 * row_h,
+                        body.w,
+                        row_h - 2.0,
+                    );
+                    let selected = pane.dir.is_selected(&entry.name);
+                    let primary = pane.dir.is_primary(&entry.name);
+                    if selected || primary {
+                        layer.rect(
+                            RectPrim::solid(
+                                row,
+                                6.0,
+                                if primary {
+                                    p.selection_left.mix(p.panel, 0.35)
+                                } else {
+                                    p.row_hover
+                                },
+                            )
+                            .border_rgba(
+                                1.0,
+                                Rgba::new(
+                                    if primary {
+                                        p.selection_border
+                                    } else {
+                                        p.panel_border
+                                    },
+                                    0.9,
+                                ),
+                            ),
+                        );
+                    }
+                    let icon = if entry.kind == EntryKind::Directory {
+                        IconId::FolderLine
+                    } else if entry.kind == EntryKind::Symlink {
+                        IconId::Symlink
+                    } else {
+                        IconId::File
+                    };
+                    layer.icon(
+                        Rect::new(row.x + 9.0, row.center_y() - 7.0, 14.0, 14.0),
+                        icon,
+                        Rgba::opaque(if entry.kind == EntryKind::Directory {
+                            p.accent_teal
+                        } else {
+                            p.text_muted
+                        }),
+                    );
+                    let size_label = if entry.kind == EntryKind::File {
+                        entry
+                            .meta
+                            .map(|m| format_size_column(m.len))
+                            .unwrap_or_else(|| "—".to_string())
+                    } else {
+                        "—".to_string()
+                    };
+                    let size_shape = self.shape(&size_label, TextStyle::mono(10.0, 500));
+                    let name_w = (row.w - 38.0 - size_shape.width - 12.0).max(24.0);
+                    let name = sanitize_os_str(&entry.name);
+                    let fitted = self
+                        .text
+                        .fit_line(&name, TextStyle::sans(12.0, 500), name_w);
+                    layer.text(
+                        fitted,
+                        row.x + 28.0,
+                        row.center_y() - 8.0,
+                        Rgba::opaque(if selected { p.selection_text } else { p.text }),
+                    );
+                    layer.text(
+                        size_shape.clone(),
+                        row.right() - 8.0 - size_shape.width,
+                        row.center_y() - 8.0,
+                        Rgba::opaque(p.text_muted),
+                    );
+                    layout.commander_inactive_items.push((pos, row));
+                }
+            }
+            ViewMode::Grid => {
+                let cols = (((body.w + 10.0) / 136.0).floor() as usize).clamp(1, 5);
+                let gap = 8.0;
+                let cell_w =
+                    ((body.w - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(60.0);
+                let cell_h = 112.0;
+                let rows = ((body.h / (cell_h + gap)).floor() as usize).max(1);
+                let total_rows = visible_len.div_ceil(cols);
+                let max_first = total_rows.saturating_sub(rows);
+                let first_row = pane.dir.scroll_row.min(max_first);
+                for row_off in 0..rows {
+                    let row_idx = first_row + row_off;
+                    if row_idx >= total_rows {
+                        break;
+                    }
+                    for col in 0..cols {
+                        let pos = row_idx * cols + col;
+                        if pos >= visible_len {
+                            break;
+                        }
+                        let Some(entry) = pane.dir.visible_entry(pos) else {
+                            continue;
+                        };
+                        let card = Rect::new(
+                            body.x + col as f32 * (cell_w + gap),
+                            body.y + row_off as f32 * (cell_h + gap),
+                            cell_w,
+                            cell_h,
+                        );
+                        let selected = pane.dir.is_selected(&entry.name);
+                        layer.rect(
+                            RectPrim::solid(
+                                card,
+                                9.0,
+                                if selected {
+                                    p.selection_left.mix(p.panel, 0.3)
+                                } else {
+                                    p.chip
+                                },
+                            )
+                            .border(
+                                1.0,
+                                if selected {
+                                    p.selection_border
+                                } else {
+                                    p.panel_border
+                                },
+                            ),
+                        );
+                        let full_path = entry.path_in(&pane.dir.path);
+                        let icon_rect =
+                            Rect::new(card.center_x() - 25.0, card.y + 11.0, 50.0, 50.0);
+                        if let Some(tex) = s.thumbnails.cache.get(&full_path) {
+                            let (w, h) = (tex.width.max(1) as f32, tex.height.max(1) as f32);
+                            let scale = (icon_rect.w / w).min(icon_rect.h / h);
+                            let iw = w * scale;
+                            let ih = h * scale;
+                            layer.image(
+                                Rect::new(
+                                    icon_rect.center_x() - iw * 0.5,
+                                    icon_rect.center_y() - ih * 0.5,
+                                    iw,
+                                    ih,
+                                ),
+                                tex.clone(),
+                                Some(icon_rect),
+                                1.0,
+                            );
+                        } else {
+                            let icon = if entry.kind == EntryKind::Directory {
+                                IconId::Folder
+                            } else {
+                                IconId::File
+                            };
+                            layer.icon(icon_rect, icon, Rgba::opaque(WHITE));
+                        }
+                        let name = sanitize_os_str(&entry.name);
+                        let shaped = self.text.shape_in_width(
+                            &name,
+                            TextStyle::sans(11.0, 500),
+                            cell_w - 10.0,
+                            TextAlign::Center,
+                            2,
+                        );
+                        layer.text(
+                            shaped,
+                            card.x + 5.0,
+                            card.y + 68.0,
+                            Rgba::opaque(if selected { p.selection_text } else { p.text }),
+                        );
+                        layout.commander_inactive_items.push((pos, card));
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_lens(&mut self, layer: &mut Layer, layout: &mut Layout, rect: Rect, overlay: bool) {
+        let s = self.state;
+        let p = self.p;
+        let lens = &s.lens;
+        layer.rect(self.panel_base(rect, overlay, true));
+        let header = Rect::new(rect.x, rect.y, rect.w, 44.0);
+        let close = Rect::new(header.right() - 38.0, header.y + 8.0, 28.0, 28.0);
+        let close_hover = s.hover == Some(Target::LensClose);
+        if close_hover {
+            layer.rect(RectPrim::solid(close, 8.0, p.button_hover));
+        }
+        layer.icon(
+            Rect::new(close.center_x() - 8.0, close.center_y() - 8.0, 16.0, 16.0),
+            IconId::X,
+            Rgba::opaque(if close_hover {
+                p.text
+            } else {
+                p.text_secondary
+            }),
+        );
+        let title = self.shape("ZET Lens", TextStyle::sans(16.5, 700));
+        layer.text(
+            title.clone(),
+            header.x + 16.0,
+            header.y + 11.0,
+            Rgba::opaque(p.accent_bright),
+        );
+        let kind = lens
+            .data
+            .as_ref()
+            .map(|d| d.kind_label())
+            .unwrap_or(if lens.loading { "Loading" } else { "Preview" });
+        let badge_style = TextStyle::mono(10.0, 600);
+        let badge = self.shape(kind, badge_style);
+        let badge_rect = Rect::new(
+            header.x + 22.0 + title.width,
+            header.y + 13.0,
+            badge.width + 14.0,
+            20.0,
+        );
+        layer.rect(RectPrim::solid(badge_rect, 5.0, p.chip).border(1.0, p.panel_border));
+        layer.text(
+            badge.clone(),
+            badge_rect.x + 7.0,
+            header.y + 16.0,
+            Rgba::opaque(p.text_secondary),
+        );
+
+        let mut zoom_in = None;
+        let mut zoom_out = None;
+        let mut page_prev = None;
+        let mut page_next = None;
+        let is_image = matches!(lens.data, Some(PreviewData::Image { .. }));
+        let is_pdf = matches!(lens.data, Some(PreviewData::Pdf { .. }));
+        let mut btn_right = header.right() - 44.0;
+        if is_image || is_pdf {
+            let bi = Rect::new(btn_right - 26.0, header.y + 10.0, 26.0, 24.0);
+            btn_right = bi.x - 4.0;
+            let bo = Rect::new(btn_right - 26.0, header.y + 10.0, 26.0, 24.0);
+            zoom_in = Some(bi);
+            zoom_out = Some(bo);
+            for (r, label, target) in [
+                (bo, "−", Target::LensZoomOut),
+                (bi, "+", Target::LensZoomIn),
+            ] {
+                layer.rect(
+                    RectPrim::solid(
+                        r,
+                        6.0,
+                        if s.hover == Some(target) {
+                            p.button_hover
+                        } else {
+                            p.button
+                        },
+                    )
+                    .border(1.0, p.panel_border),
+                );
+                let ls = self.shape(label, TextStyle::sans(14.0, 700));
+                layer.text(
+                    ls.clone(),
+                    r.center_x() - ls.width * 0.5,
+                    r.center_y() - ls.height * 0.5,
+                    Rgba::opaque(p.text),
+                );
+            }
+            btn_right = bo.x - 8.0;
+        }
+        if is_pdf {
+            let next = Rect::new(btn_right - 30.0, header.y + 10.0, 30.0, 24.0);
+            let prev = Rect::new(next.x - 4.0 - 30.0, header.y + 10.0, 30.0, 24.0);
+            page_prev = Some(prev);
+            page_next = Some(next);
+            for (r, icon, target) in [
+                (prev, IconId::ArrowLeft, Target::LensPagePrev),
+                (next, IconId::ArrowRight, Target::LensPageNext),
+            ] {
+                layer.rect(
+                    RectPrim::solid(
+                        r,
+                        6.0,
+                        if s.hover == Some(target) {
+                            p.button_hover
+                        } else {
+                            p.button
+                        },
+                    )
+                    .border(1.0, p.panel_border),
+                );
+                layer.icon(
+                    Rect::new(r.center_x() - 7.0, r.center_y() - 7.0, 14.0, 14.0),
+                    icon,
+                    Rgba::opaque(p.text_secondary),
+                );
+            }
+        }
+
+        // File name and path summary.
+        let name = lens
+            .path
+            .as_ref()
+            .map(|path| {
+                path.file_name()
+                    .map(sanitize_os_str)
+                    .unwrap_or_else(|| sanitize_os_str(path.as_os_str()))
+            })
+            .unwrap_or_else(|| "No selection".to_string());
+        let name_shape = self.text.fit_line(
+            &name,
+            TextStyle::sans(13.0, 600),
+            (header.w - 32.0).max(40.0),
+        );
+        layer.text(
+            name_shape,
+            header.x + 16.0,
+            header.y + 46.0,
+            Rgba::opaque(p.text),
+        );
+        let sub = lens
+            .path
+            .as_ref()
+            .map(|p| display_path(p, Some(&s.home)))
+            .unwrap_or_default();
+        let sub_shape = self.text.fit_line(
+            &sub,
+            TextStyle::mono(10.0, 500),
+            (header.w - 32.0).max(40.0),
+        );
+        layer.text(
+            sub_shape,
+            header.x + 16.0,
+            header.y + 64.0,
+            Rgba::opaque(p.text_muted),
+        );
+
+        let content = Rect::new(
+            rect.x + 12.0,
+            rect.y + 88.0,
+            (rect.w - 24.0).max(40.0),
+            (rect.bottom() - rect.y - 88.0 - 30.0).max(40.0),
+        );
+        layer.rect(
+            RectPrim::solid(content, 8.0, p.chip.mix(p.panel, 0.45))
+                .border(1.0, p.panel_border)
+                .fill_alpha(0.85),
+        );
+        let inner = content.inset(8.0, 8.0);
+
+        if lens.loading && lens.data.is_none() {
+            let st = self.shape(
+                "Loading preview in isolated worker…",
+                TextStyle::sans(12.5, 500),
+            );
+            layer.text(
+                st,
+                inner.x + 4.0,
+                inner.y + 6.0,
+                Rgba::opaque(p.accent_bright),
+            );
+        } else if let Some(err) = &lens.error {
+            let shaped = self.text.shape_in_width(
+                err,
+                TextStyle::sans(12.5, 500),
+                inner.w - 12.0,
+                TextAlign::Left,
+                6,
+            );
+            layer.text(shaped, inner.x + 4.0, inner.y + 4.0, Rgba::opaque(p.error));
+        } else if let Some(data) = &lens.data {
+            match data {
+                PreviewData::Image {
+                    width,
+                    height,
+                    image,
+                    ..
+                } => {
+                    let area = Rect::new(inner.x, inner.y, inner.w, (inner.h - 24.0).max(20.0));
+                    let w = (*width).max(1) as f32;
+                    let h = (*height).max(1) as f32;
+                    let fit = (area.w / w).min(area.h / h);
+                    let scale = fit * lens.zoom.clamp(0.25, 8.0);
+                    let iw = w * scale;
+                    let ih = h * scale;
+                    let img_rect = Rect::new(
+                        area.center_x() - iw * 0.5,
+                        area.center_y() - ih * 0.5,
+                        iw,
+                        ih,
+                    );
+                    layer.rect(RectPrim::solid(inner, 6.0, p.panel_bottom));
+                    layer.image(img_rect, image.texture.clone(), Some(area), 1.0);
+                    let zlabel = self.shape(
+                        &format!(
+                            "{:.0}% · {}×{} · read-only",
+                            lens.zoom * 100.0,
+                            width,
+                            height
+                        ),
+                        TextStyle::mono(10.0, 500),
+                    );
+                    layer.text(
+                        zlabel.clone(),
+                        content.x + 8.0,
+                        content.bottom() - 18.0,
+                        Rgba::opaque(p.text_secondary),
+                    );
+                }
+                PreviewData::Text {
+                    language,
+                    lines,
+                    truncated,
+                    bytes,
+                } => {
+                    let line_h = 17.0;
+                    let visible = (((inner.h - 22.0).max(17.0) / line_h).floor() as usize).max(1);
+                    let start = lens.scroll.min(lines.len().saturating_sub(1));
+                    let end = (start + visible).min(lines.len());
+                    let num_w = 44.0;
+                    for (slot, line) in lines[start..end].iter().enumerate() {
+                        let y = inner.y + slot as f32 * line_h;
+                        let num =
+                            self.shape(&format!("{:>4}", line.number), TextStyle::mono(10.5, 500));
+                        layer.text_clipped(
+                            num,
+                            inner.x + 2.0,
+                            y,
+                            Rgba::opaque(p.text_faint),
+                            inner,
+                        );
+                        let mut x = inner.x + num_w;
+                        for span in &line.spans {
+                            if x > inner.right() - 4.0 {
+                                break;
+                            }
+                            let shaped = self.shape(&span.text, TextStyle::mono(12.0, 500));
+                            let width = shaped.width;
+                            layer.text_clipped(
+                                shaped,
+                                x,
+                                y,
+                                Rgba::opaque(syntax_color(span.class, p)),
+                                inner,
+                            );
+                            x += width;
+                        }
+                    }
+                    let info = format!(
+                        "{} · {} bytes{}{}",
+                        language,
+                        bytes,
+                        if *truncated { " · truncated" } else { "" },
+                        if lines.len() > start + visible {
+                            format!(" · lines {}-{}/{}", start + 1, end, lines.len())
+                        } else {
+                            String::new()
+                        },
+                    );
+                    let info_shape =
+                        self.text
+                            .fit_line(&info, TextStyle::mono(10.0, 500), inner.w - 8.0);
+                    layer.text(
+                        info_shape,
+                        content.x + 8.0,
+                        content.bottom() - 18.0,
+                        Rgba::opaque(p.text_secondary),
+                    );
+                }
+                PreviewData::Markdown {
+                    blocks,
+                    truncated,
+                    bytes,
+                } => {
+                    let md_clip = Rect::new(
+                        content.x,
+                        content.y,
+                        content.w,
+                        (content.h - 24.0).max(20.0),
+                    );
+                    let mut y = content.y + 6.0 - lens.scroll as f32 * 18.0;
+                    for block in blocks {
+                        if y > md_clip.bottom() + 40.0 {
+                            break;
+                        }
+                        let text: String = block.spans.iter().map(|s| s.text.as_str()).collect();
+                        let (style, color, pad) = match block.kind {
+                            MdBlockKind::Heading => {
+                                let level = block.level.unwrap_or(1).clamp(1, 6);
+                                let size = match level {
+                                    1 => 20.0,
+                                    2 => 17.0,
+                                    3 => 15.0,
+                                    _ => 13.5,
+                                };
+                                (TextStyle::sans(size, 700), p.text, 6.0)
+                            }
+                            MdBlockKind::Code => (TextStyle::mono(12.0, 500), p.accent_teal, 4.0),
+                            MdBlockKind::Quote => {
+                                (TextStyle::sans(12.5, 450), p.text_secondary, 4.0)
+                            }
+                            MdBlockKind::ListItem => (TextStyle::sans(12.5, 450), p.text, 2.0),
+                            MdBlockKind::Rule => {
+                                let line_y = y + 4.0;
+                                if line_y >= md_clip.y && line_y <= md_clip.bottom() {
+                                    layer.rect(RectPrim::solid(
+                                        Rect::new(md_clip.x + 6.0, line_y, md_clip.w - 12.0, 1.0),
+                                        0.5,
+                                        p.row_separator,
+                                    ));
+                                }
+                                y += 12.0;
+                                continue;
+                            }
+                            MdBlockKind::Paragraph => (TextStyle::sans(12.5, 450), p.text, 4.0),
+                        };
+                        let mut text = text;
+                        if block.kind == MdBlockKind::ListItem {
+                            let prefix = if block.level == Some(1) { "" } else { "• " };
+                            text = format!("{prefix}{text}");
+                        } else if block.kind == MdBlockKind::Quote {
+                            text = format!("│ {text}");
+                        }
+                        let shaped = self.text.shape_in_width(
+                            &text,
+                            style,
+                            inner.w - 12.0,
+                            TextAlign::Left,
+                            64,
+                        );
+                        let h = shaped.height;
+                        if y + h >= md_clip.y && y <= md_clip.bottom() {
+                            layer.text_clipped(
+                                shaped,
+                                inner.x + 4.0,
+                                y,
+                                Rgba::opaque(match block.kind {
+                                    MdBlockKind::Heading => p.text,
+                                    MdBlockKind::Code => p.accent_teal,
+                                    MdBlockKind::Quote => p.text_secondary,
+                                    _ => color,
+                                }),
+                                md_clip,
+                            );
+                        }
+                        y += h + pad + 4.0;
+                    }
+                    let info = format!(
+                        "Markdown · {} bytes{}{}",
+                        bytes,
+                        if *truncated { " · truncated" } else { "" },
+                        " · links inert"
+                    );
+                    let info_shape =
+                        self.text
+                            .fit_line(&info, TextStyle::mono(10.0, 500), inner.w - 8.0);
+                    layer.text(
+                        info_shape,
+                        content.x + 8.0,
+                        content.bottom() - 18.0,
+                        Rgba::opaque(p.text_secondary),
+                    );
+                }
+                PreviewData::Pdf {
+                    page,
+                    page_count,
+                    image,
+                    note,
+                    ..
+                } => {
+                    if let Some(img) = image {
+                        let w = img.texture.width.max(1) as f32;
+                        let h = img.texture.height.max(1) as f32;
+                        let fit = (inner.w / w).min((inner.h - 26.0).max(20.0) / h);
+                        let scale = fit * lens.zoom.clamp(0.25, 8.0);
+                        let iw = w * scale;
+                        let ih = h * scale;
+                        let clip = Rect::new(inner.x, inner.y, inner.w, (inner.h - 24.0).max(10.0));
+                        layer.image(
+                            Rect::new(
+                                clip.center_x() - iw * 0.5,
+                                clip.center_y() - ih * 0.5,
+                                iw,
+                                ih,
+                            ),
+                            img.texture.clone(),
+                            Some(clip),
+                            1.0,
+                        );
+                    } else if let Some(note) = note {
+                        let shaped = self.text.shape_in_width(
+                            note,
+                            TextStyle::sans(12.0, 500),
+                            inner.w - 12.0,
+                            TextAlign::Left,
+                            6,
+                        );
+                        layer.text(
+                            shaped,
+                            inner.x + 4.0,
+                            inner.y + 4.0,
+                            Rgba::opaque(p.warning),
+                        );
+                    }
+                    let info = format!("Page {} of {}", page, page_count);
+                    let info_shape = self.shape(&info, TextStyle::mono(11.0, 600));
+                    layer.text(
+                        info_shape,
+                        content.x + 8.0,
+                        content.bottom() - 18.0,
+                        Rgba::opaque(p.text_secondary),
+                    );
+                }
+                PreviewData::Media {
+                    kind,
+                    metadata,
+                    poster,
+                    waveform,
+                    note,
+                } => {
+                    let mut y = inner.y;
+                    if let Some(img) = poster {
+                        let max_h = (inner.h * 0.56).max(60.0);
+                        let w = img.texture.width.max(1) as f32;
+                        let h = img.texture.height.max(1) as f32;
+                        let scale = (inner.w / w).min(max_h / h);
+                        let iw = w * scale;
+                        let ih = h * scale;
+                        let rect = Rect::new(inner.x, y, iw, ih);
+                        layer.image(rect, img.texture.clone(), Some(inner), 1.0);
+                        y += ih + 8.0;
+                    } else if !waveform.is_empty() {
+                        let wave_h = (inner.h * 0.32).clamp(50.0, 160.0);
+                        layer.rect(RectPrim::solid(
+                            Rect::new(inner.x, y, inner.w, wave_h),
+                            6.0,
+                            p.panel_bottom,
+                        ));
+                        let n = waveform.len().max(1);
+                        let bw = (inner.w - 8.0) / n as f32;
+                        for (idx, peak) in waveform.iter().enumerate() {
+                            let h = (wave_h - 8.0) * (*peak as f32 / 255.0).max(0.03);
+                            layer.rect(RectPrim::solid(
+                                Rect::new(
+                                    inner.x + 4.0 + idx as f32 * bw,
+                                    y + (wave_h - h) * 0.5,
+                                    (bw - 1.0).max(1.0),
+                                    h,
+                                ),
+                                1.0,
+                                p.accent_teal,
+                            ));
+                        }
+                        y += wave_h + 8.0;
+                    }
+                    let kind_label = match kind {
+                        crate::preview::MediaKind::Audio => "Audio",
+                        crate::preview::MediaKind::Video => "Video",
+                    };
+                    let mut lines = vec![
+                        format!("{} · {}", kind_label, metadata.format),
+                        format!(
+                            "Duration: {}",
+                            metadata
+                                .duration_ms
+                                .map(|ms| format!("{:.1}s", ms as f64 / 1000.0))
+                                .unwrap_or_else(|| "Unknown".to_string())
+                        ),
+                        format!(
+                            "Streams: {}{}",
+                            metadata.audio_codec.as_deref().unwrap_or("—"),
+                            metadata
+                                .video_codec
+                                .as_ref()
+                                .map(|v| format!(" / {v}"))
+                                .unwrap_or_default()
+                        ),
+                    ];
+                    if let (Some(w), Some(h)) = (metadata.width, metadata.height) {
+                        lines.push(format!("Frame: {w}×{h}"));
+                    }
+                    if let Some(note) = note {
+                        lines.push(note.clone());
+                    }
+                    for line in lines {
+                        if y + 18.0 > inner.bottom() {
+                            break;
+                        }
+                        let shaped =
+                            self.text
+                                .fit_line(&line, TextStyle::sans(12.0, 500), inner.w - 8.0);
+                        layer.text(shaped, inner.x + 4.0, y, Rgba::opaque(p.text_secondary));
+                        y += 20.0;
+                    }
+                }
+                PreviewData::Unsupported { reason, size } => {
+                    let mut msg = reason.clone();
+                    if let Some(size) = size {
+                        msg.push_str(&format!(" ({size} bytes)"));
+                    }
+                    let shaped = self.text.shape_in_width(
+                        &msg,
+                        TextStyle::sans(12.5, 500),
+                        inner.w - 12.0,
+                        TextAlign::Left,
+                        8,
+                    );
+                    layer.text(
+                        shaped,
+                        inner.x + 4.0,
+                        inner.y + 4.0,
+                        Rgba::opaque(p.warning),
+                    );
+                }
+            }
+        } else {
+            let st = self.shape(
+                "No preview selected. Press Space on a file.",
+                TextStyle::sans(12.5, 500),
+            );
+            layer.text(st, inner.x + 4.0, inner.y + 6.0, Rgba::opaque(p.text_muted));
+        }
+        let footer = self.shape(
+            "Read-only · isolated worker · no scripts/network",
+            TextStyle::mono(9.5, 500),
+        );
+        layer.text(
+            footer,
+            rect.x + 16.0,
+            rect.bottom() - 18.0,
+            Rgba::opaque(p.text_faint),
+        );
+        layout.lens = Some(LensLayout {
+            rect,
+            close,
+            zoom_in,
+            zoom_out,
+            page_prev,
+            page_next,
+            content,
+        });
+    }
+
+    fn draw_navigator(&mut self, layer: &mut Layer, layout: &mut Layout, rect: Rect) {
+        let s = self.state;
+        let p = self.p;
+        let Some(nav) = &s.navigator else {
+            return;
+        };
+        layer.rect(self.panel_base(rect, true, true));
+        let close = Rect::new(rect.right() - 42.0, rect.y + 12.0, 28.0, 28.0);
+        if s.hover == Some(Target::NavigatorClose) {
+            layer.rect(RectPrim::solid(close, 8.0, p.button_hover));
+        }
+        layer.icon(
+            Rect::new(close.center_x() - 8.0, close.center_y() - 8.0, 16.0, 16.0),
+            IconId::X,
+            Rgba::opaque(p.text_secondary),
+        );
+        let title = self.shape("Instant Navigator", TextStyle::sans(18.0, 700));
+        layer.text(
+            title.clone(),
+            rect.x + 22.0,
+            rect.y + 14.0,
+            Rgba::opaque(p.text),
+        );
+        let sub_x = rect.x + 22.0 + title.width + 12.0;
+        let sub_w = (close.x - 12.0 - sub_x).max(0.0);
+        if sub_w >= 120.0 {
+            let sub = self.text.fit_line(
+                "Fuzzy files & folders · scoped filename/content search · no index",
+                TextStyle::mono(10.0, 500),
+                sub_w,
+            );
+            layer.text(sub, sub_x, rect.y + 20.0, Rgba::opaque(p.text_muted));
+        }
+        let field = Rect::new(rect.x + 20.0, rect.y + 50.0, rect.w - 40.0, 38.0);
+        layer.rect(RectPrim::solid(field, 9.0, p.chip).border(
+            1.4,
+            if nav.focus_root {
+                p.panel_border_strong
+            } else {
+                p.accent_bright
+            },
+        ));
+        layer.icon(
+            Rect::new(field.x + 10.0, field.center_y() - 8.0, 16.0, 16.0),
+            IconId::Search,
+            Rgba::opaque(p.accent_bright),
+        );
+        let query_text = if nav.query.is_empty() {
+            "Type to fuzzy-find files and folders…".to_string()
+        } else {
+            nav.query.clone()
+        };
+        let query_style = TextStyle::mono(13.0, 500);
+        let query_shape = self.text.fit_line(&query_text, query_style, field.w - 44.0);
+        layer.text(
+            query_shape,
+            field.x + 34.0,
+            field.center_y() - 9.0,
+            Rgba::opaque(if nav.query.is_empty() {
+                p.text_muted
+            } else {
+                p.text
+            }),
+        );
+
+        let root_field = Rect::new(rect.x + 20.0, field.bottom() + 8.0, rect.w - 260.0, 30.0);
+        layer.rect(RectPrim::solid(root_field, 7.0, p.chip).border(
+            1.2,
+            if nav.focus_root {
+                p.accent_bright
+            } else {
+                p.panel_border
+            },
+        ));
+        let root_text = nav
+            .root_edit
+            .as_ref()
+            .map(|e| e.text.clone())
+            .unwrap_or_else(|| display_path(&nav.root, Some(&s.home)));
+        let root_shape = self.text.fit_line(
+            &format!("Root: {root_text}"),
+            TextStyle::mono(11.0, 500),
+            root_field.w - 16.0,
+        );
+        layer.text(
+            root_shape,
+            root_field.x + 8.0,
+            root_field.center_y() - 8.0,
+            Rgba::opaque(if nav.focus_root {
+                p.text
+            } else {
+                p.text_secondary
+            }),
+        );
+        let mode_toggle = Rect::new(root_field.right() + 8.0, root_field.y, 110.0, 30.0);
+        let hidden_toggle = Rect::new(
+            mode_toggle.right() + 6.0,
+            root_field.y,
+            rect.right() - 20.0 - (mode_toggle.right() + 6.0),
+            30.0,
+        );
+        for (r, label, active, target) in [
+            (
+                mode_toggle,
+                nav.mode.label(),
+                true,
+                Target::NavigatorModeToggle,
+            ),
+            (
+                hidden_toggle,
+                if nav.include_hidden {
+                    "Hidden: show"
+                } else {
+                    "Hidden: skip"
+                },
+                nav.include_hidden,
+                Target::NavigatorHiddenToggle,
+            ),
+        ] {
+            let hovered = s.hover == Some(target);
+            layer.rect(
+                RectPrim::solid(
+                    r,
+                    7.0,
+                    if active {
+                        p.accent.mix(p.panel, 0.32)
+                    } else if hovered {
+                        p.button_hover
+                    } else {
+                        p.button
+                    },
+                )
+                .border(
+                    1.0,
+                    if active {
+                        p.accent_bright
+                    } else {
+                        p.panel_border
+                    },
+                ),
+            );
+            let ls = self
+                .text
+                .fit_line(label, TextStyle::sans(11.0, 600), r.w - 8.0);
+            layer.text(
+                ls.clone(),
+                r.center_x() - ls.width * 0.5,
+                r.center_y() - ls.height * 0.5,
+                Rgba::opaque(p.text),
+            );
+        }
+        let excl = format!("Exclusions: {}", nav.exclusions.join(", "));
+        let excl_shape = self
+            .text
+            .fit_line(&excl, TextStyle::mono(9.5, 500), rect.w - 44.0);
+        layer.text(
+            excl_shape,
+            rect.x + 22.0,
+            root_field.bottom() + 5.0,
+            Rgba::opaque(p.text_faint),
+        );
+        let status = if nav.loading {
+            format!(
+                "Searching… {} entries scanned · {} bytes · {} results{}",
+                nav.scanned_entries,
+                nav.scanned_bytes,
+                nav.results.len(),
+                nav.truncated
+                    .as_ref()
+                    .map(|t| format!(" · {t}"))
+                    .unwrap_or_default()
+            )
+        } else if let Some(err) = &nav.error {
+            format!("Search unavailable: {err}")
+        } else if nav.cancelled {
+            format!("Cancelled · {} entries scanned", nav.scanned_entries)
+        } else if nav.done {
+            format!(
+                "{} results across {} entries ({}){}",
+                nav.results.len(),
+                nav.scanned_entries,
+                format_size_column(nav.scanned_bytes),
+                nav.truncated
+                    .as_ref()
+                    .map(|t| format!(" · {t}"))
+                    .unwrap_or_default()
+            )
+        } else {
+            "Type a query to start an ephemeral search (no persistent index)".to_string()
+        };
+        let list_top = root_field.bottom() + 42.0;
+        let status_shape = self
+            .text
+            .fit_line(&status, TextStyle::mono(10.5, 500), rect.w - 44.0);
+        layer.text(
+            status_shape,
+            rect.x + 22.0,
+            list_top - 20.0,
+            Rgba::opaque(if nav.error.is_some() {
+                p.error
+            } else if nav.loading {
+                p.accent_bright
+            } else {
+                p.text_muted
+            }),
+        );
+        let list_rect = Rect::new(
+            rect.x + 16.0,
+            list_top,
+            rect.w - 32.0,
+            (rect.bottom() - 14.0 - list_top).max(40.0),
+        );
+        layer.rect(
+            RectPrim::solid(list_rect, 8.0, p.chip.mix(p.panel, 0.45)).border(1.0, p.panel_border),
+        );
+        let mut items = Vec::new();
+        if nav.results.is_empty() {
+            let msg = if nav.query.trim().is_empty() {
+                "Enter a query. Tab edits the root; Ctrl+M switches mode; Ctrl+H toggles hidden."
+            } else if nav.loading {
+                "Searching…"
+            } else if nav.done {
+                "No matches found."
+            } else {
+                "Type to search."
+            };
+            let shaped = self
+                .text
+                .fit_line(msg, TextStyle::sans(12.5, 500), list_rect.w - 28.0);
+            layer.text(
+                shaped,
+                list_rect.x + 14.0,
+                list_rect.y + 12.0,
+                Rgba::opaque(p.text_muted),
+            );
+        } else {
+            let row_h = 40.0;
+            let max_rows = (((list_rect.h - 12.0) / row_h).floor() as usize).max(1);
+            let selected = nav.selected.min(nav.results.len() - 1);
+            let start = if selected >= max_rows {
+                selected + 1 - max_rows
+            } else {
+                0
+            };
+            let end = (start + max_rows).min(nav.results.len());
+            for (slot, index) in (start..end).enumerate() {
+                let result = &nav.results[index];
+                let row = Rect::new(
+                    list_rect.x + 6.0,
+                    list_rect.y + 6.0 + slot as f32 * row_h,
+                    list_rect.w - 12.0,
+                    row_h - 4.0,
+                );
+                let is_selected = index == selected;
+                let hovered = s.hover == Some(Target::NavigatorItem(index));
+                if is_selected {
+                    layer.rect(
+                        RectPrim::filled(
+                            row,
+                            7.0,
+                            Fill::Horizontal(
+                                Rgba::opaque(p.selection_left),
+                                Rgba::opaque(p.selection_right),
+                            ),
+                        )
+                        .border(1.0, p.selection_border),
+                    );
+                } else if hovered {
+                    layer.rect(RectPrim::solid(row, 7.0, p.button_hover));
+                }
+                layer.icon(
+                    Rect::new(row.x + 8.0, row.y + 8.0, 16.0, 16.0),
+                    if result.is_dir {
+                        IconId::FolderLine
+                    } else if result.match_kind == NavigatorMatch::Content {
+                        IconId::Search
+                    } else {
+                        IconId::File
+                    },
+                    Rgba::opaque(if result.match_kind == NavigatorMatch::Content {
+                        p.accent_teal
+                    } else {
+                        p.accent_bright
+                    }),
+                );
+                let rel = result.path.strip_prefix(&nav.root).unwrap_or(&result.path);
+                let label = sanitize_os_str(rel.as_os_str());
+                let label_shape = self.text.fit_line(
+                    &label,
+                    TextStyle::sans(12.5, if is_selected { 600 } else { 500 }),
+                    (row.w - 180.0).max(40.0),
+                );
+                layer.text(
+                    label_shape,
+                    row.x + 30.0,
+                    row.y + 4.0,
+                    Rgba::opaque(if is_selected {
+                        p.selection_text
+                    } else {
+                        p.text
+                    }),
+                );
+                let detail = match (result.match_kind, result.line, &result.snippet) {
+                    (NavigatorMatch::Content, Some(line), Some(snippet)) => {
+                        format!("content · line {line} · {}", snippet)
+                    }
+                    _ if result.is_dir => "folder".to_string(),
+                    _ => "filename".to_string(),
+                };
+                let detail_shape = self.text.fit_line(
+                    &detail,
+                    TextStyle::mono(9.5, 500),
+                    (row.w - 160.0).max(40.0),
+                );
+                layer.text(
+                    detail_shape,
+                    row.x + 30.0,
+                    row.y + 20.0,
+                    Rgba::opaque(if is_selected {
+                        p.selection_text
+                    } else {
+                        p.text_muted
+                    }),
+                );
+                let badge = self.shape(
+                    match result.match_kind {
+                        NavigatorMatch::Name => "NAME",
+                        NavigatorMatch::Content => "CONTENT",
+                    },
+                    TextStyle::mono(9.0, 700),
+                );
+                layer.text(
+                    badge.clone(),
+                    row.right() - 10.0 - badge.width,
+                    row.center_y() - 7.0,
+                    Rgba::opaque(if is_selected {
+                        p.selection_text
+                    } else {
+                        p.text_faint
+                    }),
+                );
+                items.push((index, row));
+            }
+        }
+        layout.navigator = Some(NavigatorLayout {
+            rect,
+            close,
+            field,
+            root_field,
+            mode_toggle,
+            hidden_toggle,
+            items,
+        });
+    }
+
+    fn draw_palette(&mut self, layer: &mut Layer, layout: &mut Layout, rect: Rect) {
+        let s = self.state;
+        let p = self.p;
+        let Some(palette) = &s.palette else {
+            return;
+        };
+        layer.rect(self.panel_base(rect, true, true));
+        let close = Rect::new(rect.right() - 42.0, rect.y + 12.0, 28.0, 28.0);
+        if s.hover == Some(Target::PaletteClose) {
+            layer.rect(RectPrim::solid(close, 8.0, p.button_hover));
+        }
+        layer.icon(
+            Rect::new(close.center_x() - 8.0, close.center_y() - 8.0, 16.0, 16.0),
+            IconId::X,
+            Rgba::opaque(p.text_secondary),
+        );
+        let title = self.shape("Command Palette", TextStyle::sans(18.0, 700));
+        layer.text(
+            title.clone(),
+            rect.x + 22.0,
+            rect.y + 13.0,
+            Rgba::opaque(p.text),
+        );
+        let sub_x = rect.x + 22.0 + title.width + 12.0;
+        let sub_w = (close.x - 12.0 - sub_x).max(0.0);
+        if sub_w >= 120.0 {
+            let sub = self.text.fit_line(
+                "Real commands · contextual availability",
+                TextStyle::mono(10.0, 500),
+                sub_w,
+            );
+            layer.text(sub, sub_x, rect.y + 19.0, Rgba::opaque(p.text_muted));
+        }
+        let field = Rect::new(rect.x + 20.0, rect.y + 50.0, rect.w - 40.0, 38.0);
+        layer.rect(RectPrim::solid(field, 9.0, p.chip).border(
+            1.4,
+            if s.hover == Some(Target::PaletteField) {
+                p.accent_bright
+            } else {
+                p.panel_border_strong
+            },
+        ));
+        layer.icon(
+            Rect::new(field.x + 10.0, field.center_y() - 8.0, 16.0, 16.0),
+            IconId::Activity,
+            Rgba::opaque(p.accent_bright),
+        );
+        let text = if palette.query.is_empty() {
+            "Type to search commands…".to_string()
+        } else {
+            palette.query.clone()
+        };
+        let shaped = self
+            .text
+            .fit_line(&text, TextStyle::mono(13.0, 500), field.w - 44.0);
+        layer.text(
+            shaped,
+            field.x + 34.0,
+            field.center_y() - 9.0,
+            Rgba::opaque(if palette.query.is_empty() {
+                p.text_muted
+            } else {
+                p.text
+            }),
+        );
+        let commands = commands::filter_commands(s, &palette.query);
+        let list_rect = Rect::new(
+            rect.x + 16.0,
+            field.bottom() + 12.0,
+            rect.w - 32.0,
+            (rect.bottom() - 14.0 - field.bottom() - 12.0).max(40.0),
+        );
+        let mut items = Vec::new();
+        if commands.is_empty() {
+            let msg = self.shape("No matching commands.", TextStyle::sans(12.5, 500));
+            layer.text(
+                msg,
+                list_rect.x + 14.0,
+                list_rect.y + 12.0,
+                Rgba::opaque(p.text_muted),
+            );
+        } else {
+            let row_h = 44.0;
+            let max_rows = (((list_rect.h - 10.0) / row_h).floor() as usize).max(1);
+            let selected = palette.selected.min(commands.len() - 1);
+            let start = if selected >= max_rows {
+                selected + 1 - max_rows
+            } else {
+                0
+            };
+            let end = (start + max_rows).min(commands.len());
+            for (slot, index) in (start..end).enumerate() {
+                let command = &commands[index];
+                let row = Rect::new(
+                    list_rect.x + 4.0,
+                    list_rect.y + 5.0 + slot as f32 * row_h,
+                    list_rect.w - 8.0,
+                    row_h - 4.0,
+                );
+                let is_selected = index == selected;
+                let hovered = s.hover == Some(Target::PaletteItem(index));
+                if is_selected {
+                    layer.rect(
+                        RectPrim::filled(
+                            row,
+                            7.0,
+                            Fill::Horizontal(
+                                Rgba::opaque(p.selection_left),
+                                Rgba::opaque(p.selection_right),
+                            ),
+                        )
+                        .border(1.0, p.selection_border),
+                    );
+                } else if hovered {
+                    layer.rect(RectPrim::solid(row, 7.0, p.button_hover));
+                }
+                let text_color = if !command.enabled {
+                    p.text_faint
+                } else if is_selected {
+                    p.selection_text
+                } else {
+                    p.text
+                };
+                let shortcut_w = 112.0;
+                let label_shape = self.text.fit_line(
+                    command.label,
+                    TextStyle::sans(12.5, if is_selected { 600 } else { 500 }),
+                    (row.w - shortcut_w - 28.0).max(40.0),
+                );
+                layer.text(
+                    label_shape,
+                    row.x + 12.0,
+                    row.y + 6.0,
+                    Rgba::opaque(text_color),
+                );
+                let detail = if let Some(reason) = command.reason {
+                    format!("{} · {}", command.category, reason)
+                } else {
+                    command.category.to_string()
+                };
+                let detail_shape = self.text.fit_line(
+                    &detail,
+                    TextStyle::mono(9.5, 500),
+                    (row.w - shortcut_w - 28.0).max(40.0),
+                );
+                layer.text(
+                    detail_shape,
+                    row.x + 12.0,
+                    row.y + 23.0,
+                    Rgba::opaque(if command.enabled {
+                        p.text_muted
+                    } else {
+                        p.text_faint
+                    }),
+                );
+                if !command.shortcut.is_empty() {
+                    let sc = self.shape(command.shortcut, TextStyle::mono(10.0, 600));
+                    layer.text(
+                        sc.clone(),
+                        row.right() - 10.0 - sc.width,
+                        row.center_y() - 7.0,
+                        Rgba::opaque(if command.enabled {
+                            p.accent_bright
+                        } else {
+                            p.text_faint
+                        }),
+                    );
+                }
+                items.push((index, row));
+            }
+        }
+        layout.palette = Some(PaletteLayout {
+            rect,
+            close,
+            field,
+            items,
         });
     }
 
@@ -4725,6 +6410,26 @@ fn status_summary(s: &AppState) -> (String, StatusTone) {
     }
 }
 
+fn syntax_color(class: SyntaxClass, p: &Palette) -> Rgb {
+    match class {
+        SyntaxClass::Plain => p.text,
+        SyntaxClass::Keyword => p.accent_secondary,
+        SyntaxClass::String => p.success,
+        SyntaxClass::Comment => p.text_faint,
+        SyntaxClass::Number => p.warning,
+        SyntaxClass::Type => p.accent_teal,
+        SyntaxClass::Function => p.accent_bright,
+        SyntaxClass::Heading => p.text,
+        SyntaxClass::Emphasis => p.warning,
+        SyntaxClass::Code => p.accent_teal,
+        SyntaxClass::Link => p.accent_bright,
+        SyntaxClass::Quote => p.text_secondary,
+        SyntaxClass::Marker => p.accent_bright,
+        SyntaxClass::Operator => p.text_secondary,
+        SyntaxClass::Tag => p.accent,
+    }
+}
+
 fn folder_title(path: &Path, home: &Path) -> String {
     if path == home {
         return "Home".to_string();
@@ -4779,9 +6484,11 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
     let main_h = (main_bottom - main_y).max(120.0);
 
     let rail_docked = state.rail_docked_at(w);
-    let inspector_docked = state.inspector_docked_at(w);
+    let lens_docked = state.lens.open && w >= 960.0;
+    let lens_overlay = state.lens.open && !lens_docked;
+    let inspector_docked = state.inspector_docked_at(w) && !state.lens.open;
     let rail_overlay = state.rail_overlay_at(w);
-    let inspector_overlay = state.inspector_overlay_at(w);
+    let inspector_overlay = state.inspector_overlay_at(w) && !state.lens.open;
     layout.rail_docked = rail_docked;
     layout.inspector_docked = inspector_docked;
     layout.rail_overlay = rail_overlay;
@@ -4797,8 +6504,28 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
             main_h,
         )
     });
+    let lens_rect = state.lens.open.then(|| {
+        let lw = if lens_docked {
+            420.0f32.min(w - OUTER * 2.0)
+        } else {
+            (w * 0.72).clamp(300.0, 520.0).min(w - OUTER * 2.0)
+        };
+        Rect::new(w - OUTER - lw, main_y, lw, main_h)
+    });
     let content_x = rail_rect.map(|r| r.right() + GAP).unwrap_or(OUTER);
-    let content_right = inspector_rect.map(|r| r.x - GAP).unwrap_or(w - OUTER);
+    let content_right = if let Some(lens) = lens_rect {
+        if lens_docked {
+            lens.x - GAP
+        } else if let Some(inspector) = inspector_rect {
+            inspector.x - GAP
+        } else {
+            w - OUTER
+        }
+    } else if let Some(inspector) = inspector_rect {
+        inspector.x - GAP
+    } else {
+        w - OUTER
+    };
     let content_rect = Rect::new(
         content_x,
         main_y,
@@ -4806,6 +6533,11 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
         main_h,
     );
     layout.content = content_rect;
+    layout.commander_panes.clear();
+    layout.commander_divider = None;
+    layout.commander_copy_other = None;
+    layout.commander_move_other = None;
+    layout.commander_inactive_items.clear();
 
     {
         let mut b = Builder { state, p, text };
@@ -4816,10 +6548,90 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
         if let Some(rail) = rail_rect {
             b.draw_rail(layer, &mut layout, rail, false);
         }
-        b.draw_content(layer, &mut layout, content_rect);
+        if state.commander.enabled {
+            let gap = 8.0f32;
+            let divider_w = 8.0f32;
+            let avail = (content_rect.w - divider_w - gap * 2.0).max(160.0);
+            let ratio = state.commander.ratio.clamp(0.28, 0.72);
+            let left_w = (avail * ratio).max(100.0);
+            let right_w = (avail - left_w).max(100.0);
+            let left_rect = Rect::new(content_rect.x, content_rect.y, left_w, content_rect.h);
+            let divider_rect = Rect::new(
+                left_rect.right() + gap,
+                content_rect.y,
+                divider_w,
+                content_rect.h,
+            );
+            let right_rect = Rect::new(
+                divider_rect.right() + gap,
+                content_rect.y,
+                right_w,
+                content_rect.h,
+            );
+            layout.commander_panes =
+                vec![(PaneSide::Left, left_rect), (PaneSide::Right, right_rect)];
+            layout.commander_divider = Some(Rect::new(
+                divider_rect.x - 5.0,
+                divider_rect.y,
+                divider_rect.w + 10.0,
+                divider_rect.h,
+            ));
+            let active = state.commander.active;
+            for (side, pane_rect) in [(PaneSide::Left, left_rect), (PaneSide::Right, right_rect)] {
+                b.draw_commander_header(layer, &mut layout, pane_rect, side);
+                if side == active {
+                    let inner = Rect::new(
+                        pane_rect.x + 1.0,
+                        pane_rect.y + 40.0,
+                        (pane_rect.w - 2.0).max(20.0),
+                        (pane_rect.h - 41.0).max(20.0),
+                    );
+                    b.draw_content(layer, &mut layout, inner);
+                } else {
+                    b.draw_commander_inactive(layer, &mut layout, pane_rect);
+                }
+            }
+            let handle = Rect::new(
+                divider_rect.center_x() - 1.5,
+                divider_rect.y + 18.0,
+                3.0,
+                (divider_rect.h - 36.0).max(20.0),
+            );
+            layer.rect(
+                RectPrim::solid(handle, 1.5, p.panel_border_strong).fill_alpha(
+                    if state.hover == Some(Target::CommanderDivider) {
+                        1.0
+                    } else {
+                        0.65
+                    },
+                ),
+            );
+            for off in [-8.0f32, 0.0, 8.0] {
+                layer.rect(RectPrim::solid(
+                    Rect::new(
+                        divider_rect.center_x() - 4.0,
+                        divider_rect.center_y() + off - 1.0,
+                        8.0,
+                        2.0,
+                    ),
+                    1.0,
+                    p.text_faint,
+                ));
+            }
+        } else {
+            b.draw_content(layer, &mut layout, content_rect);
+        }
         if let Some(inspector) = inspector_rect {
             b.draw_inspector(layer, &mut layout, inspector, false);
         }
+        if lens_docked && let Some(lens) = lens_rect {
+            b.draw_lens(layer, &mut layout, lens, false);
+        }
+    }
+    if lens_overlay && let Some(lens) = lens_rect {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        b.draw_lens(layer, &mut layout, lens, true);
     }
 
     if rail_overlay || inspector_overlay {
@@ -4881,6 +6693,30 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
         let mut b = Builder { state, p, text };
         let layer = scene.push_layer();
         b.draw_dialog(layer, &mut layout);
+    }
+    if state.navigator.is_some() {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        layer.rect(
+            RectPrim::solid(Rect::new(0.0, 0.0, w, h), 0.0, p.overlay_scrim)
+                .fill_alpha(if p.is_light { 0.34 } else { 0.56 }),
+        );
+        let width = (w - 32.0).clamp(300.0, 760.0);
+        let height = (h - 80.0).clamp(300.0, 620.0);
+        let rect = Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height);
+        b.draw_navigator(layer, &mut layout, rect);
+    }
+    if state.palette.is_some() {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        layer.rect(
+            RectPrim::solid(Rect::new(0.0, 0.0, w, h), 0.0, p.overlay_scrim)
+                .fill_alpha(if p.is_light { 0.34 } else { 0.56 }),
+        );
+        let width = (w - 32.0).clamp(300.0, 640.0);
+        let height = (h - 100.0).clamp(280.0, 540.0);
+        let rect = Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height);
+        b.draw_palette(layer, &mut layout, rect);
     }
 
     Frame { scene, layout }

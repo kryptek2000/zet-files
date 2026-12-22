@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::fs::SortColumn;
 use crate::ops::{decode_name, decode_path, encode_name, encode_path};
 use crate::prefs;
-use crate::state::{AppState, TabState, ViewMode, is_trash_path};
+use crate::state::{AppState, PaneSide, TabState, ViewMode, is_trash_path};
 
 pub const FILE_NAME: &str = "session.json";
 pub const MAX_TABS: usize = 32;
@@ -23,12 +23,22 @@ pub const MAX_HISTORY: usize = 256;
 pub const MAX_SELECTION: usize = 4096;
 pub const MAX_SEARCH_QUERY_CHARS: usize = 256;
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommanderSnapshot {
+    pub enabled: bool,
+    pub active: PaneSide,
+    pub ratio: f32,
+    pub left: TabState,
+    pub right: TabState,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionSnapshot {
     pub tabs: Vec<TabState>,
     pub active: usize,
     pub closed: Vec<TabState>,
     pub recent: Vec<PathBuf>,
+    pub commander: Option<CommanderSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +80,24 @@ struct StoredSession {
     closed: Vec<StoredTab>,
     #[serde(default)]
     recent: Vec<String>,
+    #[serde(default)]
+    commander: Option<StoredCommander>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredCommander {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    active_left: bool,
+    #[serde(default = "default_commander_ratio")]
+    ratio: f32,
+    left: StoredTab,
+    right: StoredTab,
+}
+
+fn default_commander_ratio() -> f32 {
+    0.5
 }
 
 fn sort_column_name(column: SortColumn) -> &'static str {
@@ -216,6 +244,13 @@ impl SessionSnapshot {
                 .take(MAX_RECENT)
                 .map(|p| encode_path(p))
                 .collect(),
+            commander: self.commander.as_ref().map(|c| StoredCommander {
+                enabled: c.enabled,
+                active_left: c.active == PaneSide::Left,
+                ratio: c.ratio.clamp(0.28, 0.72),
+                left: StoredTab::from_tab(&c.left),
+                right: StoredTab::from_tab(&c.right),
+            }),
         }
     }
 
@@ -246,11 +281,31 @@ impl SessionSnapshot {
         // Keep only valid unique explicit state; tabs themselves may point at
         // missing locations and will show the honest scan error state.
         tabs.shrink_to_fit();
+        let commander = stored.commander.and_then(|c| {
+            let left = c.left.into_tab()?;
+            let right = c.right.into_tab()?;
+            Some(CommanderSnapshot {
+                enabled: c.enabled,
+                active: if c.active_left {
+                    PaneSide::Left
+                } else {
+                    PaneSide::Right
+                },
+                ratio: if c.ratio.is_finite() {
+                    c.ratio.clamp(0.28, 0.72)
+                } else {
+                    0.5
+                },
+                left,
+                right,
+            })
+        });
         Some(Self {
             tabs,
             active,
             closed,
             recent,
+            commander,
         })
     }
 }
@@ -289,12 +344,45 @@ pub fn save_to(path: &Path, snapshot: &SessionSnapshot) -> io::Result<()> {
 
 pub fn snapshot_from_state(state: &mut AppState) -> SessionSnapshot {
     let (tabs, active, closed) = state.session_tabs();
+    let commander = if state.commander.initialized {
+        let (left, right) = state.commander_tabs();
+        Some(CommanderSnapshot {
+            enabled: state.commander.enabled,
+            active: state.commander.active,
+            ratio: state.commander.ratio,
+            left,
+            right,
+        })
+    } else {
+        None
+    };
     SessionSnapshot {
         tabs,
         active,
         closed,
         recent: state.recent.iter().take(MAX_RECENT).cloned().collect(),
+        commander,
     }
+}
+
+/// Restore persisted Commander layout/pane snapshot after tabs restore. The
+/// canonical active pane remains the loaded active tab; the opposite pane is
+/// installed as the inactive pane with pending selection/scroll state.
+pub fn apply_commander_snapshot(state: &mut AppState, snapshot: CommanderSnapshot) {
+    if !matches!(snapshot.active, PaneSide::Left | PaneSide::Right) {
+        return;
+    }
+    state.commander.enabled = snapshot.enabled;
+    state.commander.active = snapshot.active;
+    state.set_commander_ratio(snapshot.ratio);
+    let inactive_tab = match snapshot.active {
+        PaneSide::Left => snapshot.right,
+        PaneSide::Right => snapshot.left,
+    };
+    let generation = state.next_generation();
+    state.commander.inactive = AppState::pane_from_tab(inactive_tab, generation);
+    state.commander.inactive.dir.show_hidden = state.commander.inactive.show_hidden;
+    state.commander.initialized = true;
 }
 
 pub fn save_state_to(state: &mut AppState, path: &Path) -> io::Result<()> {
@@ -339,6 +427,7 @@ mod tests {
             active: 0,
             closed: vec![TabState::new(PathBuf::from("/tmp/closed"))],
             recent: vec![raw.clone(), PathBuf::from("/tmp/other")],
+            commander: None,
         };
         save_to(&file, &snapshot).unwrap();
         let loaded = load_from(&file).unwrap();
@@ -374,6 +463,7 @@ mod tests {
             active: 9,
             closed: Vec::new(),
             recent: vec![PathBuf::from("relative"), PathBuf::from("/tmp/valid")],
+            commander: None,
         };
         save_to(&file, &snapshot).unwrap();
         let loaded = load_from(&file).unwrap();

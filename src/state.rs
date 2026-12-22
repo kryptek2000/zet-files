@@ -2,10 +2,11 @@
 //! probes. Pure data + deterministic state transitions, no windowing types so
 //! it can be unit-tested headlessly.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::fs::places::Place;
@@ -13,11 +14,14 @@ use crate::fs::properties::PropertiesData;
 use crate::fs::scan::ScanOutcome;
 use crate::fs::{Entry, EntryKind, ScanError, SortColumn, SortSpec, sanitize_os_str};
 use crate::icons::IconId;
+use crate::navigator::{NavigatorEvent, NavigatorMode, NavigatorResult};
 use crate::ops::archive::{ArchiveEntry, ArchiveKind};
 use crate::ops::engine::ConflictPrompt;
 use crate::ops::{JobProgress, OperationEngine, OperationReceipt, OperationRequest, TrashEntry};
 use crate::platform::apps::DesktopApp;
 use crate::platform::devices::{DeviceActionKind, DeviceInfo};
+use crate::preview::PreviewData;
+use crate::scene::ImageTexture;
 use crate::theme::Theme;
 
 /// Compact list row height (logical px) shared by the UI builder and the
@@ -111,6 +115,25 @@ pub enum Target {
     ArchiveButton(usize),
     ArchiveClose,
     CloseModal,
+    CommanderDivider,
+    PaneFocus(PaneSide),
+    InactiveItem(usize),
+    CommanderCopyOther,
+    CommanderMoveOther,
+    LensClose,
+    LensZoomIn,
+    LensZoomOut,
+    LensPagePrev,
+    LensPageNext,
+    NavigatorClose,
+    NavigatorField,
+    NavigatorRootField,
+    NavigatorModeToggle,
+    NavigatorHiddenToggle,
+    NavigatorItem(usize),
+    PaletteClose,
+    PaletteField,
+    PaletteItem(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -174,7 +197,7 @@ fn is_hidden_name(name: &OsStr) -> bool {
     name.as_bytes().first() == Some(&b'.')
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DirState {
     pub path: PathBuf,
     pub generation: u64,
@@ -1003,6 +1026,14 @@ pub enum MenuAction {
     OpenWith,
     Properties,
     BrowseArchive,
+    LensPreview,
+    CommanderToggle,
+    CommanderCopyOther,
+    CommanderMoveOther,
+    SwitchPane,
+    InstantNavigator,
+    InstantNavigatorContent,
+    CommandPalette,
     AddBookmark,
     RemoveBookmark,
     RenameBookmark,
@@ -1080,6 +1111,11 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
                 } else {
                     items.push(item("Open", IconId::File, MenuAction::Open));
                     items.push(item("Open With…", IconId::Layers, MenuAction::OpenWith));
+                    items.push(item(
+                        "Preview with ZET Lens",
+                        IconId::Eye,
+                        MenuAction::LensPreview,
+                    ));
                     if crate::ops::archive::kind_from_extension(Path::new(&entry.name)).is_some() {
                         items.push(item(
                             "Browse archive…",
@@ -1129,6 +1165,26 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
                 ));
             } else {
                 items.push(item("Copy path", IconId::Copy, MenuAction::CopyPath));
+            }
+            if state.commander.enabled && !in_trash {
+                items.push(item(
+                    if multi {
+                        format!("Copy {count} items to other pane")
+                    } else {
+                        "Copy to other pane".to_string()
+                    },
+                    IconId::Copy,
+                    MenuAction::CommanderCopyOther,
+                ));
+                items.push(item(
+                    if multi {
+                        format!("Move {count} items to other pane")
+                    } else {
+                        "Move to other pane".to_string()
+                    },
+                    IconId::ArrowRight,
+                    MenuAction::CommanderMoveOther,
+                ));
             }
             items.push(item("Refresh", IconId::Refresh, MenuAction::Refresh));
         }
@@ -1195,7 +1251,31 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
                         MenuAction::ReopenTab,
                     ));
                 }
+                items.push(item(
+                    if state.commander.enabled {
+                        "Hide ZET Commander"
+                    } else {
+                        "Open ZET Commander"
+                    },
+                    IconId::PanelRight,
+                    MenuAction::CommanderToggle,
+                ));
             }
+            items.push(item(
+                "Instant Navigator…",
+                IconId::Search,
+                MenuAction::InstantNavigator,
+            ));
+            items.push(item(
+                "Search names & content…",
+                IconId::Search,
+                MenuAction::InstantNavigatorContent,
+            ));
+            items.push(item(
+                "Command Palette…",
+                IconId::Activity,
+                MenuAction::CommandPalette,
+            ));
             match state.view {
                 ViewMode::List => {
                     items.push(item(
@@ -1490,6 +1570,320 @@ impl TabState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneSide {
+    Left,
+    Right,
+}
+
+impl PaneSide {
+    pub fn other(self) -> Self {
+        match self {
+            PaneSide::Left => PaneSide::Right,
+            PaneSide::Right => PaneSide::Left,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            PaneSide::Left => "Left",
+            PaneSide::Right => "Right",
+        }
+    }
+    pub fn index(self) -> usize {
+        match self {
+            PaneSide::Left => 0,
+            PaneSide::Right => 1,
+        }
+    }
+}
+
+/// Full independent state of one Commander pane. The active pane is mirrored
+/// into the canonical explorer fields on `AppState`; the other pane lives in
+/// `CommanderState::inactive`.
+#[derive(Debug, Clone)]
+pub struct PaneState {
+    pub dir: DirState,
+    pub back: Vec<PathBuf>,
+    pub forward: Vec<PathBuf>,
+    pub view: ViewMode,
+    pub show_hidden: bool,
+    pub search_query: String,
+    pub search: SearchUiState,
+}
+
+impl PaneState {
+    pub fn new(path: PathBuf, generation: u64) -> Self {
+        let mut dir = DirState::new(path);
+        dir.generation = generation;
+        Self {
+            dir,
+            back: Vec::new(),
+            forward: Vec::new(),
+            view: ViewMode::List,
+            show_hidden: false,
+            search_query: String::new(),
+            search: SearchUiState::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CommanderState {
+    pub enabled: bool,
+    pub active: PaneSide,
+    pub ratio: f32,
+    pub inactive: PaneState,
+    pub initialized: bool,
+}
+
+impl CommanderState {
+    pub fn new(home: &Path) -> Self {
+        Self {
+            enabled: false,
+            active: PaneSide::Left,
+            ratio: 0.5,
+            inactive: PaneState::new(home.to_path_buf(), 0),
+            initialized: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LensState {
+    pub open: bool,
+    pub path: Option<PathBuf>,
+    pub request_id: u64,
+    pub page: usize,
+    pub loading: bool,
+    pub data: Option<PreviewData>,
+    pub error: Option<String>,
+    /// Relative zoom multiplier over fit-to-panel for images (1.0 = fit).
+    pub zoom: f32,
+    /// Scroll offset in content lines/rows for text-like previews.
+    pub scroll: usize,
+    /// True when the worker response belongs to the current request id.
+    pub stale_results: u64,
+}
+
+impl Default for LensState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            path: None,
+            request_id: 0,
+            page: 1,
+            loading: false,
+            data: None,
+            error: None,
+            zoom: 1.0,
+            scroll: 0,
+            stale_results: 0,
+        }
+    }
+}
+
+impl LensState {
+    /// Apply a preview worker result only if it matches the active request,
+    /// open panel and exact preview path. Stale results are counted and
+    /// discarded without disturbing newer state.
+    pub fn accept_result(
+        &mut self,
+        request_id: u64,
+        path: &Path,
+        result: Result<PreviewData, String>,
+    ) -> bool {
+        if !self.open || request_id != self.request_id || self.path.as_deref() != Some(path) {
+            self.stale_results = self.stale_results.saturating_add(1);
+            return false;
+        }
+        self.loading = false;
+        match result {
+            Ok(data) => {
+                self.data = Some(data);
+                self.error = None;
+                self.scroll = 0;
+                // Clamp a page request that the decoder clamped to page_count.
+                if let Some(PreviewData::Pdf { page, .. }) = &self.data {
+                    self.page = *page;
+                }
+            }
+            Err(err) => {
+                self.data = None;
+                self.error = Some(err);
+            }
+        }
+        true
+    }
+}
+
+impl NavigatorUi {
+    /// Apply one incremental worker event, rejecting stale request ids.
+    pub fn apply_event(&mut self, event: NavigatorEvent) -> bool {
+        match event {
+            NavigatorEvent::Progress {
+                request_id,
+                scanned_entries,
+                scanned_bytes,
+                results,
+                truncated,
+            } => {
+                if request_id != self.request_id || !self.loading {
+                    return false;
+                }
+                self.scanned_entries = scanned_entries;
+                self.scanned_bytes = scanned_bytes;
+                self.total_results = results;
+                if truncated.is_some() {
+                    self.truncated = truncated;
+                }
+                true
+            }
+            NavigatorEvent::Batch {
+                request_id,
+                results,
+                done: _,
+            } => {
+                if request_id != self.request_id || !self.loading {
+                    return false;
+                }
+                self.results.extend(results);
+                crate::navigator::trim_results(&mut self.results);
+                self.selected = self.selected.min(self.results.len().saturating_sub(1));
+                self.total_results = self.results.len();
+                true
+            }
+            NavigatorEvent::Finished {
+                request_id,
+                scanned_entries,
+                scanned_bytes,
+                results,
+                truncated,
+                cancelled,
+            } => {
+                if request_id != self.request_id {
+                    return false;
+                }
+                self.loading = false;
+                self.done = true;
+                self.cancelled = cancelled;
+                self.scanned_entries = scanned_entries;
+                self.scanned_bytes = scanned_bytes;
+                self.truncated = truncated;
+                self.total_results = results;
+                true
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NavigatorUi {
+    pub open: bool,
+    pub query: String,
+    pub root: PathBuf,
+    pub mode: NavigatorMode,
+    pub include_hidden: bool,
+    pub exclusions: Vec<String>,
+    pub request_id: u64,
+    pub loading: bool,
+    pub results: Vec<NavigatorResult>,
+    pub selected: usize,
+    pub scanned_entries: usize,
+    pub scanned_bytes: u64,
+    pub total_results: usize,
+    pub truncated: Option<String>,
+    pub done: bool,
+    pub cancelled: bool,
+    pub error: Option<String>,
+    pub focus_root: bool,
+    pub root_edit: Option<PathEdit>,
+}
+
+impl NavigatorUi {
+    pub fn new(root: PathBuf, include_hidden: bool, mode: NavigatorMode) -> Self {
+        Self {
+            open: true,
+            query: String::new(),
+            root_edit: Some(PathEdit::for_path(&root)),
+            root,
+            mode,
+            include_hidden,
+            exclusions: crate::navigator::DEFAULT_EXCLUSIONS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            request_id: 0,
+            loading: false,
+            results: Vec::new(),
+            selected: 0,
+            scanned_entries: 0,
+            scanned_bytes: 0,
+            total_results: 0,
+            truncated: None,
+            done: false,
+            cancelled: false,
+            error: None,
+            focus_root: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PaletteUi {
+    pub query: String,
+    pub selected: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ThumbnailUiState {
+    pub cache: HashMap<PathBuf, Arc<ImageTexture>>,
+    pub order: VecDeque<PathBuf>,
+    pub bytes: usize,
+    pub pending: HashMap<PathBuf, u64>,
+    pub failed: HashMap<PathBuf, String>,
+    pub generation: u64,
+}
+
+impl ThumbnailUiState {
+    pub const MAX_MEMORY_ENTRIES: usize = 128;
+    pub const MAX_MEMORY_BYTES: usize = 24 * 1024 * 1024;
+
+    pub fn insert(&mut self, path: PathBuf, image: Arc<ImageTexture>) {
+        let bytes = image.rgba.len();
+        if let Some(old) = self.cache.remove(&path) {
+            self.bytes = self.bytes.saturating_sub(old.rgba.len());
+            if let Some(pos) = self.order.iter().position(|p| p == &path) {
+                self.order.remove(pos);
+            }
+        }
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.cache.insert(path.clone(), image);
+        self.order.push_back(path);
+        while self.cache.len() > Self::MAX_MEMORY_ENTRIES || self.bytes > Self::MAX_MEMORY_BYTES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.cache.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.rgba.len());
+            }
+        }
+    }
+
+    pub fn get(&mut self, path: &Path) -> Option<Arc<ImageTexture>> {
+        let image = self.cache.get(path).cloned()?;
+        if let Some(pos) = self.order.iter().position(|p| p == path) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(path.to_path_buf());
+        Some(image)
+    }
+
+    pub fn clear_live_requests(&mut self) {
+        self.pending.clear();
+        self.failed.clear();
+    }
+}
+
 pub struct AppState {
     pub home: PathBuf,
     pub places: Vec<Place>,
@@ -1543,7 +1937,12 @@ pub struct AppState {
     pub open_with: Option<OpenWithUi>,
     pub properties: Option<PropertiesUi>,
     pub archive_browser: Option<ArchiveUi>,
-    /// Revision for accessibility IDs on new ZF-03 interactive collections.
+    pub commander: CommanderState,
+    pub lens: LensState,
+    pub navigator: Option<NavigatorUi>,
+    pub palette: Option<PaletteUi>,
+    pub thumbnails: ThumbnailUiState,
+    /// Revision for accessibility IDs on interactive collections.
     pub ui_revision: u64,
     /// Monotonic scan generation across all tabs.
     next_generation: u64,
@@ -1552,6 +1951,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(home: PathBuf, places: Vec<Place>, theme: Theme, start: PathBuf) -> Self {
+        let home_for_commander = home.clone();
         let rail_cursor = places.iter().position(|p| p.path == start).unwrap_or(0);
         Self {
             home,
@@ -1597,6 +1997,11 @@ impl AppState {
             open_with: None,
             properties: None,
             archive_browser: None,
+            commander: CommanderState::new(&home_for_commander),
+            lens: LensState::default(),
+            navigator: None,
+            palette: None,
+            thumbnails: ThumbnailUiState::default(),
             ui_revision: 0,
             next_generation: 0,
             menu_revision_seq: 0,
@@ -1618,6 +2023,201 @@ impl AppState {
     }
 
     /// Copy the active canonical fields into the active tab snapshot.
+    pub fn active_pane_side(&self) -> PaneSide {
+        if self.commander.enabled {
+            self.commander.active
+        } else {
+            PaneSide::Left
+        }
+    }
+
+    pub fn capture_active_pane(&self) -> PaneState {
+        PaneState {
+            dir: self.dir.clone(),
+            back: self.back.clone(),
+            forward: self.forward.clone(),
+            view: self.view,
+            show_hidden: self.show_hidden,
+            search_query: self.search_query.clone(),
+            search: self.search.clone(),
+        }
+    }
+
+    pub fn install_pane_state(&mut self, pane: PaneState) {
+        self.dir = pane.dir;
+        self.back = pane.back;
+        self.forward = pane.forward;
+        self.view = pane.view;
+        self.show_hidden = pane.show_hidden;
+        self.dir.show_hidden = self.show_hidden;
+        self.search_query = pane.search_query;
+        self.search = pane.search;
+        self.path_edit = None;
+        self.menu = None;
+        self.rail_overlay = false;
+        self.inspector_overlay = false;
+        self.drag_pending = None;
+        self.dnd_hover = false;
+        self.last_click = None;
+    }
+
+    /// Toggle Commander mode. Returns the generation of a newly initialized
+    /// inactive pane that needs a scan, if any.
+    pub fn toggle_commander_mode(&mut self) -> Option<u64> {
+        if self.commander.enabled {
+            self.commander.enabled = false;
+            return None;
+        }
+        self.commander.enabled = true;
+        if !self.commander.initialized {
+            let path = self
+                .dir
+                .path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.home.clone());
+            let generation = self.next_generation();
+            self.commander.inactive = PaneState::new(path, generation);
+            self.commander.active = PaneSide::Left;
+            self.commander.initialized = true;
+            self.commander.inactive.dir.show_hidden = self.show_hidden;
+            return Some(generation);
+        }
+        if self.commander.inactive.dir.generation == 0 {
+            let generation = self.next_generation();
+            self.commander.inactive.dir.generation = generation;
+            return Some(generation);
+        }
+        None
+    }
+
+    pub fn switch_pane_focus(&mut self) -> bool {
+        if !self.commander.enabled {
+            return false;
+        }
+        let current = self.capture_active_pane();
+        let other = std::mem::replace(&mut self.commander.inactive, current);
+        self.install_pane_state(other);
+        self.commander.active = self.commander.active.other();
+        true
+    }
+
+    pub fn set_commander_ratio(&mut self, ratio: f32) {
+        self.commander.ratio = ratio.clamp(0.28, 0.72);
+    }
+
+    pub fn tab_from_active_fields(&self) -> TabState {
+        TabState {
+            path: self.dir.path.clone(),
+            back: self.back.clone(),
+            forward: self.forward.clone(),
+            view: self.view,
+            show_hidden: self.show_hidden,
+            sort: self.dir.sort,
+            selection: self.dir.selection.clone(),
+            primary: self.dir.primary.clone(),
+            anchor: self.dir.anchor.clone(),
+            scroll_row: self.dir.scroll_row,
+            search_query: self.search_query.clone(),
+        }
+    }
+
+    pub fn tab_from_pane(pane: &PaneState) -> TabState {
+        TabState {
+            path: pane.dir.path.clone(),
+            back: pane.back.clone(),
+            forward: pane.forward.clone(),
+            view: pane.view,
+            show_hidden: pane.show_hidden,
+            sort: pane.dir.sort,
+            selection: pane.dir.selection.clone(),
+            primary: pane.dir.primary.clone(),
+            anchor: pane.dir.anchor.clone(),
+            scroll_row: pane.dir.scroll_row,
+            search_query: pane.search_query.clone(),
+        }
+    }
+
+    pub fn pane_from_tab(tab: TabState, generation: u64) -> PaneState {
+        let mut dir = DirState::new(tab.path);
+        dir.generation = generation;
+        dir.sort = tab.sort;
+        dir.show_hidden = tab.show_hidden;
+        dir.pending_selection = if tab.selection.is_empty() {
+            None
+        } else {
+            Some((
+                tab.selection.clone(),
+                tab.primary.clone(),
+                tab.anchor.clone(),
+            ))
+        };
+        dir.pending_scroll_row = Some(tab.scroll_row);
+        PaneState {
+            dir,
+            back: tab.back,
+            forward: tab.forward,
+            view: tab.view,
+            show_hidden: tab.show_hidden,
+            search_query: tab.search_query.clone(),
+            search: SearchUiState {
+                active: !tab.search_query.trim().is_empty(),
+                loading: !tab.search_query.trim().is_empty(),
+                ..SearchUiState::default()
+            },
+        }
+    }
+
+    /// Snapshot left and right Commander panes in display order.
+    pub fn commander_tabs(&self) -> (TabState, TabState) {
+        let active = self.tab_from_active_fields();
+        let inactive = Self::tab_from_pane(&self.commander.inactive);
+        match self.commander.active {
+            PaneSide::Left => (active, inactive),
+            PaneSide::Right => (inactive, active),
+        }
+    }
+
+    /// Selected raw paths in the active pane, in visible order.
+    pub fn commander_selected_paths(&self) -> Vec<PathBuf> {
+        let dir = &self.dir;
+        if dir.selection.is_empty() {
+            return Vec::new();
+        }
+        dir.visible
+            .iter()
+            .filter_map(|&idx| dir.entries.get(idx as usize))
+            .filter(|entry| dir.selection.contains(&entry.name))
+            .map(|entry| entry.path_in(&dir.path))
+            .collect()
+    }
+
+    /// Build a cross-pane transfer request with explicit captured source and
+    /// destination paths. The caller submits it through the authoritative
+    /// operation engine (never directly mutating the filesystem).
+    pub fn commander_transfer_request(&self, move_items: bool) -> Result<OperationRequest, String> {
+        if !self.commander.enabled {
+            return Err("Commander is not active".to_string());
+        }
+        if self.is_trash() {
+            return Err("Trash cannot be a Commander transfer source".to_string());
+        }
+        let sources = self.commander_selected_paths();
+        if sources.is_empty() {
+            return Err("Select one or more items in the active pane first".to_string());
+        }
+        let destination = self.commander.inactive.dir.path.clone();
+        if !destination.is_absolute() || is_trash_path(&destination) {
+            return Err("Other pane destination is unavailable".to_string());
+        }
+        Ok(if move_items {
+            OperationRequest::move_items(sources, destination, crate::ops::ConflictPolicy::Ask)
+        } else {
+            OperationRequest::copy(sources, destination, crate::ops::ConflictPolicy::Ask)
+        })
+    }
+
     pub fn capture_active_tab(&mut self) {
         if self.tabs.is_empty() {
             self.tabs.push(TabState::new(self.dir.path.clone()));
@@ -2478,6 +3078,7 @@ mod tests {
             vec![
                 MenuAction::Open,
                 MenuAction::OpenWith,
+                MenuAction::LensPreview,
                 MenuAction::Cut,
                 MenuAction::Copy,
                 MenuAction::Rename,
@@ -2526,6 +3127,10 @@ mod tests {
                 MenuAction::ToggleHidden,
                 MenuAction::NewTab,
                 MenuAction::DuplicateTab,
+                MenuAction::CommanderToggle,
+                MenuAction::InstantNavigator,
+                MenuAction::InstantNavigatorContent,
+                MenuAction::CommandPalette,
                 MenuAction::ViewGrid
             ]
         );

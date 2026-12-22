@@ -21,12 +21,14 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::WindowId;
 
 use crate::bookmarks::Bookmarks;
+use crate::commands::{CommandId, filter_commands};
 use crate::fs::places::{Place, PlaceId, discover_places};
 use crate::fs::properties::{PropertiesClient, PropertiesEvent};
 use crate::fs::scan::{ScanClient, ScanMessage};
 use crate::fs::search::{MAX_QUERY_CHARS, SearchClient};
 use crate::fs::{EntryKind, ScanErrorKind, SortSpec, display_path};
 use crate::icons::IconAtlas;
+use crate::navigator::{NavigatorClient, NavigatorMode, NavigatorRequest};
 use crate::ops::archive::{ArchiveClient, ArchiveClientEvent};
 use crate::ops::engine::{ConflictChoice, ConflictDecision};
 use crate::ops::fsops::validate_new_name;
@@ -50,18 +52,22 @@ use crate::platform::data::{
 };
 use crate::platform::devices::{DeviceActionKind, DeviceClient, DeviceEvent};
 use crate::prefs::{self, Preferences};
+use crate::preview::{PreviewClient, PreviewData, PreviewEvent};
 use crate::render::{RenderOutcome, RenderTiming, Renderer, WindowShell};
 use crate::scene::Scene;
 use crate::session;
 use crate::state::{
     AppState, ArchiveUi, ConflictUi, ContextMenuState, DialogKind, DialogState, DirState,
     DirStatus, FileClipboard, FocusRegion, MIN_WINDOW_H, MIN_WINDOW_W, MenuAction, MenuTarget,
-    OpenWithUi, PathEdit, PendingDrag, PropertiesUi, RailEntry, SearchUiState, Target, ViewMode,
-    build_menu_items, is_trash_path, move_primary, rail_entries, rail_entry_row_top,
+    OpenWithUi, PaneSide, PathEdit, PendingDrag, PropertiesUi, RailEntry, SearchUiState, Target,
+    ViewMode, build_menu_items, is_trash_path, move_primary, rail_entries, rail_entry_row_top,
     rail_row_height, rail_rows, scroll_units, trash_view_path,
 };
 use crate::text::TextEngine;
 use crate::theme::load_current_theme;
+use crate::thumbnail::{
+    THUMBNAIL_MAX_DIM, ThumbnailClient, ThumbnailEvent, is_thumbnail_candidate,
+};
 use crate::ui::{self, Layout, build_frame};
 
 use accesskit::Action;
@@ -99,6 +105,15 @@ pub struct CaptureOptions {
     pub properties: bool,
     pub archive: Option<PathBuf>,
     pub open_with: Option<PathBuf>,
+    pub commander: bool,
+    pub commander_right: Option<PathBuf>,
+    pub lens: bool,
+    pub lens_page: usize,
+    pub navigator_query: Option<String>,
+    pub navigator_content: bool,
+    pub navigator_root: Option<PathBuf>,
+    pub palette_query: Option<String>,
+    pub wait_thumbnails: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -288,7 +303,10 @@ pub struct App {
     layout: Layout,
     options: AppOptions,
     started: Instant,
-    scans: ScanClient,
+    scans: [ScanClient; 2],
+    preview_client: PreviewClient,
+    thumbnail_client: ThumbnailClient,
+    navigator_client: NavigatorClient,
     ops: OperationEngine,
     search_client: SearchClient,
     open_client: OpenWithClient,
@@ -323,6 +341,10 @@ pub struct App {
     properties_request_seq: u64,
     archive_request_seq: u64,
     device_request_seq: u64,
+    preview_request_seq: u64,
+    navigator_request_seq: u64,
+    thumbnail_request_seq: u64,
+    commander_drag: bool,
     /// Reveal the primary selection on the next rebuilt frame (after a view,
     /// filter, sort or selection change).
     reveal_primary_next: bool,
@@ -367,12 +389,16 @@ impl App {
         state.bookmarks.refresh_availability();
         let restored_tabs = if !explicit_start {
             if let Some(snapshot) = session::load() {
+                let commander_snapshot = snapshot.commander.clone();
                 state.restore_session_tabs(
                     snapshot.tabs,
                     snapshot.active,
                     snapshot.closed,
                     snapshot.recent,
                 );
+                if let Some(commander) = commander_snapshot {
+                    session::apply_commander_snapshot(&mut state, commander);
+                }
                 true
             } else {
                 false
@@ -441,7 +467,14 @@ impl App {
                 move || proxy.wake_up()
             }};
         }
-        let scans = ScanClient::spawn(wake_proxy!());
+        let scans = [
+            ScanClient::spawn(wake_proxy!()),
+            ScanClient::spawn(wake_proxy!()),
+        ];
+        let worker_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("zet-files"));
+        let preview_client = PreviewClient::spawn(wake_proxy!(), worker_bin.clone());
+        let thumbnail_client = ThumbnailClient::spawn(wake_proxy!(), worker_bin);
+        let navigator_client = NavigatorClient::spawn(wake_proxy!());
         let ops = OperationEngine::spawn(wake_proxy!());
         let search_client = SearchClient::spawn(wake_proxy!());
         let open_client = OpenWithClient::spawn(wake_proxy!());
@@ -459,7 +492,21 @@ impl App {
         let now = Instant::now();
         let mut scan_requested_at = None;
         if !state.is_trash() {
-            scans.request(state.dir.generation, state.dir.path.clone(), state.dir.sort);
+            let active_side = state.active_pane_side();
+            scans[active_side.index()].request(
+                state.dir.generation,
+                state.dir.path.clone(),
+                state.dir.sort,
+            );
+            if state.commander.initialized && state.commander.inactive.dir.generation != 0 {
+                let inactive = &state.commander.inactive;
+                let side = active_side.other();
+                scans[side.index()].request(
+                    inactive.dir.generation,
+                    inactive.dir.path.clone(),
+                    inactive.dir.sort,
+                );
+            }
             scan_requested_at = Some(now);
         }
         let a11y = A11yBridge::new(proxy);
@@ -475,6 +522,9 @@ impl App {
             options,
             started,
             scans,
+            preview_client,
+            thumbnail_client,
+            navigator_client,
             ops,
             search_client,
             open_client,
@@ -507,6 +557,10 @@ impl App {
             properties_request_seq: 0,
             archive_request_seq: 0,
             device_request_seq,
+            preview_request_seq: 0,
+            navigator_request_seq: 0,
+            thumbnail_request_seq: 0,
+            commander_drag: false,
             reveal_primary_next: false,
             window_created_at: None,
             renderer_ready_at: None,
@@ -588,6 +642,7 @@ impl App {
             self.state.hover = hover;
             self.frame_dirty = true;
         }
+        self.request_visible_thumbnails();
         self.update_cursor();
     }
 
@@ -636,6 +691,7 @@ impl App {
         self.state.search.loading = self.state.search.active;
         self.state.search.error = None;
         self.state.search.matches = None;
+        self.reset_thumbnail_navigation_state();
         if self.state.is_trash() {
             self.request_trash_list();
             return;
@@ -643,7 +699,7 @@ impl App {
         if self.state.dir.generation == 0 {
             self.state.dir.generation = self.state.next_generation();
         }
-        self.scans.request(
+        self.request_scan_active(
             self.state.dir.generation,
             self.state.dir.path.clone(),
             self.state.dir.sort,
@@ -1148,6 +1204,535 @@ impl App {
         self.mark_dirty();
     }
 
+    fn request_scan_active(&self, generation: u64, path: PathBuf, sort: SortSpec) {
+        let index = self.state.active_pane_side().index();
+        self.scans[index].request(generation, path, sort);
+    }
+
+    fn request_scan_inactive(&self, generation: u64, path: PathBuf, sort: SortSpec) {
+        let index = self.state.active_pane_side().other().index();
+        self.scans[index].request(generation, path, sort);
+    }
+
+    fn reset_thumbnail_navigation_state(&mut self) {
+        self.thumbnail_client.cancel();
+        self.state.thumbnails.clear_live_requests();
+    }
+
+    /// Lazily request real thumbnails only for currently visible grid cards on
+    /// the active pane. Decoding/caching happens off the UI thread.
+    fn request_visible_thumbnails(&mut self) {
+        if self.state.view != ViewMode::Grid {
+            return;
+        }
+        if self.state.dir.is_loading() || matches!(self.state.dir.status, DirStatus::Failed(_)) {
+            return;
+        }
+        let cols = self.layout.grid_cols.max(1);
+        let rows = self.layout.visible_rows.max(1);
+        let first_row = self.layout.row_first;
+        let visible_len = self.state.dir.visible_len();
+        let mut requested = 0usize;
+        for row in first_row..first_row + rows {
+            for col in 0..cols {
+                if self.state.thumbnails.pending.len() >= 8 || requested >= 8 {
+                    return;
+                }
+                let pos = row * cols + col;
+                if pos >= visible_len {
+                    continue;
+                }
+                let Some(entry) = self.state.dir.visible_entry(pos) else {
+                    continue;
+                };
+                if entry.kind != EntryKind::File || !is_thumbnail_candidate(&entry.name) {
+                    continue;
+                }
+                let path = entry.path_in(&self.state.dir.path);
+                if self.state.thumbnails.cache.contains_key(&path)
+                    || self.state.thumbnails.pending.contains_key(&path)
+                    || self.state.thumbnails.failed.contains_key(&path)
+                {
+                    continue;
+                }
+                self.thumbnail_request_seq = self.thumbnail_request_seq.wrapping_add(1).max(1);
+                let request_id = self.thumbnail_request_seq;
+                match self.thumbnail_client.request(
+                    request_id,
+                    self.state.dir.generation,
+                    path.clone(),
+                    entry.name.clone(),
+                    THUMBNAIL_MAX_DIM,
+                ) {
+                    Ok(()) => {
+                        self.state.thumbnails.pending.insert(path, request_id);
+                        requested += 1;
+                    }
+                    Err(_) => return,
+                }
+            }
+        }
+    }
+
+    fn toggle_commander(&mut self) {
+        let was_enabled = self.state.commander.enabled;
+        let new_gen = self.state.toggle_commander_mode();
+        if !was_enabled {
+            if let Some(generation) = new_gen {
+                let inactive = &self.state.commander.inactive;
+                self.request_scan_inactive(
+                    generation,
+                    inactive.dir.path.clone(),
+                    inactive.dir.sort,
+                );
+            } else if self.state.commander.initialized
+                && self.state.commander.inactive.dir.entries.is_empty()
+                && matches!(self.state.commander.inactive.dir.status, DirStatus::Loading)
+            {
+                let inactive = &self.state.commander.inactive;
+                self.request_scan_inactive(
+                    inactive.dir.generation,
+                    inactive.dir.path.clone(),
+                    inactive.dir.sort,
+                );
+            }
+            self.state.set_transient(
+                "ZET Commander active · Tab switches panes · Alt+C copy · Alt+M move",
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+        } else {
+            self.state.set_transient(
+                "ZET Commander hidden · pane state preserved",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+        }
+        self.state.menu = None;
+        self.state.path_edit = None;
+        self.state.focus = FocusRegion::List;
+        self.state.bump_ui_revision();
+        self.persist_session();
+        self.mark_dirty();
+    }
+
+    fn switch_commander_pane(&mut self) {
+        if !self.state.commander.enabled {
+            self.state.set_transient(
+                "Open ZET Commander (Ctrl+\\) to use dual panes",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        if self.state.switch_pane_focus() {
+            self.state.focus = FocusRegion::List;
+            self.state.path_edit = None;
+            self.state.menu = None;
+            self.reveal_primary_next = true;
+            let side = self.state.active_pane_side();
+            if self.state.dir.entries.is_empty()
+                && matches!(self.state.dir.status, DirStatus::Loading)
+            {
+                self.scans[side.index()].request(
+                    self.state.dir.generation,
+                    self.state.dir.path.clone(),
+                    self.state.dir.sort,
+                );
+            }
+            if !self.state.search_query.trim().is_empty() {
+                self.state.search.active = true;
+                self.state.search.loading = true;
+                self.state.search.error = None;
+                self.state.search.matches = None;
+                self.request_search();
+            } else {
+                self.state.search = SearchUiState::default();
+                self.state.dir.set_search_filter(None);
+            }
+            self.reset_thumbnail_navigation_state();
+            self.state.bump_ui_revision();
+            self.persist_session();
+            self.mark_dirty();
+        }
+    }
+
+    fn set_commander_ratio_from_pointer(&mut self, x: f32) {
+        if let Some((left_side, left_rect)) = self.layout.commander_panes.first()
+            && let Some((_, right_rect)) = self.layout.commander_panes.get(1)
+        {
+            let _ = left_side;
+            let span = (right_rect.right() - left_rect.x).max(1.0);
+            let ratio = ((x - left_rect.x) / span).clamp(0.28, 0.72);
+            self.state.set_commander_ratio(ratio);
+            self.persist_session();
+            self.mark_dirty();
+        }
+    }
+
+    fn commander_transfer_other_pane(&mut self, move_items: bool) {
+        if !self.state.commander.enabled {
+            self.state.set_transient(
+                "Open ZET Commander to transfer between panes",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        }
+        let request = match self.state.commander_transfer_request(move_items) {
+            Ok(request) => request,
+            Err(err) => {
+                self.state
+                    .set_transient(err, Duration::from_secs(2), Instant::now());
+                self.mark_dirty();
+                return;
+            }
+        };
+        let source_pane = self.state.dir.path.clone();
+        let destination = self.state.commander.inactive.dir.path.clone();
+        self.state.set_transient(
+            format!(
+                "{} {} item(s): {} → {}",
+                if move_items { "Moving" } else { "Copying" },
+                self.state.dir.selected_count(),
+                display_path(&source_pane, Some(&self.state.home)),
+                display_path(&destination, Some(&self.state.home)),
+            ),
+            Duration::from_secs(3),
+            Instant::now(),
+        );
+        self.submit_op(request);
+    }
+
+    fn selected_preview_path(&self) -> Option<PathBuf> {
+        if self.state.is_trash() {
+            return None;
+        }
+        let entry = self.state.dir.selected_entry()?;
+        Some(entry.path_in(&self.state.dir.path))
+    }
+
+    fn open_lens_selected(&mut self) {
+        let Some(path) = self.selected_preview_path() else {
+            self.state.set_transient(
+                "Select a file to preview with ZET Lens",
+                Duration::from_secs(2),
+                Instant::now(),
+            );
+            self.mark_dirty();
+            return;
+        };
+        self.open_lens_path(path, 1);
+    }
+
+    fn open_lens_path(&mut self, path: PathBuf, page: usize) {
+        self.preview_request_seq = self.preview_request_seq.wrapping_add(1).max(1);
+        let id = self.preview_request_seq;
+        self.state.lens = crate::state::LensState {
+            open: true,
+            path: Some(path.clone()),
+            request_id: id,
+            page: page.max(1),
+            loading: true,
+            data: None,
+            error: None,
+            zoom: 1.0,
+            scroll: 0,
+            stale_results: self.state.lens.stale_results,
+        };
+        self.state.menu = None;
+        if let Err(err) = self.preview_client.request(id, path, page.max(1)) {
+            self.state.lens.loading = false;
+            self.state.lens.error = Some(err.clone());
+            self.state.set_transient(
+                format!("ZET Lens unavailable: {err}"),
+                Duration::from_secs(3),
+                Instant::now(),
+            );
+        }
+        self.state.bump_ui_revision();
+        self.mark_dirty();
+    }
+
+    fn close_lens(&mut self) {
+        if self.state.lens.open {
+            self.preview_client.cancel();
+            self.state.lens.open = false;
+            self.state.lens.loading = false;
+            self.state.lens.path = None;
+            self.state.lens.data = None;
+            self.state.lens.error = None;
+            self.state.bump_ui_revision();
+            self.mark_dirty();
+        }
+    }
+
+    fn lens_zoom(&mut self, factor: f32) {
+        if !self.state.lens.open {
+            return;
+        }
+        self.state.lens.zoom = (self.state.lens.zoom * factor).clamp(0.25, 8.0);
+        self.mark_dirty();
+    }
+
+    fn lens_request_page(&mut self, page: usize) {
+        let Some(path) = self.state.lens.path.clone() else {
+            return;
+        };
+        let page = page.max(1);
+        if page == self.state.lens.page && self.state.lens.data.is_some() {
+            return;
+        }
+        self.preview_request_seq = self.preview_request_seq.wrapping_add(1).max(1);
+        let id = self.preview_request_seq;
+        self.state.lens.request_id = id;
+        self.state.lens.page = page;
+        self.state.lens.loading = true;
+        self.state.lens.error = None;
+        if let Err(err) = self.preview_client.request(id, path, page) {
+            self.state.lens.loading = false;
+            self.state.lens.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn lens_page_step(&mut self, delta: isize) {
+        let Some(PreviewData::Pdf {
+            page, page_count, ..
+        }) = &self.state.lens.data
+        else {
+            return;
+        };
+        let next = (*page as isize + delta).clamp(1, *page_count as isize) as usize;
+        if next != *page || self.state.lens.page != next {
+            self.lens_request_page(next);
+        }
+    }
+
+    /// Keep an open Lens synchronized with the active pane's primary selection.
+    fn sync_lens_selection(&mut self) {
+        if !self.state.lens.open || self.state.lens.loading {
+            return;
+        }
+        let selected = self.selected_preview_path();
+        match (selected, self.state.lens.path.clone()) {
+            (Some(path), Some(current)) if path != current => self.open_lens_path(path, 1),
+            (None, Some(_)) => {
+                self.preview_client.cancel();
+                self.state.lens.path = None;
+                self.state.lens.data = None;
+                self.state.lens.error = None;
+                self.state.lens.loading = false;
+                self.mark_dirty();
+            }
+            _ => {}
+        }
+    }
+
+    fn toggle_lens(&mut self) {
+        if self.state.lens.open {
+            self.close_lens();
+        } else {
+            self.open_lens_selected();
+        }
+    }
+
+    fn open_navigator(&mut self, mode: NavigatorMode) {
+        let root = if self.state.is_trash() {
+            self.state.home.clone()
+        } else {
+            self.state.dir.path.clone()
+        };
+        self.navigator_client.cancel();
+        self.state.navigator = Some(crate::state::NavigatorUi::new(
+            root,
+            self.state.show_hidden,
+            mode,
+        ));
+        self.state.menu = None;
+        self.state.path_edit = None;
+        self.state.bump_ui_revision();
+        self.mark_dirty();
+    }
+
+    fn close_navigator(&mut self) {
+        if self.state.navigator.take().is_some() {
+            self.navigator_client.cancel();
+            self.state.bump_ui_revision();
+            self.mark_dirty();
+        }
+    }
+
+    fn request_navigator(&mut self) {
+        let Some(nav) = self.state.navigator.as_ref() else {
+            return;
+        };
+        let query = nav.query.trim().to_string();
+        if query.is_empty() {
+            self.navigator_client.cancel();
+            if let Some(nav) = self.state.navigator.as_mut() {
+                nav.loading = false;
+                nav.results.clear();
+                nav.selected = 0;
+                nav.done = false;
+                nav.cancelled = false;
+                nav.error = None;
+                nav.truncated = None;
+                nav.scanned_entries = 0;
+                nav.scanned_bytes = 0;
+                nav.total_results = 0;
+            }
+            self.mark_dirty();
+            return;
+        }
+        let root = {
+            let nav = self.state.navigator.as_ref().unwrap();
+            nav.root_edit
+                .as_ref()
+                .and_then(|edit| edit.resolve(&self.state.home, &self.state.dir.path).ok())
+                .unwrap_or_else(|| nav.root.clone())
+        };
+        self.navigator_request_seq = self.navigator_request_seq.wrapping_add(1).max(1);
+        let request_id = self.navigator_request_seq;
+        let Some(nav) = self.state.navigator.as_mut() else {
+            return;
+        };
+        nav.request_id = request_id;
+        nav.root = root.clone();
+        nav.loading = true;
+        nav.done = false;
+        nav.cancelled = false;
+        nav.error = None;
+        nav.results.clear();
+        nav.selected = 0;
+        nav.scanned_entries = 0;
+        nav.scanned_bytes = 0;
+        nav.total_results = 0;
+        nav.truncated = None;
+        let request = NavigatorRequest {
+            request_id,
+            root,
+            query,
+            mode: nav.mode,
+            include_hidden: nav.include_hidden,
+            exclusions: nav.exclusions.clone(),
+            test_delay_per_entry: None,
+        };
+        if let Err(err) = self.navigator_client.request(request) {
+            nav.loading = false;
+            nav.error = Some(err.clone());
+            nav.done = true;
+        }
+        self.mark_dirty();
+    }
+
+    fn activate_navigator_selection(&mut self) {
+        let Some(nav) = self.state.navigator.as_ref() else {
+            return;
+        };
+        let Some(result) = nav.results.get(nav.selected).cloned() else {
+            return;
+        };
+        // Navigator results are navigation hints only; the rescan of the
+        // destination directory resolves authoritative entry identities.
+        self.close_navigator();
+        if result.is_dir {
+            self.navigate_to(result.path, true, true);
+        } else if let Some(parent) = result.path.parent() {
+            let name = result.path.file_name().map(OsString::from);
+            self.navigate_to(parent.to_path_buf(), true, true);
+            self.state.dir.pending_select = name;
+            self.reveal_primary_next = true;
+            self.mark_dirty();
+        }
+    }
+
+    fn open_palette(&mut self) {
+        self.state.palette = Some(crate::state::PaletteUi::default());
+        self.state.menu = None;
+        self.state.path_edit = None;
+        self.state.bump_ui_revision();
+        self.mark_dirty();
+    }
+
+    fn close_palette(&mut self) {
+        if self.state.palette.take().is_some() {
+            self.state.bump_ui_revision();
+            self.mark_dirty();
+        }
+    }
+
+    fn execute_palette_command(&mut self, event_loop: &dyn ActiveEventLoop, id: CommandId) {
+        self.close_palette();
+        match id {
+            CommandId::ToggleCommander => self.toggle_commander(),
+            CommandId::ToggleLens => self.toggle_lens(),
+            CommandId::OpenFuzzyNavigator => self.open_navigator(NavigatorMode::Fuzzy),
+            CommandId::OpenContentNavigator => self.open_navigator(NavigatorMode::Content),
+            CommandId::SearchFolder => {
+                if !self.state.search.active {
+                    self.toggle_search();
+                } else {
+                    self.close_search();
+                }
+            }
+            CommandId::ToggleHidden => self.toggle_hidden(),
+            CommandId::ViewList => self.set_view(ViewMode::List),
+            CommandId::ViewGrid => self.set_view(ViewMode::Grid),
+            CommandId::ToggleRail => self.toggle_rail(),
+            CommandId::ToggleInspector => self.toggle_inspector(),
+            CommandId::NewTab => self.new_tab(),
+            CommandId::DuplicateTab => self.duplicate_current_tab(),
+            CommandId::CloseTab => {
+                let active = self.state.active_tab;
+                self.close_tab_index(active, event_loop);
+            }
+            CommandId::ReopenClosedTab => self.reopen_closed_tab(),
+            CommandId::NewFolder => self.open_new_dialog(true),
+            CommandId::NewFile => self.open_new_dialog(false),
+            CommandId::Rename => self.open_rename_dialog(),
+            CommandId::Properties => self.open_properties_selected(),
+            CommandId::OpenWith => {
+                if let Some(path) = self.selected_preview_path() {
+                    self.open_with_dialog(path);
+                }
+            }
+            CommandId::BrowseArchive => {
+                if self.state.dir.selected_entry().is_some_and(|entry| {
+                    crate::ops::archive::kind_from_extension(Path::new(&entry.name)).is_some()
+                }) {
+                    let path = self.state.dir.path.join(
+                        self.state
+                            .dir
+                            .selected_entry()
+                            .map(|e| e.name.clone())
+                            .unwrap_or_default(),
+                    );
+                    self.open_archive_browser(path);
+                }
+            }
+            CommandId::AddBookmark => self.add_bookmark_current(),
+            CommandId::CopySelection => self.copy_or_cut_selection(true, event_loop),
+            CommandId::CutSelection => self.copy_or_cut_selection(false, event_loop),
+            CommandId::Paste => self.paste_internal_or_system(event_loop),
+            CommandId::MoveToTrash => self.move_selection_to_trash(),
+            CommandId::CommanderCopyOther => self.commander_transfer_other_pane(false),
+            CommandId::CommanderMoveOther => self.commander_transfer_other_pane(true),
+            CommandId::SwitchPane => self.switch_commander_pane(),
+            CommandId::LensZoomIn => self.lens_zoom(1.25),
+            CommandId::LensZoomOut => self.lens_zoom(0.8),
+            CommandId::LensPrevPage => self.lens_page_step(-1),
+            CommandId::LensNextPage => self.lens_page_step(1),
+            CommandId::Refresh => self.refresh_all(),
+            CommandId::OperationsCenter => {
+                self.state.ops.open = true;
+                self.mark_dirty();
+            }
+        }
+    }
+
     fn open_properties_selected(&mut self) {
         if self.state.is_trash() {
             self.state.set_transient(
@@ -1532,7 +2117,8 @@ impl App {
         self.complete_at = None;
         self.scan_complete_seen = false;
         self.scan_outcome_failed = false;
-        self.scans.request(generation, path.clone(), sort);
+        self.reset_thumbnail_navigation_state();
+        self.request_scan_active(generation, path.clone(), sort);
         self.state.record_recent(&path);
         self.state.bump_ui_revision();
         self.persist_session();
@@ -1650,7 +2236,8 @@ impl App {
         self.complete_at = None;
         self.scan_complete_seen = false;
         self.scan_outcome_failed = false;
-        self.scans.request(generation, path, sort);
+        self.reset_thumbnail_navigation_state();
+        self.request_scan_active(generation, path, sort);
         self.mark_dirty();
     }
 
@@ -1874,8 +2461,12 @@ impl App {
         // Safe while loading too: the worker processes the queued scan first,
         // retains its keys, then computes this sort against the same display
         // order the UI applied on completion.
-        self.scans
-            .request_sort(self.state.dir.generation, self.next_sort_request_id, spec);
+        let scan_index = self.state.active_pane_side().index();
+        self.scans[scan_index].request_sort(
+            self.state.dir.generation,
+            self.next_sort_request_id,
+            spec,
+        );
         self.reveal_primary_next = true;
         self.save_prefs();
         self.mark_dirty();
@@ -2471,6 +3062,187 @@ impl App {
     }
 
     fn handle_modal_key(&mut self, event_loop: &dyn ActiveEventLoop, event: &KeyEvent) -> bool {
+        if self.state.palette.is_some() {
+            let ctrl = self.modifiers.control_key();
+            let alt = self.modifiers.alt_key();
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) if !event.repeat => self.close_palette(),
+                Key::Named(NamedKey::ArrowUp) => {
+                    if let Some(p) = self.state.palette.as_mut() {
+                        p.selected = p.selected.saturating_sub(1);
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    let count = self
+                        .state
+                        .palette
+                        .as_ref()
+                        .map(|p| filter_commands(&self.state, &p.query).len())
+                        .unwrap_or(0);
+                    if let Some(p) = self.state.palette.as_mut()
+                        && count > 0
+                    {
+                        p.selected = (p.selected + 1).min(count - 1);
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Backspace) if !ctrl && !alt => {
+                    if let Some(p) = self.state.palette.as_mut() {
+                        p.query.pop();
+                        p.selected = 0;
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Enter) if !event.repeat => {
+                    let chosen = self.state.palette.as_ref().and_then(|p| {
+                        let list = filter_commands(&self.state, &p.query);
+                        list.get(p.selected.min(list.len().saturating_sub(1)))
+                            .filter(|c| c.enabled)
+                            .map(|c| c.id)
+                    });
+                    if let Some(id) = chosen {
+                        self.execute_palette_command(event_loop, id);
+                    } else {
+                        let reason = self.state.palette.as_ref().and_then(|p| {
+                            let list = filter_commands(&self.state, &p.query);
+                            list.get(p.selected.min(list.len().saturating_sub(1)))
+                                .and_then(|c| c.reason)
+                        });
+                        if let Some(reason) = reason {
+                            self.state.set_transient(
+                                format!("Command unavailable: {reason}"),
+                                Duration::from_secs(2),
+                                Instant::now(),
+                            );
+                        }
+                        self.mark_dirty();
+                    }
+                }
+                Key::Character(text) if !ctrl && !alt => {
+                    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty()
+                        && let Some(p) = self.state.palette.as_mut()
+                    {
+                        if p.query.chars().count() < MAX_QUERY_CHARS {
+                            p.query.push_str(&clean);
+                        }
+                        p.selected = 0;
+                        self.mark_dirty();
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if self.state.navigator.is_some() {
+            let ctrl = self.modifiers.control_key();
+            let alt = self.modifiers.alt_key();
+            let mut trigger_request = false;
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) if !event.repeat => self.close_navigator(),
+                Key::Named(NamedKey::Tab) if !event.repeat => {
+                    if let Some(nav) = self.state.navigator.as_mut() {
+                        nav.focus_root = !nav.focus_root;
+                    }
+                    self.mark_dirty();
+                }
+                Key::Character(text) if ctrl && text.eq_ignore_ascii_case("m") => {
+                    if let Some(nav) = self.state.navigator.as_mut() {
+                        nav.mode = match nav.mode {
+                            NavigatorMode::Fuzzy => NavigatorMode::Content,
+                            NavigatorMode::Content => NavigatorMode::Fuzzy,
+                        };
+                    }
+                    trigger_request = true;
+                }
+                Key::Character(text) if ctrl && text.eq_ignore_ascii_case("h") => {
+                    if let Some(nav) = self.state.navigator.as_mut() {
+                        nav.include_hidden = !nav.include_hidden;
+                    }
+                    trigger_request = true;
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    if let Some(nav) = self.state.navigator.as_mut() {
+                        nav.selected = nav.selected.saturating_sub(1);
+                    }
+                    self.state.bump_ui_revision();
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    if let Some(nav) = self.state.navigator.as_mut()
+                        && !nav.results.is_empty()
+                    {
+                        nav.selected = (nav.selected + 1).min(nav.results.len() - 1);
+                    }
+                    self.state.bump_ui_revision();
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Enter) if !event.repeat => {
+                    let focus_root = self
+                        .state
+                        .navigator
+                        .as_ref()
+                        .is_some_and(|nav| nav.focus_root);
+                    if focus_root {
+                        let root = self.state.navigator.as_ref().and_then(|nav| {
+                            nav.root_edit.as_ref().and_then(|edit| {
+                                edit.resolve(&self.state.home, &self.state.dir.path).ok()
+                            })
+                        });
+                        if let Some(root) = root {
+                            if let Some(nav) = self.state.navigator.as_mut() {
+                                nav.root_edit = Some(PathEdit::for_path(&root));
+                                nav.root = root;
+                                nav.focus_root = false;
+                            }
+                            trigger_request = true;
+                        } else {
+                            if let Some(nav) = self.state.navigator.as_mut() {
+                                nav.error = Some("Enter an absolute or ~/ folder path".to_string());
+                            }
+                            self.mark_dirty();
+                        }
+                    } else {
+                        self.activate_navigator_selection();
+                    }
+                }
+                Key::Named(NamedKey::Backspace) if !ctrl && !alt => {
+                    if let Some(nav) = self.state.navigator.as_mut() {
+                        if nav.focus_root {
+                            if let Some(edit) = nav.root_edit.as_mut() {
+                                edit.backspace();
+                            }
+                        } else {
+                            nav.query.pop();
+                            trigger_request = true;
+                        }
+                    }
+                    self.mark_dirty();
+                }
+                Key::Character(text) if !ctrl && !alt => {
+                    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty()
+                        && let Some(nav) = self.state.navigator.as_mut()
+                    {
+                        if nav.focus_root {
+                            if let Some(edit) = nav.root_edit.as_mut() {
+                                edit.insert(&clean);
+                            }
+                        } else if nav.query.chars().count() < MAX_QUERY_CHARS {
+                            nav.query.push_str(&clean);
+                            trigger_request = true;
+                        }
+                    }
+                    self.mark_dirty();
+                }
+                _ => {}
+            }
+            if trigger_request {
+                self.request_navigator();
+            }
+            return true;
+        }
         if self.state.conflict.is_some() {
             let ctrl = self.modifiers.control_key();
             let _ = ctrl;
@@ -2774,6 +3546,74 @@ impl App {
             }
         }
 
+        self.preview_client.begin_drain();
+        while let Some(event) = self.preview_client.try_recv() {
+            match event {
+                PreviewEvent::Loaded {
+                    request_id,
+                    path,
+                    page: _,
+                    result,
+                } => {
+                    if self.state.lens.accept_result(request_id, &path, result) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        self.navigator_client.begin_drain();
+        while let Some(event) = self.navigator_client.try_recv() {
+            if let Some(nav) = self.state.navigator.as_mut()
+                && nav.apply_event(event)
+            {
+                changed = true;
+            }
+        }
+
+        self.thumbnail_client.begin_drain();
+        while let Some(event) = self.thumbnail_client.try_recv() {
+            match event {
+                ThumbnailEvent::Ready(ready) => {
+                    let current_gen = self.state.dir.generation;
+                    let current = self.state.thumbnails.pending.get(&ready.path).copied()
+                        == Some(ready.request_id);
+                    if !current {
+                        continue;
+                    }
+                    self.state.thumbnails.pending.remove(&ready.path);
+                    if ready.dir_generation == current_gen
+                        || (self.state.commander.initialized
+                            && self.state.commander.inactive.dir.generation == ready.dir_generation)
+                    {
+                        changed = true;
+                        self.state.thumbnails.failed.remove(&ready.path);
+                        self.state.thumbnails.insert(ready.path, ready.image);
+                    }
+                }
+                ThumbnailEvent::Failed {
+                    request_id,
+                    dir_generation,
+                    path,
+                    name: _,
+                    error,
+                } => {
+                    if self.state.thumbnails.pending.get(&path).copied() != Some(request_id) {
+                        continue;
+                    }
+                    self.state.thumbnails.pending.remove(&path);
+                    let current_gen = self.state.dir.generation;
+                    if dir_generation == current_gen
+                        || (self.state.commander.initialized
+                            && self.state.commander.inactive.dir.generation == dir_generation)
+                    {
+                        changed = true;
+                        self.state.thumbnails.failed.insert(path, error);
+                    }
+                }
+            }
+        }
+
         let display_item = |path: &Path| -> String {
             path.file_name()
                 .map(crate::fs::sanitize_os_str)
@@ -2978,12 +3818,18 @@ impl App {
                 }
             }
         }
-        // Scan worker batches.
-        self.scans.begin_drain();
+        // Scan worker batches (two independent pane clients).
         let mut received = 0usize;
-        while let Some(message) = self.scans.try_recv() {
-            received += 1;
-            self.handle_scan_message(event_loop, message);
+        for index in 0..2 {
+            self.scans[index].begin_drain();
+            loop {
+                let message = self.scans[index].try_recv();
+                let Some(message) = message else {
+                    break;
+                };
+                received += 1;
+                self.handle_scan_message(event_loop, message);
+            }
         }
         if self.process_op_events() {
             received += 1;
@@ -3000,6 +3846,12 @@ impl App {
         match message {
             ScanMessage::DirMeta { generation, meta } => {
                 if generation != self.state.dir.generation {
+                    if self.state.commander.initialized
+                        && self.state.commander.inactive.dir.generation == generation
+                    {
+                        self.state.commander.inactive.dir.dir_meta = meta;
+                        self.frame_dirty = true;
+                    }
                     return;
                 }
                 self.state.dir.dir_meta = meta;
@@ -3010,6 +3862,12 @@ impl App {
                 entries,
             } => {
                 if generation != self.state.dir.generation {
+                    if self.state.commander.initialized
+                        && self.state.commander.inactive.dir.generation == generation
+                    {
+                        self.state.commander.inactive.dir.append_entries(entries);
+                        self.frame_dirty = true;
+                    }
                     return;
                 }
                 let now = Instant::now();
@@ -3054,6 +3912,12 @@ impl App {
                 order,
             } => {
                 if generation != self.state.dir.generation {
+                    if self.state.commander.initialized
+                        && self.state.commander.inactive.dir.generation == generation
+                    {
+                        self.state.commander.inactive.dir.apply_order(order);
+                        self.frame_dirty = true;
+                    }
                     return;
                 }
                 // Responses arrive in request order and the worker updates its
@@ -3069,6 +3933,12 @@ impl App {
                 outcome,
             } => {
                 if generation != self.state.dir.generation {
+                    if self.state.commander.initialized
+                        && self.state.commander.inactive.dir.generation == generation
+                    {
+                        self.state.commander.inactive.dir.complete(outcome);
+                        self.frame_dirty = true;
+                    }
                     return;
                 }
                 let now = Instant::now();
@@ -3105,6 +3975,16 @@ impl App {
                 }
                 self.reveal_primary_next =
                     self.state.dir.primary_pos.is_some() || self.state.dir.pending_select.is_some();
+                // Re-scan may reflect changed file identities/content metadata;
+                // clear memory thumbnails so the next visible grid request
+                // recomputes the metadata-keyed cache identity.
+                self.thumbnail_client.cancel();
+                self.state.thumbnails.cache.clear();
+                self.state.thumbnails.order.clear();
+                self.state.thumbnails.bytes = 0;
+                self.state.thumbnails.pending.clear();
+                self.state.thumbnails.failed.clear();
+                self.state.thumbnails.generation = generation;
                 if self.state.search.active && !self.state.search_query.trim().is_empty() {
                     self.request_search();
                 }
@@ -3150,6 +4030,10 @@ impl App {
     ) {
         let (x, y) = self.logical_pointer(position);
         self.state.pointer = (x, y);
+        if self.commander_drag {
+            self.set_commander_ratio_from_pointer(x);
+            return;
+        }
         if self.scroll_drag {
             self.scroll_to_pointer(y);
             return;
@@ -3180,6 +4064,7 @@ impl App {
             ElementState::Released => {
                 self.pointer_down = false;
                 self.scroll_drag = false;
+                self.commander_drag = false;
                 self.state.drag_pending = None;
             }
             ElementState::Pressed => {
@@ -3199,6 +4084,11 @@ impl App {
                 };
                 self.last_click = target.map(|t| (now, t));
                 self.state.hover = target;
+                if matches!(target, Some(Target::CommanderDivider)) {
+                    self.commander_drag = true;
+                    self.mark_dirty();
+                    return;
+                }
                 self.dispatch_click(event_loop, target, x, y, is_double, now);
             }
         }
@@ -3510,6 +4400,21 @@ impl App {
                 self.close_tab_index(active, event_loop);
             }
             MenuAction::ReopenTab => self.reopen_closed_tab(),
+            MenuAction::LensPreview => {
+                if let MenuTarget::Entry(name) = target
+                    && let Some(pos) = self.state.dir.visible_pos_of_name(name)
+                {
+                    self.state.dir.select_single(Some(pos));
+                }
+                self.open_lens_selected();
+            }
+            MenuAction::CommanderToggle => self.toggle_commander(),
+            MenuAction::CommanderCopyOther => self.commander_transfer_other_pane(false),
+            MenuAction::CommanderMoveOther => self.commander_transfer_other_pane(true),
+            MenuAction::SwitchPane => self.switch_commander_pane(),
+            MenuAction::InstantNavigator => self.open_navigator(NavigatorMode::Fuzzy),
+            MenuAction::InstantNavigatorContent => self.open_navigator(NavigatorMode::Content),
+            MenuAction::CommandPalette => self.open_palette(),
         }
     }
 
@@ -3560,6 +4465,97 @@ impl App {
         let ctrl = self.modifiers.control_key();
         let shift = self.modifiers.shift_key();
         match target {
+            Some(Target::CommanderDivider) => {}
+            Some(Target::PaneFocus(side)) => {
+                if self.state.commander.enabled && self.state.commander.active != side {
+                    self.switch_commander_pane();
+                }
+                self.state.focus = FocusRegion::List;
+                self.mark_dirty();
+            }
+            Some(Target::InactiveItem(pos)) => {
+                if self.state.commander.enabled {
+                    self.switch_commander_pane();
+                    self.state.dir.select_single(Some(pos));
+                    self.state.focus = FocusRegion::List;
+                    self.reveal_primary_next = true;
+                    self.sync_lens_selection();
+                    self.mark_dirty();
+                }
+            }
+            Some(Target::CommanderCopyOther) => self.commander_transfer_other_pane(false),
+            Some(Target::CommanderMoveOther) => self.commander_transfer_other_pane(true),
+            Some(Target::LensClose) => self.close_lens(),
+            Some(Target::LensZoomIn) => self.lens_zoom(1.25),
+            Some(Target::LensZoomOut) => self.lens_zoom(0.8),
+            Some(Target::LensPagePrev) => self.lens_page_step(-1),
+            Some(Target::LensPageNext) => self.lens_page_step(1),
+            Some(Target::NavigatorClose) => self.close_navigator(),
+            Some(Target::NavigatorField) => {
+                if let Some(nav) = self.state.navigator.as_mut() {
+                    nav.focus_root = false;
+                }
+                self.mark_dirty();
+            }
+            Some(Target::NavigatorRootField) => {
+                if let Some(nav) = self.state.navigator.as_mut() {
+                    nav.focus_root = true;
+                }
+                self.mark_dirty();
+            }
+            Some(Target::NavigatorModeToggle) => {
+                if let Some(nav) = self.state.navigator.as_mut() {
+                    nav.mode = match nav.mode {
+                        NavigatorMode::Fuzzy => NavigatorMode::Content,
+                        NavigatorMode::Content => NavigatorMode::Fuzzy,
+                    };
+                }
+                self.request_navigator();
+            }
+            Some(Target::NavigatorHiddenToggle) => {
+                if let Some(nav) = self.state.navigator.as_mut() {
+                    nav.include_hidden = !nav.include_hidden;
+                }
+                self.request_navigator();
+            }
+            Some(Target::NavigatorItem(index)) => {
+                if let Some(nav) = self.state.navigator.as_mut()
+                    && index < nav.results.len()
+                {
+                    nav.selected = index;
+                }
+                if is_double {
+                    self.activate_navigator_selection();
+                } else {
+                    self.mark_dirty();
+                }
+            }
+            Some(Target::PaletteClose) => self.close_palette(),
+            Some(Target::PaletteField) => self.mark_dirty(),
+            Some(Target::PaletteItem(index)) => {
+                let query = self
+                    .state
+                    .palette
+                    .as_ref()
+                    .map(|p| p.query.clone())
+                    .unwrap_or_default();
+                let command = filter_commands(&self.state, &query).get(index).cloned();
+                if let Some(command) = command {
+                    if let Some(p) = self.state.palette.as_mut() {
+                        p.selected = index;
+                    }
+                    if command.enabled {
+                        self.execute_palette_command(event_loop, command.id);
+                    } else if let Some(reason) = command.reason {
+                        self.state.set_transient(
+                            format!("Command unavailable: {reason}"),
+                            Duration::from_secs(2),
+                            now,
+                        );
+                        self.mark_dirty();
+                    }
+                }
+            }
             Some(Target::SearchToggle) => self.toggle_search(),
             Some(Target::SearchField) => {
                 self.state.focus = FocusRegion::List;
@@ -3809,6 +4805,26 @@ impl App {
             return;
         }
         let (px, py) = self.state.pointer;
+        if self.state.lens.open
+            && let Some(lens) = &self.layout.lens
+            && lens.rect.contains(px, py)
+        {
+            match &self.state.lens.data {
+                Some(PreviewData::Image { .. }) | Some(PreviewData::Pdf { .. }) => {
+                    let factor = if dy < 0.0 { 1.12 } else { 1.0 / 1.12 };
+                    let zoom = (self.state.lens.zoom * factor).clamp(0.25, 8.0);
+                    self.state.lens.zoom = zoom;
+                }
+                Some(PreviewData::Text { .. }) | Some(PreviewData::Markdown { .. }) => {
+                    let step = if dy < 0.0 { -3.0 } else { 3.0 };
+                    let next = (self.state.lens.scroll as isize + step as isize).max(0) as usize;
+                    self.state.lens.scroll = next;
+                }
+                _ => {}
+            }
+            self.mark_dirty();
+            return;
+        }
         if let Some(area) = self.layout.rail_area
             && !self.layout.rail_overlay
             && area.contains(px, py)
@@ -4105,6 +5121,35 @@ impl App {
         if self.handle_search_key(&event) {
             return;
         }
+        if self.state.lens.open {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) if !event.repeat => {
+                    self.close_lens();
+                    return;
+                }
+                Key::Character(text) if text == "+" || text == "=" => {
+                    self.lens_zoom(1.25);
+                    return;
+                }
+                Key::Character(text) if text == "-" => {
+                    self.lens_zoom(0.8);
+                    return;
+                }
+                Key::Named(NamedKey::PageUp) if !event.repeat => {
+                    if matches!(self.state.lens.data, Some(PreviewData::Pdf { .. })) {
+                        self.lens_page_step(-1);
+                        return;
+                    }
+                }
+                Key::Named(NamedKey::PageDown) if !event.repeat => {
+                    if matches!(self.state.lens.data, Some(PreviewData::Pdf { .. })) {
+                        self.lens_page_step(1);
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
         let mods = self.modifiers;
         let ctrl = mods.control_key();
         let alt = mods.alt_key();
@@ -4258,10 +5303,27 @@ impl App {
             Key::Named(NamedKey::Tab) if ctrl && !repeat => {
                 self.cycle_tab(if shift { -1 } else { 1 });
             }
-            Key::Named(NamedKey::Tab) if !repeat => self.cycle_focus(shift),
+            Key::Named(NamedKey::Tab) if !repeat => {
+                if self.state.commander.enabled && self.state.focus == FocusRegion::List {
+                    self.switch_commander_pane();
+                } else {
+                    self.cycle_focus(shift);
+                }
+            }
             Key::Named(NamedKey::F5) if !repeat => self.refresh_all(),
             Key::Character(text) if alt && !ctrl && !repeat => {
-                if let Some(ch) = text.chars().next()
+                let mut handled = false;
+                if self.state.commander.enabled {
+                    if text.eq_ignore_ascii_case("c") {
+                        self.commander_transfer_other_pane(false);
+                        handled = true;
+                    } else if text.eq_ignore_ascii_case("m") {
+                        self.commander_transfer_other_pane(true);
+                        handled = true;
+                    }
+                }
+                if !handled
+                    && let Some(ch) = text.chars().next()
                     && let Some(digit) = ch.to_digit(10)
                     && (1..=9).contains(&digit)
                 {
@@ -4271,11 +5333,16 @@ impl App {
                     }
                 }
             }
-            Key::Character(text) if !ctrl && !alt && text == " " && !rail_focus => {
+            Key::Character(text)
+                if !ctrl && !alt && text == " " && !rail_focus && self.modifiers.shift_key() =>
+            {
                 if let Some(pos) = self.state.dir.primary_pos {
                     self.state.dir.toggle_select(pos);
                     self.mark_dirty();
                 }
+            }
+            Key::Character(text) if !ctrl && !alt && text == " " && !rail_focus => {
+                self.toggle_lens();
             }
             Key::Character(text) if ctrl && !repeat => {
                 for ch in text.chars() {
@@ -4299,7 +5366,11 @@ impl App {
                             self.state.dir.select_all_visible();
                             self.mark_dirty();
                         }
+                        'f' if shift => self.open_navigator(NavigatorMode::Content),
                         'f' => self.toggle_search(),
+                        'p' if shift => self.open_palette(),
+                        'p' => self.open_navigator(NavigatorMode::Fuzzy),
+                        '\\' => self.toggle_commander(),
                         'd' if shift => self.duplicate_current_tab(),
                         'd' => self.add_bookmark_current(),
                         't' if shift => self.reopen_closed_tab(),
@@ -4707,11 +5778,84 @@ impl App {
         event_loop: &dyn ActiveEventLoop,
         request: accesskit::ActionRequest,
     ) {
+        let id = request.target_node.0;
         if request.action != Action::Click {
+            if request.target_node == crate::platform::a11y::COMMANDER_DIVIDER {
+                match request.action {
+                    Action::Increment => {
+                        let ratio = self.state.commander.ratio + 0.05;
+                        self.state.set_commander_ratio(ratio);
+                        self.persist_session();
+                        self.mark_dirty();
+                    }
+                    Action::Decrement => {
+                        let ratio = self.state.commander.ratio - 0.05;
+                        self.state.set_commander_ratio(ratio);
+                        self.persist_session();
+                        self.mark_dirty();
+                    }
+                    _ => {}
+                }
+            }
             return;
         }
-        let id = request.target_node.0;
         match request.target_node {
+            crate::platform::a11y::COMMANDER_LEFT => {
+                if self.state.commander.enabled && self.state.commander.active != PaneSide::Left {
+                    self.switch_commander_pane();
+                }
+                self.state.focus = FocusRegion::List;
+                self.mark_dirty();
+            }
+            crate::platform::a11y::COMMANDER_RIGHT => {
+                if self.state.commander.enabled && self.state.commander.active != PaneSide::Right {
+                    self.switch_commander_pane();
+                }
+                self.state.focus = FocusRegion::List;
+                self.mark_dirty();
+            }
+            crate::platform::a11y::COMMANDER_DIVIDER => self.mark_dirty(),
+            crate::platform::a11y::COMMANDER_COPY_OTHER => {
+                self.commander_transfer_other_pane(false);
+            }
+            crate::platform::a11y::COMMANDER_MOVE_OTHER => {
+                self.commander_transfer_other_pane(true);
+            }
+            crate::platform::a11y::LENS_CLOSE => self.close_lens(),
+            crate::platform::a11y::LENS_ZOOM_IN => self.lens_zoom(1.25),
+            crate::platform::a11y::LENS_ZOOM_OUT => self.lens_zoom(0.8),
+            crate::platform::a11y::LENS_PAGE_PREV => self.lens_page_step(-1),
+            crate::platform::a11y::LENS_PAGE_NEXT => self.lens_page_step(1),
+            crate::platform::a11y::NAVIGATOR_CLOSE => self.close_navigator(),
+            crate::platform::a11y::NAVIGATOR_FIELD => {
+                if let Some(nav) = self.state.navigator.as_mut() {
+                    nav.focus_root = false;
+                }
+                self.mark_dirty();
+            }
+            crate::platform::a11y::NAVIGATOR_ROOT_FIELD => {
+                if let Some(nav) = self.state.navigator.as_mut() {
+                    nav.focus_root = true;
+                }
+                self.mark_dirty();
+            }
+            crate::platform::a11y::NAVIGATOR_MODE => {
+                if let Some(nav) = self.state.navigator.as_mut() {
+                    nav.mode = match nav.mode {
+                        NavigatorMode::Fuzzy => NavigatorMode::Content,
+                        NavigatorMode::Content => NavigatorMode::Fuzzy,
+                    };
+                }
+                self.request_navigator();
+            }
+            crate::platform::a11y::NAVIGATOR_HIDDEN => {
+                if let Some(nav) = self.state.navigator.as_mut() {
+                    nav.include_hidden = !nav.include_hidden;
+                }
+                self.request_navigator();
+            }
+            crate::platform::a11y::PALETTE_CLOSE => self.close_palette(),
+            crate::platform::a11y::PALETTE_FIELD => self.mark_dirty(),
             SEARCH_TOGGLE => self.toggle_search(),
             SEARCH_FIELD => self.mark_dirty(),
             TAB_NEW => self.new_tab(),
@@ -4732,7 +5876,7 @@ impl App {
                     _ => self.close_archive_browser(),
                 }
             }
-            _ if (UI_COLLECTION_BASE..UI_COLLECTION_BASE + 7 * UI_COLLECTION_STRIDE)
+            _ if (UI_COLLECTION_BASE..UI_COLLECTION_BASE + 10 * UI_COLLECTION_STRIDE)
                 .contains(&id) =>
             {
                 if let Some(index) =
@@ -4774,6 +5918,51 @@ impl App {
                         archive.cursor = index;
                     }
                     self.toggle_archive_entry();
+                } else if let Some(index) = crate::platform::a11y::resolve_navigator_action(
+                    &self.state,
+                    request.target_node,
+                ) {
+                    if let Some(nav) = self.state.navigator.as_mut()
+                        && index < nav.results.len()
+                    {
+                        nav.selected = index;
+                    }
+                    self.activate_navigator_selection();
+                } else if let Some(index) =
+                    crate::platform::a11y::resolve_inactive_action(&self.state, request.target_node)
+                {
+                    if self.state.commander.enabled {
+                        self.switch_commander_pane();
+                        self.state.dir.select_single(Some(index));
+                        self.state.focus = FocusRegion::List;
+                        self.reveal_primary_next = true;
+                        self.mark_dirty();
+                    }
+                } else if let Some(index) =
+                    crate::platform::a11y::resolve_palette_action(&self.state, request.target_node)
+                {
+                    let query = self
+                        .state
+                        .palette
+                        .as_ref()
+                        .map(|p| p.query.clone())
+                        .unwrap_or_default();
+                    let command = filter_commands(&self.state, &query).get(index).cloned();
+                    if let Some(command) = command {
+                        if let Some(p) = self.state.palette.as_mut() {
+                            p.selected = index;
+                        }
+                        if command.enabled {
+                            self.execute_palette_command(event_loop, command.id);
+                        } else if let Some(reason) = command.reason {
+                            self.state.set_transient(
+                                format!("Command unavailable: {reason}"),
+                                Duration::from_secs(2),
+                                Instant::now(),
+                            );
+                            self.mark_dirty();
+                        }
+                    }
                 } else {
                     self.mark_dirty();
                 }
@@ -4952,9 +6141,8 @@ impl App {
                 return;
             }
         }
-        let Some(renderer) = &mut self.renderer else {
-            return;
-        };
+        // Apply capture selection before feature-specific waits (Lens needs
+        // the primary selection to choose its preview target).
         let visible_len = self.state.dir.visible_len();
         if capture.select_all {
             self.state.dir.select_all_visible();
@@ -4978,6 +6166,103 @@ impl App {
         {
             self.state.dir.select_single(Some(index));
         }
+        if capture.commander {
+            if !self.state.commander.enabled {
+                self.toggle_commander();
+                return;
+            }
+            if let Some(right) = &capture.commander_right {
+                let inactive_path = self.state.commander.inactive.dir.path.clone();
+                if inactive_path != *right {
+                    let generation = self.state.next_generation();
+                    let sort = self.state.dir.sort;
+                    let show_hidden = self.state.show_hidden;
+                    let mut dir = DirState::new(right.clone());
+                    dir.generation = generation;
+                    dir.sort = sort;
+                    dir.show_hidden = show_hidden;
+                    self.state.commander.inactive.dir = dir;
+                    self.state.commander.inactive.back.clear();
+                    self.state.commander.inactive.forward.clear();
+                    self.state.commander.inactive.search_query.clear();
+                    self.state.commander.inactive.show_hidden = show_hidden;
+                    self.state.commander.inactive.view = ViewMode::List;
+                    self.request_scan_inactive(generation, right.clone(), sort);
+                    return;
+                }
+                if self.state.commander.inactive.dir.is_loading() {
+                    return;
+                }
+            }
+        }
+        if capture.lens {
+            if !self.state.lens.open {
+                self.open_lens_selected();
+                return;
+            }
+            if self.state.lens.loading {
+                return;
+            }
+            if capture.lens_page > 1
+                && let Some(PreviewData::Pdf { page_count, .. }) = &self.state.lens.data
+                && capture.lens_page <= *page_count
+                && self.state.lens.page != capture.lens_page
+            {
+                self.lens_request_page(capture.lens_page);
+                return;
+            }
+        }
+        if let Some(query) = &capture.navigator_query {
+            if self.state.navigator.is_none() {
+                let mode = if capture.navigator_content {
+                    NavigatorMode::Content
+                } else {
+                    NavigatorMode::Fuzzy
+                };
+                self.open_navigator(mode);
+                if let Some(nav) = self.state.navigator.as_mut() {
+                    nav.query = query.clone();
+                    nav.include_hidden = self.state.show_hidden;
+                    if let Some(root) = &capture.navigator_root {
+                        nav.root = root.clone();
+                        nav.root_edit = Some(PathEdit::for_path(root));
+                    }
+                }
+                self.request_navigator();
+                return;
+            }
+            if let Some(nav) = self.state.navigator.as_ref() {
+                if nav.request_id == 0 && !query.trim().is_empty() {
+                    if let Some(nav) = self.state.navigator.as_mut() {
+                        nav.query = query.clone();
+                    }
+                    self.request_navigator();
+                    return;
+                }
+                if nav.loading {
+                    return;
+                }
+            }
+        }
+        if let Some(query) = &capture.palette_query
+            && self.state.palette.is_none()
+        {
+            self.open_palette();
+            if let Some(palette) = self.state.palette.as_mut() {
+                palette.query = query.clone();
+                palette.selected = 0;
+            }
+            return;
+        }
+        if capture.wait_thumbnails
+            && self.state.view == ViewMode::Grid
+            && !self.state.thumbnails.pending.is_empty()
+        {
+            return;
+        }
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
         match capture.overlay {
             OverlayChoice::None => {
                 self.state.rail_overlay = false;
@@ -5758,6 +7043,7 @@ impl ApplicationHandler for App {
         }
         self.process_wakeups(event_loop);
         let now = Instant::now();
+        self.sync_lens_selection();
         if self.state.expire_transient(now) {
             self.frame_dirty = true;
         }

@@ -13,7 +13,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::Window;
 
 use crate::icons::{ICON_ATLAS_HEIGHT, ICON_ATLAS_WIDTH, ICON_COUNT, IconAtlas};
-use crate::scene::{Fill, Scene};
+use crate::scene::{Fill, ImageTexture, Scene};
 use crate::text::TextEngine;
 
 /// Owning wrapper around winit's boxed window trait object so it can be
@@ -392,18 +392,31 @@ pub struct Renderer {
     icon_texture: Option<wgpu::Texture>,
     icon_bind_group: Option<wgpu::BindGroup>,
     icon_uvs: [[f32; 4]; ICON_COUNT],
+    image_textures: HashMap<u64, GpuImage>,
+    image_texture_bytes: usize,
     rect_store: InstanceStore,
     tex_store: InstanceStore,
     frames_presented: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct PreparedLayer {
     rect_offset: u64,
     rect_count: u32,
     tex_offset: u64,
     tex_count: u32,
     icon_count: u32,
+    /// `(image texture id, instance offset relative to tex_offset, count)`.
+    image_chunks: Vec<(u64, u32, u32)>,
+    /// First glyph instance relative to tex_offset.
+    glyph_start: u32,
+}
+
+struct GpuImage {
+    _texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    last_used_frame: u64,
+    bytes: usize,
 }
 
 impl Renderer {
@@ -685,6 +698,8 @@ impl Renderer {
             icon_texture: None,
             icon_bind_group: None,
             icon_uvs: [[0.0; 4]; ICON_COUNT],
+            image_textures: HashMap::new(),
+            image_texture_bytes: 0,
             rect_store,
             tex_store,
             frames_presented: 0,
@@ -930,6 +945,106 @@ impl Renderer {
         Some(slot)
     }
 
+    fn ensure_image_texture(&mut self, image: &Arc<ImageTexture>, frame_id: u64) {
+        if let Some(existing) = self.image_textures.get_mut(&image.id) {
+            existing.last_used_frame = frame_id;
+            return;
+        }
+        let width = image.width.max(1);
+        let height = image.height.max(1);
+        let expected = width as usize * height as usize * 4;
+        if image.rgba.len() < expected || width > 8192 || height > 8192 {
+            log::warn!(
+                "skipping invalid preview texture {}x{} ({} bytes)",
+                width,
+                height,
+                image.rgba.len()
+            );
+            return;
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let data_len = width as usize * height as usize * 4;
+        let bytes = image.rgba.len();
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &image.rgba[..data_len],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("image texture bind group"),
+            layout: &self.atlas_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.image_textures.insert(
+            image.id,
+            GpuImage {
+                _texture: texture,
+                bind_group,
+                last_used_frame: frame_id,
+                bytes,
+            },
+        );
+        self.image_texture_bytes = self.image_texture_bytes.saturating_add(bytes);
+        self.evict_image_textures(frame_id);
+    }
+
+    fn evict_image_textures(&mut self, current_frame: u64) {
+        const MAX_TEXTURES: usize = 48;
+        const MAX_BYTES: usize = 96 * 1024 * 1024;
+        while self.image_textures.len() > MAX_TEXTURES || self.image_texture_bytes > MAX_BYTES {
+            let candidate = self
+                .image_textures
+                .iter()
+                .filter(|(_, gpu)| gpu.last_used_frame < current_frame)
+                .min_by_key(|(_, gpu)| gpu.last_used_frame)
+                .map(|(id, _)| *id);
+            let Some(id) = candidate else {
+                break;
+            };
+            if let Some(removed) = self.image_textures.remove(&id) {
+                self.image_texture_bytes = self.image_texture_bytes.saturating_sub(removed.bytes);
+                drop(removed);
+            }
+        }
+    }
+
     /// Build GPU instance data for every layer, grow the instance buffers to
     /// fit the whole frame, then upload. Returns offsets/counts for draws.
     fn prepare_frame(
@@ -961,9 +1076,12 @@ impl Renderer {
             }),
         );
 
+        let frame_id = self.frames_presented + 1;
         let mut rect_layers: Vec<Vec<RectInstance>> = Vec::with_capacity(scene.layers.len());
         let mut tex_layers: Vec<Vec<TexInstance>> = Vec::with_capacity(scene.layers.len());
         let mut icon_counts: Vec<u32> = Vec::with_capacity(scene.layers.len());
+        let mut layer_images: Vec<Vec<(u64, u32, u32)>> = Vec::with_capacity(scene.layers.len());
+        let mut layer_glyph_starts: Vec<u32> = Vec::with_capacity(scene.layers.len());
         let mut rect_total = 0usize;
         let mut tex_total = 0usize;
         {
@@ -1017,6 +1135,46 @@ impl Renderer {
                     });
                 }
                 let icon_count = texs.len() as u32;
+                let mut image_chunks: Vec<(u64, u32, u32)> = Vec::new();
+                for image in &layer.images {
+                    if image.opacity <= 0.0 {
+                        continue;
+                    }
+                    let r = image.rect;
+                    let hw = r.w * 0.5 * scale;
+                    let hh = r.h * 0.5 * scale;
+                    if hw <= 0.0 || hh <= 0.0 {
+                        continue;
+                    }
+                    let image_id = image.image.id;
+                    self.ensure_image_texture(&image.image, frame_id);
+                    let clip = match image.clip {
+                        Some(rect) => [
+                            rect.x * scale,
+                            rect.y * scale,
+                            rect.right() * scale,
+                            rect.bottom() * scale,
+                        ],
+                        None => [0.0; 4],
+                    };
+                    let rel = texs.len() as u32;
+                    if let Some((last_id, _, count)) = image_chunks.last_mut()
+                        && *last_id == image_id
+                    {
+                        *count += 1;
+                    } else {
+                        image_chunks.push((image_id, rel, 1));
+                    }
+                    texs.push(TexInstance {
+                        rect: [(r.x + r.w * 0.5) * scale, (r.y + r.h * 0.5) * scale, hw, hh],
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                        color: [1.0, 1.0, 1.0, image.opacity],
+                        clip,
+                        mode: 2.0,
+                        _pad: [0.0; 3],
+                    });
+                }
+                let glyph_start = texs.len() as u32;
                 for text in &layer.texts {
                     if text.color.a <= 0.0 {
                         continue;
@@ -1063,6 +1221,8 @@ impl Renderer {
                 rect_layers.push(rects);
                 tex_layers.push(texs);
                 icon_counts.push(icon_count);
+                layer_images.push(image_chunks);
+                layer_glyph_starts.push(glyph_start);
             }
         }
 
@@ -1076,11 +1236,12 @@ impl Renderer {
         let mut prepared = Vec::with_capacity(scene.layers.len());
         let mut rect_cursor = 0usize;
         let mut tex_cursor = 0usize;
-        for ((rects, texs), icon_count) in rect_layers
-            .iter()
-            .zip(tex_layers.iter())
-            .zip(icon_counts.iter())
-        {
+        for index in 0..rect_layers.len() {
+            let rects = &rect_layers[index];
+            let texs = &tex_layers[index];
+            let icon_count = icon_counts[index];
+            let image_chunks = layer_images[index].clone();
+            let glyph_start = layer_glyph_starts[index];
             let rect_start = rect_cursor;
             if !rects.is_empty() {
                 let offset = (rect_cursor * rect_stride) as u64;
@@ -1103,7 +1264,9 @@ impl Renderer {
                 rect_count: (rect_cursor - rect_start) as u32,
                 tex_offset: (tex_start * tex_stride) as u64,
                 tex_count: (tex_cursor - tex_start) as u32,
-                icon_count: *icon_count,
+                icon_count,
+                image_chunks,
+                glyph_start,
             });
         }
         prepared
@@ -1150,21 +1313,30 @@ impl Renderer {
             if layer.tex_count > 0 {
                 pass.set_pipeline(&pipelines.texture);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                let mut cursor = layer.tex_offset;
-                if layer.icon_count > 0 {
-                    if let Some(icon_bg) = &self.icon_bind_group {
-                        let end = cursor + layer.icon_count as u64 * tex_stride;
-                        pass.set_bind_group(1, icon_bg, &[]);
-                        pass.set_vertex_buffer(0, self.tex_store.buffer.slice(cursor..end));
-                        pass.draw(0..6, 0..layer.icon_count);
-                    }
-                    cursor += layer.icon_count as u64 * tex_stride;
+                if layer.icon_count > 0
+                    && let Some(icon_bg) = &self.icon_bind_group
+                {
+                    let start = layer.tex_offset;
+                    let end = start + layer.icon_count as u64 * tex_stride;
+                    pass.set_bind_group(1, icon_bg, &[]);
+                    pass.set_vertex_buffer(0, self.tex_store.buffer.slice(start..end));
+                    pass.draw(0..6, 0..layer.icon_count);
                 }
-                let glyph_count = layer.tex_count - layer.icon_count;
+                for (image_id, rel, count) in &layer.image_chunks {
+                    if let Some(gpu) = self.image_textures.get(image_id) {
+                        let start = layer.tex_offset + *rel as u64 * tex_stride;
+                        let end = start + *count as u64 * tex_stride;
+                        pass.set_bind_group(1, &gpu.bind_group, &[]);
+                        pass.set_vertex_buffer(0, self.tex_store.buffer.slice(start..end));
+                        pass.draw(0..6, 0..*count);
+                    }
+                }
+                let glyph_count = layer.tex_count.saturating_sub(layer.glyph_start);
                 if glyph_count > 0 {
-                    let end = cursor + glyph_count as u64 * tex_stride;
+                    let start = layer.tex_offset + layer.glyph_start as u64 * tex_stride;
+                    let end = start + glyph_count as u64 * tex_stride;
                     pass.set_bind_group(1, &self.glyph_bind_group, &[]);
-                    pass.set_vertex_buffer(0, self.tex_store.buffer.slice(cursor..end));
+                    pass.set_vertex_buffer(0, self.tex_store.buffer.slice(start..end));
                     pass.draw(0..6, 0..glyph_count);
                 }
             }
