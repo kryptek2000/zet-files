@@ -27,7 +27,7 @@ use zet_files::state::{
 };
 use zet_files::text::TextEngine;
 use zet_files::theme::{Palette, Theme, ThemeOrigin};
-use zet_files::ui::{Frame, build_frame, hit_test};
+use zet_files::ui::{Frame, build_frame, commander_transfer_labels, hit_test};
 
 fn theme() -> Theme {
     Theme {
@@ -140,6 +140,14 @@ fn commander_layout_is_independent_focusable_resizable_and_responsive() {
     let (_, right) = l.commander_panes[1];
     assert_eq!(l.commander_panes[0].0, PaneSide::Left);
     assert_eq!(l.commander_panes[1].0, PaneSide::Right);
+    assert_eq!(
+        commander_transfer_labels(PaneSide::Left),
+        ("Copy →", "Move →")
+    );
+    assert_eq!(
+        commander_transfer_labels(PaneSide::Right),
+        ("← Copy", "← Move")
+    );
     assert!(left.right() < right.x, "panes separated by divider gap");
     assert!(left.y >= l.topbar.bottom() && left.bottom() <= l.status.y);
     assert!(right.right() <= l.content.right() + 0.01);
@@ -652,6 +660,45 @@ fn commander_lens_navigator_palette_expose_accessible_nodes_and_stale_tokens() {
     assert!(!copy.is_disabled());
     let move_node = find(COMMANDER_MOVE_OTHER).expect("move other button");
     assert_eq!(move_node.role(), Role::Button);
+    assert_eq!(copy.label().unwrap_or(""), "Copy selection to right pane");
+    assert_eq!(
+        move_node.label().unwrap_or(""),
+        "Move selection to right pane"
+    );
+
+    // When the right pane is active the transfer controls point to the left
+    // pane (direction and accessible label both flip).
+    state.commander.active = PaneSide::Right;
+    let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+    let update = build_tree_update(&state, &frame.layout);
+    let find_right = |id| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
+    assert_eq!(
+        find_right(COMMANDER_COPY_OTHER)
+            .unwrap()
+            .label()
+            .unwrap_or(""),
+        "Copy selection to left pane"
+    );
+    assert_eq!(
+        find_right(COMMANDER_MOVE_OTHER)
+            .unwrap()
+            .label()
+            .unwrap_or(""),
+        "Move selection to left pane"
+    );
+    state.commander.active = PaneSide::Left;
+    let frame = build_frame(&state, &mut text, (1440.0, 900.0));
+    let update = build_tree_update(&state, &frame.layout);
+    let find = |id| update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
+    let group = find(COMMANDER_GROUP).expect("commander group");
+    assert_eq!(group.role(), Role::Group);
+    let copy = find(COMMANDER_COPY_OTHER).expect("copy other button");
+    let move_node = find(COMMANDER_MOVE_OTHER).expect("move other button");
+    assert_eq!(copy.label().unwrap_or(""), "Copy selection to right pane");
+    assert_eq!(
+        move_node.label().unwrap_or(""),
+        "Move selection to right pane"
+    );
 
     // Inactive item nodes resolve against the inactive pane token; a content
     // revision change invalidates an older node.

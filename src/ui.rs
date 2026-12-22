@@ -3885,6 +3885,12 @@ impl<'a> Builder<'a> {
         );
         let mut right_reserve = 0.0;
         if active {
+            let (copy_label, move_label) = commander_transfer_labels(side);
+            let move_icon = if side == PaneSide::Left {
+                IconId::ArrowRight
+            } else {
+                IconId::ArrowLeft
+            };
             let show_actions = header.w >= 330.0;
             if show_actions {
                 let bw = 64.0;
@@ -3893,8 +3899,8 @@ impl<'a> Builder<'a> {
                 let move_rect = Rect::new(header.right() - 10.0 - bw, by, bw, bh);
                 let copy_rect = Rect::new(move_rect.x - 6.0 - bw, by, bw, bh);
                 for (r, label, target) in [
-                    (copy_rect, "Copy →", Target::CommanderCopyOther),
-                    (move_rect, "Move →", Target::CommanderMoveOther),
+                    (copy_rect, copy_label, Target::CommanderCopyOther),
+                    (move_rect, move_label, Target::CommanderMoveOther),
                 ] {
                     let hovered = s.hover == Some(target);
                     layer.rect(
@@ -3922,7 +3928,7 @@ impl<'a> Builder<'a> {
                 let copy_rect = Rect::new(move_rect.x - 4.0 - bw, by, bw, bh);
                 for (r, icon, target) in [
                     (copy_rect, IconId::Copy, Target::CommanderCopyOther),
-                    (move_rect, IconId::ArrowRight, Target::CommanderMoveOther),
+                    (move_rect, move_icon, Target::CommanderMoveOther),
                 ] {
                     layer.rect(
                         RectPrim::solid(
@@ -6458,6 +6464,16 @@ fn place_icon(id: PlaceId) -> IconId {
 }
 
 /// Build the complete frame (scene + hit-test layout) for a logical viewport.
+/// Directional labels for Commander cross-pane transfer controls. The arrow
+/// always points toward the destination pane (the other pane), so the right
+/// pane active transfers left and the left pane active transfers right.
+pub fn commander_transfer_labels(active: PaneSide) -> (&'static str, &'static str) {
+    match active {
+        PaneSide::Left => ("Copy →", "Move →"),
+        PaneSide::Right => ("← Copy", "← Move"),
+    }
+}
+
 pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)) -> Frame {
     let w = viewport.0.max(320.0);
     let h = viewport.1.max(240.0);

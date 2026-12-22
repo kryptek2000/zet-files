@@ -3,7 +3,11 @@
 //! All parsing and decoding runs in a dedicated bounded worker thread that
 //! spawns a constrained `zet-files --preview-worker` child process per
 //! request. The child gets CPU/address-space/file-size descriptor limits,
-//! `no_new_privs`, and a seccomp filter that denies network socket syscalls.
+//! `no_new_privs`, a seccomp filter that denies network socket syscalls, and
+//! a kernel Landlock filesystem ruleset restricting reads to the exact selected
+//! input file plus trusted runtime resources and writes to a private 0700
+//! workspace (inherited by all decoder descendants). Failure to establish the
+//! filesystem sandbox fails closed with an honest unsupported notice.
 //! Previewed content is never executed; SVG parsing ignores external
 //! resources, Markdown renders natively without HTML/scripts/links, and
 //! external document/media decoders (`pdftoppm`, `ffprobe`/`ffmpeg`) are
@@ -14,7 +18,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Cursor, Read};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -328,6 +332,119 @@ pub(crate) fn terminate_worker_group(pid: u32) {
     }
 }
 
+/// RAII private work directory under the system temp dir (mode 0700).
+/// Used by production clients for private temporary decoder output and
+/// cleaned up after the child exits or is killed.
+pub(crate) struct PrivateWorkDir {
+    path: PathBuf,
+}
+
+impl PrivateWorkDir {
+    pub(crate) fn create(prefix: &str) -> Result<Self, String> {
+        Ok(Self {
+            path: create_private_temp_dir(prefix)?,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateWorkDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Error returned while preparing a constrained preview/thumbnail worker.
+#[derive(Debug)]
+pub(crate) enum WorkerStageError {
+    Error(String),
+    Isolation(String),
+    TooLarge { size: u64, limit: u64 },
+}
+
+impl WorkerStageError {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            WorkerStageError::Error(msg) => msg.clone(),
+            WorkerStageError::Isolation(msg) => msg.clone(),
+            WorkerStageError::TooLarge { size, limit } => {
+                format!("File is too large to preview safely ({size} bytes; limit {limit} bytes)")
+            }
+        }
+    }
+}
+
+fn worker_max_bytes_for_ext(ext: &str) -> u64 {
+    if is_image_ext(ext) {
+        MAX_IMAGE_FILE_BYTES
+    } else if ext == "pdf" {
+        MAX_PDF_FILE_BYTES
+    } else if is_media_ext(ext) {
+        MAX_MEDIA_FILE_BYTES
+    } else {
+        MAX_TEXT_BYTES.max(MAX_MARKDOWN_BYTES)
+    }
+}
+
+fn valid_private_work_dir(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|err| format!("private workspace unavailable: {err}"))?;
+    if !meta.file_type().is_dir() {
+        return Err("private workspace is not a directory".to_string());
+    }
+    let uid = unsafe { libc::geteuid() };
+    if meta.uid() != uid {
+        return Err("private workspace is not owned by the current user".to_string());
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err("private workspace permissions are not owner-only".to_string());
+    }
+    Ok(())
+}
+
+/// Validate the selected regular input and establish kernel-enforced
+/// filesystem isolation (Landlock) for this worker and all descendants.
+/// The original selected input is opened O_PATH|O_NOFOLLOW and allowed
+/// read-only; the private workspace is the only writable hierarchy; trusted
+/// runtime directories/files are read-only/execute where required. Any
+/// failure to establish the sandbox returns `Isolation` so callers fail
+/// closed with an honest unsupported notice instead of decoding unrestricted.
+pub(crate) fn restrict_worker_filesystem(
+    input: &Path,
+    work_dir: &Path,
+) -> Result<(), WorkerStageError> {
+    let meta = fs::symlink_metadata(input)
+        .map_err(|err| WorkerStageError::Error(format!("Preview unavailable: {err}")))?;
+    if !meta.file_type().is_file() {
+        return Err(WorkerStageError::Error(
+            "Only regular files can be previewed (symlinks and folders are not read)".to_string(),
+        ));
+    }
+    valid_private_work_dir(work_dir).map_err(|err| {
+        WorkerStageError::Isolation(format!(
+            "Filesystem isolation unavailable: {err}; preview refused"
+        ))
+    })?;
+    #[cfg(target_os = "linux")]
+    {
+        apply_landlock_sandbox(input, work_dir).map_err(|err| {
+            WorkerStageError::Isolation(format!(
+                "Filesystem isolation unavailable (Landlock): {err}; preview refused"
+            ))
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (input, work_dir);
+        Err(WorkerStageError::Isolation(
+            "Filesystem isolation unavailable on this platform; preview refused".to_string(),
+        ))
+    }
+}
+
 /// Spawn a constrained child worker and collect its bounded stdout/stderr,
 /// killing it on cancellation, timeout or output-limit overflow.
 pub(crate) fn run_isolated_worker(
@@ -566,6 +683,241 @@ fn apply_seccomp_network_filter() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+mod landlock {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
+    const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
+    const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
+    const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
+    const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
+
+    const EXECUTE: u64 = 1 << 0;
+    const WRITE_FILE: u64 = 1 << 1;
+    const READ_FILE: u64 = 1 << 2;
+    const READ_DIR: u64 = 1 << 3;
+    const REMOVE_DIR: u64 = 1 << 4;
+    const REMOVE_FILE: u64 = 1 << 5;
+    const MAKE_DIR: u64 = 1 << 7;
+    const MAKE_REG: u64 = 1 << 8;
+    const MAKE_SYM: u64 = 1 << 12;
+    const REFER: u64 = 1 << 13;
+    const TRUNCATE: u64 = 1 << 14;
+
+    #[repr(C)]
+    struct RulesetAttr {
+        handled_access_fs: u64,
+    }
+
+    #[repr(C, packed)]
+    struct PathBeneathAttr {
+        allowed_access: u64,
+        parent_fd: i32,
+    }
+
+    static RESTRICTED: AtomicBool = AtomicBool::new(false);
+
+    fn open_path(path: &Path, flags: i32) -> std::io::Result<i32> {
+        let c = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in path"))?;
+        let fd = unsafe { libc::open(c.as_ptr(), flags | libc::O_CLOEXEC, 0) };
+        if fd < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(fd)
+        }
+    }
+
+    fn close_fd(fd: i32) {
+        if fd >= 0 {
+            unsafe {
+                libc::close(fd);
+            }
+        }
+    }
+
+    fn add_rule(ruleset_fd: i32, path: &Path, access: u64, nofollow: bool) -> std::io::Result<()> {
+        let mut flags = libc::O_PATH;
+        if nofollow {
+            flags |= libc::O_NOFOLLOW;
+        }
+        let parent_fd = open_path(path, flags)?;
+        let attr = PathBeneathAttr {
+            allowed_access: access,
+            parent_fd,
+        };
+        let rc = unsafe {
+            libc::syscall(
+                SYS_LANDLOCK_ADD_RULE,
+                ruleset_fd as libc::c_long,
+                LANDLOCK_RULE_PATH_BENEATH as libc::c_long,
+                std::ptr::addr_of!(attr) as *const libc::c_void,
+                0u32 as libc::c_ulong,
+            )
+        };
+        close_fd(parent_fd);
+        if rc != 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn add_optional_dir(ruleset_fd: i32, path: &Path, access: u64) -> std::io::Result<()> {
+        match add_rule(ruleset_fd, path, access, false) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn add_optional_file(ruleset_fd: i32, path: &Path, access: u64) -> std::io::Result<()> {
+        match add_rule(ruleset_fd, path, access, true) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(super) fn apply(input: &Path, work_dir: &Path) -> std::io::Result<()> {
+        if RESTRICTED.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "filesystem sandbox already installed",
+            ));
+        }
+        // Landlock requires no_new_privs. Production workers inherit it from
+        // pre_exec; direct hidden worker invocation also gets it here.
+        let prctl_rc = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+        if prctl_rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let abi = unsafe {
+            libc::syscall(
+                SYS_LANDLOCK_CREATE_RULESET,
+                std::ptr::null::<libc::c_void>(),
+                0usize as libc::c_long,
+                LANDLOCK_CREATE_RULESET_VERSION as libc::c_long,
+            )
+        };
+        if abi < 1 {
+            let err = if abi < 0 {
+                std::io::Error::last_os_error()
+            } else {
+                std::io::Error::new(std::io::ErrorKind::Unsupported, "Landlock ABI unavailable")
+            };
+            return Err(err);
+        }
+        let mut handled = EXECUTE
+            | WRITE_FILE
+            | READ_FILE
+            | READ_DIR
+            | REMOVE_DIR
+            | REMOVE_FILE
+            | MAKE_DIR
+            | MAKE_REG
+            | MAKE_SYM;
+        if abi >= 2 {
+            handled |= REFER;
+        }
+        if abi >= 3 {
+            handled |= TRUNCATE;
+        }
+        let attr = RulesetAttr {
+            handled_access_fs: handled,
+        };
+        let ruleset_fd = unsafe {
+            libc::syscall(
+                SYS_LANDLOCK_CREATE_RULESET,
+                std::ptr::addr_of!(attr) as *const libc::c_void,
+                std::mem::size_of::<RulesetAttr>() as libc::c_long,
+                0u32 as libc::c_long,
+            )
+        } as i32;
+        if ruleset_fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let result = (|| -> std::io::Result<()> {
+            // Selected input: read-only, exact inode via O_PATH|O_NOFOLLOW.
+            add_rule(ruleset_fd, input, READ_FILE, true)?;
+            // Private workspace: the only writable hierarchy. No device,
+            // socket, fifo or symlink creation is granted.
+            let work_access = (READ_FILE
+                | WRITE_FILE
+                | READ_DIR
+                | REMOVE_DIR
+                | REMOVE_FILE
+                | MAKE_DIR
+                | MAKE_REG
+                | REFER
+                | TRUNCATE)
+                & handled;
+            add_rule(ruleset_fd, work_dir, work_access, true)?;
+            // Trusted runtime resources required by the worker and optional
+            // external decoders/dynamic loader/poppler fonts.
+            let runtime_dirs = [
+                "/usr/bin",
+                "/bin",
+                "/usr/local/bin",
+                "/usr/lib",
+                "/usr/lib64",
+                "/lib",
+                "/lib64",
+                "/usr/local/lib",
+                "/usr/share/fonts",
+                "/usr/share/fontconfig",
+                "/usr/share/poppler",
+                "/etc/fonts",
+                "/var/cache/fontconfig",
+            ];
+            let dir_access = (READ_FILE | READ_DIR | EXECUTE) & handled;
+            for dir in runtime_dirs {
+                add_optional_dir(ruleset_fd, Path::new(dir), dir_access)?;
+            }
+            let runtime_files = ["/etc/ld.so.cache", "/etc/ld.so.conf", "/proc/cpuinfo"];
+            for file in runtime_files {
+                add_optional_file(ruleset_fd, Path::new(file), READ_FILE)?;
+            }
+            add_optional_file(ruleset_fd, Path::new("/dev/null"), READ_FILE | WRITE_FILE)?;
+            add_optional_file(ruleset_fd, Path::new("/dev/urandom"), READ_FILE)?;
+            if let Ok(exe) = std::env::current_exe() {
+                add_rule(ruleset_fd, &exe, (READ_FILE | EXECUTE) & handled, false)?;
+            }
+            let rc = unsafe {
+                libc::syscall(
+                    SYS_LANDLOCK_RESTRICT_SELF,
+                    ruleset_fd as libc::c_long,
+                    0u32 as libc::c_long,
+                )
+            };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            RESTRICTED.store(true, Ordering::Release);
+            Ok(())
+        })();
+        close_fd(ruleset_fd);
+        result
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn apply_landlock_sandbox(input: &Path, work_dir: &Path) -> io::Result<()> {
+    landlock::apply(input, work_dir)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn apply_landlock_sandbox(_input: &Path, _work_dir: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Landlock is only available on Linux",
+    ))
+}
+
 #[cfg(not(target_os = "linux"))]
 fn apply_preview_sandbox() -> io::Result<()> {
     Ok(())
@@ -747,10 +1099,12 @@ fn run_preview_child(
     request_id: u64,
     active_pid: &AtomicU32,
 ) -> Result<PreviewData, String> {
+    let work_dir = PrivateWorkDir::create("zet-files-preview")?;
     let args: Vec<OsString> = vec![
         OsString::from("--preview-worker"),
         path.as_os_str().to_os_string(),
         OsString::from(page.max(1).to_string()),
+        work_dir.path().as_os_str().to_os_string(),
     ];
     let out = run_isolated_worker(
         worker_bin,
@@ -766,9 +1120,9 @@ fn run_preview_child(
 // Worker entry point (runs in the constrained child process)
 // ---------------------------------------------------------------------------
 
-pub fn worker_main(path: &Path, page: usize) -> i32 {
+pub fn worker_main(path: &Path, page: usize, work_dir: Option<&Path>) -> i32 {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        build_worker_preview(path, page)
+        worker_prepare_and_preview(path, page, work_dir)
     }));
     let header = match outcome {
         Ok(Ok((header, image))) => {
@@ -778,14 +1132,92 @@ pub fn worker_main(path: &Path, page: usize) -> i32 {
             }
             return 0;
         }
-        Ok(Err(err)) => error_wire(err),
+        Ok(Err(WorkerStageError::Isolation(msg))) => WireHeader {
+            kind: "unsupported".to_string(),
+            message: Some(msg),
+            ..WireHeader::default()
+        },
+        Ok(Err(WorkerStageError::TooLarge { size, limit })) => WireHeader {
+            kind: "unsupported".to_string(),
+            message: Some(format!(
+                "File is too large to preview safely ({size} bytes; limit {limit} bytes)"
+            )),
+            size: Some(size),
+            ..WireHeader::default()
+        },
+        Ok(Err(WorkerStageError::Error(err))) => error_wire(err),
         Err(_) => error_wire("Preview parser rejected malformed input (internal parser guard)"),
     };
     let _ = write_wire(&header, None);
     0
 }
 
-fn build_worker_preview(path: &Path, page: usize) -> Result<(WireHeader, Option<Vec<u8>>), String> {
+pub(crate) fn ensure_worker_sandbox() -> Result<(), String> {
+    let already_filtered = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|line| {
+                line.strip_prefix("Seccomp_filters:")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+            })
+        })
+        .unwrap_or(0)
+        > 0;
+    if !already_filtered {
+        apply_preview_sandbox()
+            .map_err(|err| format!("Could not apply worker resource/network sandbox: {err}"))?;
+    } else if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        return Err(format!(
+            "Could not apply no_new_privs: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn worker_prepare_and_preview(
+    path: &Path,
+    page: usize,
+    work_dir: Option<&Path>,
+) -> Result<(WireHeader, Option<Vec<u8>>), WorkerStageError> {
+    ensure_worker_sandbox().map_err(WorkerStageError::Isolation)?;
+    let meta = fs::symlink_metadata(path)
+        .map_err(|err| WorkerStageError::Error(format!("Preview unavailable: {err}")))?;
+    if !meta.file_type().is_file() {
+        return Err(WorkerStageError::Error(
+            "Only regular files can be previewed (symlinks and folders are not read)".to_string(),
+        ));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let max_bytes = worker_max_bytes_for_ext(&ext);
+    if meta.len() > max_bytes {
+        return Err(WorkerStageError::TooLarge {
+            size: meta.len(),
+            limit: max_bytes,
+        });
+    }
+    let owned_work_dir;
+    let work_dir = match work_dir {
+        Some(dir) => dir,
+        None => {
+            owned_work_dir =
+                PrivateWorkDir::create("zet-files-preview").map_err(WorkerStageError::Isolation)?;
+            owned_work_dir.path()
+        }
+    };
+    restrict_worker_filesystem(path, work_dir)?;
+    build_worker_preview(path, page, work_dir).map_err(WorkerStageError::Error)
+}
+
+fn build_worker_preview(
+    path: &Path,
+    page: usize,
+    work_dir: &Path,
+) -> Result<(WireHeader, Option<Vec<u8>>), String> {
     let meta = fs::symlink_metadata(path).map_err(|err| format!("Preview unavailable: {err}"))?;
     if !meta.file_type().is_file() {
         return Ok((
@@ -798,15 +1230,7 @@ fn build_worker_preview(path: &Path, page: usize) -> Result<(WireHeader, Option<
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let max_bytes = if is_image_ext(&ext) {
-        MAX_IMAGE_FILE_BYTES
-    } else if ext == "pdf" {
-        MAX_PDF_FILE_BYTES
-    } else if is_media_ext(&ext) {
-        MAX_MEDIA_FILE_BYTES
-    } else {
-        MAX_TEXT_BYTES.max(MAX_MARKDOWN_BYTES)
-    };
+    let max_bytes = worker_max_bytes_for_ext(&ext);
     if meta.len() > max_bytes {
         return Ok((
             WireHeader {
@@ -826,7 +1250,7 @@ fn build_worker_preview(path: &Path, page: usize) -> Result<(WireHeader, Option<
         return preview_image_file(path, &ext);
     }
     if ext == "pdf" {
-        return preview_pdf_file(path, page);
+        return preview_pdf_file(path, page, work_dir);
     }
     if is_media_ext(&ext) {
         return preview_media_file(path, &ext);
@@ -1926,7 +2350,11 @@ fn create_private_temp_dir(prefix: &str) -> Result<PathBuf, String> {
     Err("Could not allocate a private preview temp folder".to_string())
 }
 
-fn preview_pdf_file(path: &Path, page: usize) -> Result<(WireHeader, Option<Vec<u8>>), String> {
+fn preview_pdf_file(
+    path: &Path,
+    page: usize,
+    work_dir: &Path,
+) -> Result<(WireHeader, Option<Vec<u8>>), String> {
     let page = page.max(1);
     let Some(pdfinfo) = find_program("pdfinfo") else {
         return Ok((
@@ -1968,7 +2396,9 @@ fn preview_pdf_file(path: &Path, page: usize) -> Result<(WireHeader, Option<Vec<
             None,
         ));
     };
-    let tmp_dir = create_private_temp_dir("zet-files-pdf")?;
+    let tmp_dir = work_dir.join(format!("pdf-{}", page));
+    fs::create_dir(&tmp_dir)
+        .map_err(|err| format!("Could not create private PDF output folder: {err}"))?;
     let tmp_base = tmp_dir.join("page");
     let args = vec![
         OsString::from("-png"),
@@ -2282,8 +2712,11 @@ fn preview_wav_file(path: &Path) -> Result<(WireHeader, Option<Vec<u8>>), String
 /// Extract a rendered RGBA image from the preview pipeline (used by the
 /// isolated thumbnail worker). Returns an honest error when the file type has
 /// no image/poster renderer.
-pub(crate) fn worker_image_pixels(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
-    let (header, image) = build_worker_preview(path, 1)?;
+pub(crate) fn worker_image_pixels(
+    path: &Path,
+    work_dir: &Path,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let (header, image) = build_worker_preview(path, 1, work_dir)?;
     let (width, height) = header
         .image
         .ok_or_else(|| "No supported thumbnail renderer for this file type".to_string())?;
@@ -2293,4 +2726,85 @@ pub(crate) fn worker_image_pixels(path: &Path) -> Result<(u32, u32, Vec<u8>), St
         return Err("Thumbnail renderer returned invalid pixel dimensions".to_string());
     }
     Ok((width, height, rgba))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod sandbox_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    #[test]
+    fn landlock_sandbox_enforces_filesystem_allowlist() {
+        if std::env::var_os("ZF04_LANDLOCK_CHILD").is_some() {
+            let allowed = PathBuf::from(std::env::var_os("ZF04_ALLOWED").unwrap());
+            let secret = PathBuf::from(std::env::var_os("ZF04_SECRET").unwrap());
+            let symlink = PathBuf::from(std::env::var_os("ZF04_SYMLINK").unwrap());
+            let workdir = PathBuf::from(std::env::var_os("ZF04_WORKDIR").unwrap());
+            let forbidden_write = PathBuf::from(std::env::var_os("ZF04_FORBIDDEN_WRITE").unwrap());
+            restrict_worker_filesystem(&allowed, &workdir)
+                .unwrap_or_else(|err| panic!("sandbox setup failed: {}", err.message()));
+            assert_eq!(fs::read_to_string(&allowed).unwrap(), "selected-input");
+            let secret_err = fs::read_to_string(&secret).unwrap_err();
+            assert_eq!(
+                secret_err.kind(),
+                io::ErrorKind::PermissionDenied,
+                "sibling/absolute read must be denied: {secret_err}"
+            );
+            let symlink_err = fs::read_to_string(&symlink).unwrap_err();
+            assert_eq!(
+                symlink_err.kind(),
+                io::ErrorKind::PermissionDenied,
+                "symlink-target read must be denied: {symlink_err}"
+            );
+            let out = workdir.join("allowed-output.txt");
+            fs::write(&out, b"private-output").unwrap();
+            assert_eq!(fs::read(&out).unwrap(), b"private-output");
+            let write_err = fs::write(&forbidden_write, b"escape").unwrap_err();
+            assert_eq!(
+                write_err.kind(),
+                io::ErrorKind::PermissionDenied,
+                "write outside private workspace must be denied: {write_err}"
+            );
+            assert!(!forbidden_write.exists());
+            // Absolute path to an unrelated local file is denied too.
+            if Path::new("/etc/hostname").exists() {
+                let err = fs::read_to_string("/etc/hostname").unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            }
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let allowed = root.join("selected.txt");
+        let secret = root.join("secret.txt");
+        let symlink = root.join("link.txt");
+        let workdir = root.join("work");
+        let forbidden_write = root.join("outside-write.txt");
+        fs::write(&allowed, b"selected-input").unwrap();
+        fs::write(&secret, b"unrelated-secret").unwrap();
+        std::os::unix::fs::symlink(&secret, &symlink).unwrap();
+        fs::create_dir(&workdir).unwrap();
+        fs::set_permissions(&workdir, fs::Permissions::from_mode(0o700)).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let output = Command::new(exe)
+            .arg("--exact")
+            .arg("preview::sandbox_tests::landlock_sandbox_enforces_filesystem_allowlist")
+            .arg("--nocapture")
+            .env("ZF04_LANDLOCK_CHILD", "1")
+            .env("ZF04_ALLOWED", &allowed)
+            .env("ZF04_SECRET", &secret)
+            .env("ZF04_SYMLINK", &symlink)
+            .env("ZF04_WORKDIR", &workdir)
+            .env("ZF04_FORBIDDEN_WRITE", &forbidden_write)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "sandbox child failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

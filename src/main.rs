@@ -112,7 +112,9 @@ fn main() {
             .and_then(|a| a.to_str())
             .and_then(|a| a.parse::<usize>().ok())
             .unwrap_or(1);
-        let code = zet_files::preview::worker_main(std::path::Path::new(path), page);
+        let work_dir = raw_args.get(4).map(std::path::PathBuf::from);
+        let code =
+            zet_files::preview::worker_main(std::path::Path::new(path), page, work_dir.as_deref());
         std::process::exit(code);
     }
     if raw_args.get(1).and_then(|a| a.to_str()) == Some("--thumbnail-worker") {
@@ -125,7 +127,12 @@ fn main() {
             .and_then(|a| a.to_str())
             .and_then(|a| a.parse::<u32>().ok())
             .unwrap_or(zet_files::thumbnail::THUMBNAIL_MAX_DIM);
-        let code = zet_files::thumbnail::worker_main(std::path::Path::new(path), max_dim);
+        let work_dir = raw_args.get(4).map(std::path::PathBuf::from);
+        let code = zet_files::thumbnail::worker_main(
+            std::path::Path::new(path),
+            max_dim,
+            work_dir.as_deref(),
+        );
         std::process::exit(code);
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();

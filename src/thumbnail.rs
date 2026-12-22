@@ -1,7 +1,9 @@
 //! Lazy bounded thumbnail worker and XDG disk cache.
 //!
 //! Decoding happens in the same constrained `zet-files --thumbnail-worker`
-//! child process used by ZET Lens (resource limits + network-denying seccomp).
+//! child process used by ZET Lens (resource limits, network-denying seccomp
+//! and Landlock filesystem isolation: selected input only, trusted runtime
+//! resources read/execute, private 0700 workspace writable).
 //! The UI only receives decoded RGBA textures through a bounded channel.
 //! Disk cache entries live under `$XDG_CACHE_HOME/zet-files/thumbnails` (or
 //! `ZET_FILES_CACHE_DIR/thumbnails`) and are keyed by the source path plus
@@ -21,7 +23,10 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::preview::{run_isolated_worker, terminate_worker_group, worker_image_pixels};
+use crate::preview::{
+    PrivateWorkDir, WorkerStageError, ensure_worker_sandbox, restrict_worker_filesystem,
+    run_isolated_worker, terminate_worker_group, worker_image_pixels,
+};
 use crate::scene::ImageTexture;
 
 pub const THUMBNAIL_MAX_DIM: u32 = 128;
@@ -256,10 +261,12 @@ fn generate_thumbnail(
     {
         return Ok((key, Arc::new(image), true));
     }
+    let work_dir = PrivateWorkDir::create("zet-files-thumbnail")?;
     let args = vec![
         OsString::from("--thumbnail-worker"),
         path.as_os_str().to_os_string(),
         OsString::from(max_dim.to_string()),
+        work_dir.path().as_os_str().to_os_string(),
     ];
     let out = match run_isolated_worker(worker_bin, &args, None, active_pid, THUMBNAIL_TIMEOUT) {
         Ok(out) => out,
@@ -373,10 +380,26 @@ fn prune_cache(cache_dir: &Path) {
 }
 
 /// Thumbnail worker entry point (runs in the constrained child process).
-pub fn worker_main(path: &Path, max_dim: u32) -> i32 {
+pub fn worker_main(path: &Path, max_dim: u32, work_dir: Option<&Path>) -> i32 {
     let max_dim = max_dim.clamp(16, 256);
     let result = (|| -> Result<Vec<u8>, String> {
-        let (src_w, src_h, rgba) = worker_image_pixels(path)?;
+        ensure_worker_sandbox()
+            .map_err(|err| format!("Worker sandbox unavailable: {err}; thumbnail refused"))?;
+        let owned_work_dir;
+        let work_dir = match work_dir {
+            Some(dir) => dir,
+            None => {
+                owned_work_dir = PrivateWorkDir::create("zet-files-thumbnail").map_err(|err| {
+                    format!("Filesystem isolation unavailable: {err}; thumbnail refused")
+                })?;
+                owned_work_dir.path()
+            }
+        };
+        restrict_worker_filesystem(path, work_dir).map_err(|err| match err {
+            WorkerStageError::Isolation(msg) => msg,
+            other => other.message(),
+        })?;
+        let (src_w, src_h, rgba) = worker_image_pixels(path, work_dir)?;
         let src = image::RgbaImage::from_raw(src_w, src_h, rgba)
             .ok_or_else(|| "Invalid rendered thumbnail pixels".to_string())?;
         let scale = (max_dim as f32 / src_w.max(src_h) as f32).min(1.0);

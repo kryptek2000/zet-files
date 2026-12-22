@@ -1750,15 +1750,24 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
             nodes.push((COMMANDER_DIVIDER, node));
             children.push(COMMANDER_DIVIDER);
         }
-        for (id, label, rect, ..) in [
+        let destination = active.other();
+        let copy_label = format!(
+            "Copy selection to {} pane",
+            destination.label().to_lowercase()
+        );
+        let move_label = format!(
+            "Move selection to {} pane",
+            destination.label().to_lowercase()
+        );
+        for (id, label, rect) in [
             (
                 COMMANDER_COPY_OTHER,
-                "Copy selection to other pane",
+                copy_label.as_str(),
                 layout.commander_copy_other,
             ),
             (
                 COMMANDER_MOVE_OTHER,
-                "Move selection to other pane",
+                move_label.as_str(),
                 layout.commander_move_other,
             ),
         ] {
