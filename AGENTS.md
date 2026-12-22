@@ -5,7 +5,40 @@ These instructions derive from the owner-approved
 [ZF-00 execution contract](docs/phases/ZF-00-NATIVE-FOUNDATION.md). They apply
 to every change in this repository until the owner approves a new phase.
 
-## Current milestone: ZF-04 (ZET Lens & Commander)
+## Current milestone: ZF-05 (Power Organization)
+
+- ZF-05 Power Organization is now authorized:
+  - ZET Batch Rename workspace with find/replace (optional regex), prefix/suffix,
+    sequential numbering, filename/extension transforms, case conversion, live
+    dry-run preview, collision/invalid/unchanged detection and explicit plan
+    confirmation; chains/cycles are safely staged without silent overwrites;
+    execution and receipts use the authoritative `src/ops/` engine.
+  - ZET Compare integrated with Commander and Command Palette: read-only
+    side-by-side directory/file comparison (identical/changed/left-only/
+    right-only/unknown), metadata and optional verified content comparison,
+    bounded text diffs, binary equality without fake text diffs, explicit
+    copy/move through the engine only.
+  - Duplicate Finder: explicit roots, bounded cancellable size grouping then
+    content hashing/equality verification, hardlink distinction, Lens/Explorer
+    inspection, explicit selection to Trash through the engine with identity and
+    content revalidation; never auto-delete or auto-select copies for cleanup.
+  - Storage Intelligence: bounded cancellable scoped scan, hierarchical
+    treemap, largest files/folders, logical vs allocated sizes, file-type
+    breakdown, drill-down/reveal and honest partial results; account for
+    hardlinks, sparse files, symlinks and filesystem boundaries; no background
+    whole-disk index.
+  - Smart Collections: app-owned raw-byte path metadata with schema version and
+    atomic persistence under XDG config, user collections, custom tags, saved
+    searches and reusable filename/extension/size/date filters; Places rail
+    integration; safe missing-target/malformed-metadata reconciliation after
+    ZET-managed operations; never write tags/metadata into user files.
+  - Advanced Recovery: journal-backed narrow reversal of rename, move, batch
+    rename and copy via explicitly authorized Trash of verified copied targets;
+    preserve Trash restore; verify identities/content/destination conditions
+    and refuse unsafe reversals with conflicts. Never advertise universal undo.
+- Preserve all ZF-00 through ZF-04 behavior and Signature Edition visual
+  language; organize advanced tools as cohesive workspaces/dialogs instead of
+  overcrowding the explorer. Every visible control must work with real data.
 
 - ZET Files is a **safe writable** native everyday file manager; every
   filesystem mutation must go through the authoritative engine in `src/ops/`
@@ -96,14 +129,14 @@ to every change in this repository until the owner approves a new phase.
   navigator index or Trash data in Omarchy/Hyprland config. Never touch the
   owner's real Trash, cache or state during tests/probes/captures — use
   isolated temp dirs.
-- Do not begin ZF-05 or later features (batch rename, duplicate finder, storage
-  visualization, tags/smart collections, speculative indexing, Git
-  intelligence, AI, remote transport/SFTP/SMB, multi-window, batch
-  organization). Preserve ZF-00/ZF-01/ZF-02/ZF-03 functionality and visual
-  language. Do not change the owner's actual default file manager or global
-  Omarchy/Hyprland configuration; optional instructions live only in
-  docs/ZF-03-DESKTOP-INTEGRATION.md and are never executed automatically. Do
-  not replace the installed ZF-03-F1 system package during ZF-04 development.
+- Do not begin ZF-06 or later features (Git intelligence, AI, remote transport/
+  SFTP/SMB, multi-window, speculative indexing, permanent deletion, batch
+  automation beyond explicit plans). Preserve ZF-00/ZF-01/ZF-02/ZF-03/ZF-04
+  functionality and visual language. Do not change the owner's actual default
+  file manager or global Omarchy/Hyprland configuration; optional instructions
+  live only in docs/ZF-03-DESKTOP-INTEGRATION.md and are never executed
+  automatically. Do not replace the installed system package during ZF-05
+  development.
 - Do not create fake controls or placeholder data. Every visible control,
   context-menu action, dialog and progress/cancel control must work; every
   count/byte/status must come from the filesystem, engine events or journal.
@@ -175,6 +208,7 @@ headless `--print-theme` smoke check.
 - `src/navigator.rs` — bounded cancellable recursive fuzzy-name/content Instant Navigator worker
 - `src/commands.rs` — real contextual Command Palette catalog and fuzzy command filter
 - `src/zf04_bench.rs` — headless benchmark driver for production preview/thumbnail/Navigator clients
+- `src/batch_rename.rs`, `src/compare.rs`, `src/duplicates.rs`, `src/storage.rs`, `src/collections.rs`, `src/recovery.rs` — ZF-05 pure planning/worker/persistence modules (all mutations through `src/ops/`)
 - `src/theme.rs` — Omarchy `colors.toml` parser, semantic palette, fallback
 - `src/text.rs` — cosmic-text shaping, font loading, layout cache
 - `src/icons.rs`, `assets/` — embedded vector icons and bundled OFL fonts
