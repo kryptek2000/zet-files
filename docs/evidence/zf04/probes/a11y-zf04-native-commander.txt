@@ -1,0 +1,67 @@
+/home/bandit/Projects/zet-files/tools/probes/a11y_probe.py:39: DeprecationWarning: Atspi.Action.get_action_name is deprecated
+  names.append(Atspi.Action.get_action_name(node, i))
+A11Y frame before: 'ZET Files — Documents'
+[application] name='zet-files' actions=[] states= children=1
+  [frame] name='ZET Files — Documents' description='/tmp/zet-zf04-native.rs6J7Z/workspace/Documents' actions=[] states=active,enabled,sensitive,showing,visible children=8
+    [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible children=15
+      [button] name='Back' actions=[] states=showing,visible children=0
+      [button] name='Forward' actions=[] states=showing,visible children=0
+      [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [toggle button] name='Search this folder' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Refresh folder and theme' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Hide inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [toggle button] name='List view' actions=['click'] states=enabled,pressed,sensitive,showing,visible children=0
+      [toggle button] name='Grid view' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [toggle button] name='Show hidden files' description='1 hidden entry in this folder' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to Root' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to tmp' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to zet-zf04-native.rs6J7Z' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Go to workspace' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [link] name='Current location: Documents' actions=[] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [button] name='Edit folder path' description='/tmp/zet-zf04-native.rs6J7Z/workspace/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [page tab list] name='Tabs' actions=[] states=enabled,horizontal,sensitive,showing,visible children=3
+      [page tab] name='Tab 1: Documents' description='/tmp/zet-zf04-native.rs6J7Z/workspace/Documents (active tab)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [button] name='Close tab 1' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='New tab' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [landmark] name='Places' actions=[] states=enabled,sensitive,showing,visible children=16
+      [button] name='Collapse places rail' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Home: ~' description='~' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Documents: ~/Documents' description='~/Documents' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Downloads: ~/Downloads' description='~/Downloads' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Music: ~/Music' description='~/Music' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Pictures: ~/Pictures' description='~/Pictures' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Videos: ~/Videos' description='~/Videos' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='File System: /' description='Current folder. /' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [button] name='Trash: Trash' description='Deleted items (restore-only; nothing permanently deleted here)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Device root: /' description='/dev/mapper/root; 84.9 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Device root: /var/log' description='/dev/mapper/root; 84.9 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Device root: /home' description='/dev/mapper/root; 84.9 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Device root: /var/cache/pacman/pkg' description='/dev/mapper/root; 84.9 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Device SK hynix SC311 S · sda1: /boot' description='/dev/sda1; 1.7 GiB free of 2.0 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Device SK hynix SC311 S · sda: not mounted' description='/dev/sda; 238 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [button] name='Device SK hynix SC311 S · sda2: not mounted' description='/dev/sda2; 236 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [list box] name='Files in /tmp/zet-zf04-native.rs6J7Z/workspace/Documents — 8 items, 1 hidden item' actions=[] states=enabled,focusable,focused,sensitive,showing,vertical,visible children=8
+      [list item] name='Docs' description='Folder, not applicable, modified Dec 22 2026, 08:40, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Images' description='Folder, not applicable, modified Dec 22 2026, 08:40, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Media' description='Folder, not applicable, modified Dec 22 2026, 08:40, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Source' description='Folder, not applicable, modified Dec 22 2026, 08:40, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Unsupported' description='Folder, not applicable, modified Dec 22 2026, 08:40, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Meeting Notes.txt' description='Text document, 120 bytes, modified Dec 31 2025, 19:00, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Projects.txt' description='Text document, 59 bytes, modified Dec 31 2025, 19:00, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='README.md' description='Markdown document, 296 bytes, modified Dec 31 2025, 19:00, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [panel] name='Inspector' actions=[] states=enabled,sensitive,showing,visible children=4
+      [button] name='Collapse inspector' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [label] name='No item selected' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Folder: /tmp/zet-zf04-native.rs6J7Z/workspace/Documents' actions=[] states=enabled,sensitive,showing,visible children=0
+      [label] name='Items: 8 items (1 hidden)' actions=[] states=enabled,sensitive,showing,visible children=0
+    [status bar] name='8 items · 1 hidden' actions=[] states=enabled,sensitive,showing,visible children=0
+    [button] name='Operations' actions=['click'] states=enabled,sensitive,showing,visible children=0
+    [panel] name='ZET Commander — Left pane active' actions=[] states=enabled,sensitive,showing,visible children=8
+      [button] name='Left pane (active)' description='/tmp/zet-zf04-native.rs6J7Z/workspace/Documents; 8 entries' actions=[] states=enabled,selectable,selected,sensitive,showing,visible children=0
+      [button] name='Right pane' description='/tmp/zet-zf04-native.rs6J7Z/workspace; 3 entries' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [slider] name='Commander divider' description='Adjustable pane split at 50%' actions=[] states=enabled,sensitive,showing,visible children=0
+      [button] name='Copy selection to other pane' actions=[] states=showing,visible children=0
+      [button] name='Move selection to other pane' actions=[] states=showing,visible children=0
+      [list item] name='Documents' description='Folder, not applicable, modified Dec 22 2026, 08:40, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Media-Grid' description='Folder, not applicable, modified Dec 22 2026, 08:40, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0
+      [list item] name='Projects' description='Folder, not applicable, modified Dec 22 2026, 08:40, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible children=0

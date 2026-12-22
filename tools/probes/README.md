@@ -25,3 +25,24 @@ are never shipped in the application binary and are not run by headless CI.
   clients) with `zet-files --probe-clipboard-read` and the live `Ctrl+C`
   action; transcripts are recorded in `docs/evidence/probes/`.
 - Pointer/DnD automation uses `tools/zf-pointer` and `wtype`.
+
+## ZF-03 / ZF-04 live and native probes
+
+- `zf03_live_probe.sh [EVIDENCE_DIR]` — nested headless Sway ZF-03 interaction
+  probe (tabs, bookmarks, search, Open With, properties, archive extraction,
+  conflict handling).
+- `zf04_live_probe.sh [EVIDENCE_DIR]` — nested headless Sway ZF-04 interaction
+  probe: Lens image/zoom/source/Markdown/PDF/audio/video, Instant Navigator
+  fuzzy/content/hidden toggle/result navigation, Command Palette grid/list/
+  Commander commands, lazy real thumbnails, Commander cross-pane engine copy,
+  pane focus switch and persisted Commander session restore. Isolated
+  config/state/Trash/cache; real `wtype` virtual keyboard input and `grim`
+  screenshots.
+- `zf04_native_probe.sh [OUT_DIR]` — native Omarchy/Hyprland session probe:
+  launches the release binary with the real Vulkan renderer under an isolated
+  config/state/Trash/cache, verifies active-window focus before each `wtype`
+  key, opens Instant Navigator and Command Palette, executes the real
+  “Toggle ZET Commander” palette item via the native AT-SPI click action, and
+  dumps the accessible Commander/divider/pane/item nodes. It records that the
+  owner config and default handler remain unchanged and never takes a
+  whole-desktop screenshot.

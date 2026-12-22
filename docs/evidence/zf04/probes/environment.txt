@@ -1,0 +1,27 @@
+date_utc=2026-12-22T13:43:13Z
+binary=target/release/zet-files
+binary_sha256=ccef5eb6adf4c9bb7a4eab3c76253ca6cf11464b0d8109c5729b424c355f6558
+binary_version=zet-files 0.1.0
+rustc=rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo=cargo 1.99.1 (5f94df478 2026-08-27)
+kernel=7.3.6-17-omarchy
+platform=Linux 7.3.6-17-omarchy x86_64
+os=NAME="Omarchy" PRETTY_NAME="Omarchy" BUILD_ID="4.6.1" 
+omarchy_version_file=4.0.0.alpha
+hyprland=Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+monitor=Monitor eDP-1 (ID 0): 	scale: 1.5 
+gpu=00:02.0 VGA compatible controller [0300]: Intel Corporation Kaby Lake-U GT2 [HD Graphics 620] [8086:5916] (rev 02) 	DeviceName:  Onboard IGD 	Subsystem: Dell Device [1028:07aa] -- 00:13.0 Non-VGA unclassified device [0000]: Intel Corporation Sunrise Point-LP I
+pdfinfo=pdfinfo version 26.11.0
+pdftoppm=pdftoppm version 26.11.0
+ffprobe=ffprobe version n9.1 Copyright (c) 2007-2026 the FFmpeg developers
+ffmpeg=ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers
+default_inode_directory=folio.desktop
+installed_package=/usr/bin/zet-files
+installed_package_sha256=ef3f39fa27735a4408d0ec8a01e2d9d2d74e87544caac0d5696d052042d8f275
+installed_package_version=zet-files 0.1.0
+owner_config_bookmarks_sha256=6b44840a538b8b0d38914a5e3252414571ffd3f6f4b0dda89aa4934120341842
+owner_config_session_sha256=28c7b407a9c68d5a76f0da397b48ae42f5e110e11e44d3a55a39dba661625edd
+owner_cache_zet_files_exists=no
+probe_isolation=disposable /tmp/zet-zf04-* and /tmp/opencode/zf04-* dirs; ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR/CACHE_DIR overrides
+installed_package_modified_by_zf04=no
+default_manager_or_omarchy_hyprland_config_modified_by_zf04=no

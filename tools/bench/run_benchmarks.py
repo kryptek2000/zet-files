@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible ZET Files benchmark harness (ZF-00B + ZF-01 list/grid).
+"""Reproducible ZET Files explorer benchmark harness (ZF-00B baseline; reused for ZF-01..ZF-04 list/grid).
 
 Generates disposable 1k / 10k / 100k-entry directories under the system temp
 directory, runs the release binary in --benchmark-json mode (optionally per
@@ -271,7 +271,7 @@ def markdown(
     baseline_label: str = "baseline",
 ) -> str:
     lines = []
-    lines.append("# ZET Files ZF-01 benchmark results\n")
+    lines.append("# ZET Files ZF-04 explorer benchmark results\n")
     lines.append(f"- Date (UTC): {hw['date_utc']}")
     lines.append(
         f"- Hardware: {hw['cpu_model']} ({hw['cpu_count']} threads), MemTotal {hw['mem_total']}"
@@ -340,7 +340,7 @@ def markdown(
             bm = base_100k["warm_median"]
             lines.append(f"\n## Comparison against {baseline_label} (100k entries, warm medians)\n")
             lines.append(
-                "| Metric | " + baseline_label + " list | ZF-01 list | ZF-01 grid | Grid vs baseline |"
+                "| Metric | " + baseline_label + " list | current list | current grid | Grid vs baseline |"
             )
             lines.append("|---|---:|---:|---:|---:|")
             metrics = [
@@ -383,7 +383,7 @@ def markdown(
                 lines.append(
                     f"| {title} | {fmt(base_v)} | {fmt(list_v)} | {fmt(grid_v)} | {delta} |"
                 )
-    lines.append("\n## Target comparison (ZF-01 / charter provisional targets)\n")
+    lines.append("\n## Target comparison (ZF-04 / charter provisional targets)\n")
     lines.append("| Target | Provisional goal | Measured | Disposition |")
     lines.append("|---|---|---|---|")
     rows = []

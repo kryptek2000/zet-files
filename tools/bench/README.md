@@ -1,4 +1,4 @@
-# ZF-00B benchmark harness
+# ZF-00B / ZF-01..04 benchmark harness
 
 `run_benchmarks.py` generates disposable directories with 1 000, 10 000 and
 100 000 empty files (plus a `sub/` directory with 100 files for the nested
@@ -39,3 +39,28 @@ on the owner's Hyprland workspace). It never modifies browsed files: fixtures
 are disposable `.txt`/`.md` files created and removed by the script. Page
 cache is not dropped (root required), so run 0 is labelled `first-run`, not
 true cold cache.
+
+## ZF-04 preview / thumbnail / Instant Navigator benchmark
+
+`bench_zf04.py` creates a disposable fixture (`preview/`, `thumbs/`, `search/`),
+runs the release binary with `--benchmark-zf04-json <out> <fixture>` using the
+production `PreviewClient`, `ThumbnailClient` and `NavigatorClient` workers,
+isolated config/state/Trash/cache, and writes `raw.json`, `summary.json` and
+`SUMMARY.md`. It measures:
+
+- isolated Lens preview worker latency per supported type (images, SVG, source,
+  Markdown, text, PDF, WAV, optional video) over repeated requests;
+- lazy thumbnail cold generation and warm metadata-keyed disk-cache hits for
+  images/PDF/video plus cache file count/bytes;
+- bounded Instant Navigator fuzzy filename and scoped content search over a
+  nested fixture with hidden/excluded noise (time to first batch/progress,
+  total, results, scanned entries/bytes, truncation).
+
+```bash
+cargo build --release --locked
+python3 tools/bench/bench_zf04.py --binary target/release/zet-files \
+  --out docs/evidence/zf04/benchmarks/preview-search
+```
+
+It is headless (no compositor/GPU claim) and does not drop the kernel page
+cache; raw run values are retained without smoothing.
