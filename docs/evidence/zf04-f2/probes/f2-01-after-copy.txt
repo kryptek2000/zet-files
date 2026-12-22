@@ -1,0 +1,37 @@
+[frame] name='ZET Files — Left' description='/tmp/zet-zf04-f2-live-7ppjkp86/fixture/Left' actions=[] states=active,enabled,sensitive,showing,visible
+  [tool bar] name='Navigation' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Back' actions=[] states=showing,visible
+    [button] name='Forward' actions=[] states=showing,visible
+    [button] name='Up' actions=['click'] states=enabled,sensitive,showing,visible
+    [toggle button] name='Search this folder' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Show places rail' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Show inspector' actions=['click'] states=enabled,sensitive,showing,visible
+    [toggle button] name='List view' actions=['click'] states=enabled,pressed,sensitive,showing,visible
+    [toggle button] name='Grid view' actions=['click'] states=enabled,sensitive,showing,visible
+    [toggle button] name='Show hidden files' description='0 hidden entries in this folder' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Go to Root' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Current location: Left' actions=[] states=enabled,selectable,selected,sensitive,showing,visible
+    [button] name='Edit folder path' description='/tmp/zet-zf04-f2-live-7ppjkp86/fixture/Left' actions=['click'] states=enabled,sensitive,showing,visible
+  [page tab list] name='Tabs' actions=[] states=enabled,horizontal,sensitive,showing,visible
+    [page tab] name='Tab 1: Left' description='/tmp/zet-zf04-f2-live-7ppjkp86/fixture/Left (active tab)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible
+    [button] name='Close tab 1' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='New tab' actions=['click'] states=enabled,sensitive,showing,visible
+  [list box] name='Files in /tmp/zet-zf04-f2-live-7ppjkp86/fixture/Left — 3 items' actions=[] states=enabled,sensitive,showing,vertical,visible
+    [list item] name='copy-me.txt' description='Text document, 20 bytes, modified Dec 22 2026, 12:49, permissions rw-r--r-- (644); primary selection' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible
+    [list item] name='keep.txt' description='Text document, 20 bytes, modified Dec 22 2026, 12:49, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='move-me.txt' description='Text document, 20 bytes, modified Dec 22 2026, 12:49, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+  [status bar] name='3 items · 1 selected' actions=[] states=enabled,sensitive,showing,visible
+  [button] name='Operations' actions=['click'] states=enabled,sensitive,showing,visible
+  [panel] name='ZET Commander — Left pane active' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Left pane (active)' description='/tmp/zet-zf04-f2-live-7ppjkp86/fixture/Left; 3 entries' actions=[] states=enabled,selectable,selected,sensitive,showing,visible
+    [button] name='Right pane' description='/tmp/zet-zf04-f2-live-7ppjkp86/fixture; 3 entries' actions=['click'] states=enabled,sensitive,showing,visible
+    [slider] name='Commander divider' description='Adjustable pane split at 50%' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Copy selection to right pane' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Move selection to right pane' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='Left' description='Folder, not applicable, modified Dec 22 2026, 12:49, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='Lens' description='Folder, not applicable, modified Dec 22 2026, 12:49, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='copy-me.txt' description='Text document, 20 bytes, modified Dec 22 2026, 12:49, permissions rw-r--r-- (644)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible
+  [panel] name='Operations center' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Close operations center' actions=['click'] states=enabled,focusable,focused,sensitive,showing,visible
+    [label] name='' actions=[] states=enabled,sensitive,showing,visible
+  [status bar] name='Copy: 1 done, 0 skipped, 0 failed (20 bytes)' actions=[] states=enabled,sensitive,showing,visible

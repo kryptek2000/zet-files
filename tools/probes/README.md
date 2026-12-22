@@ -51,3 +51,10 @@ are never shipped in the application binary and are not run by headless CI.
   probe: exercises the release preview/thumbnail workers under Landlock with
   ffmpeg concat sibling/symlink/absolute/file-URL external references, selected
   normal video/PDF decoding, and fail-closed invalid-workspace notices.
+
+- `zf04_f2_live_probe.py [--binary ...] [--out docs/evidence/zf04-f2]` — live
+  native Hyprland verification for ZF-04-F2 using disposable fixtures,
+  isolated config/state/Trash/cache, real AT-SPI actions, `wtype` keyboard and
+  `tools/zf-pointer` wheel events: verifies Commander copy/move pane refresh
+  and ZET Lens scroll direction, boundaries, explorer non-scroll, modal wheel
+  isolation and system scroll preference recording.

@@ -1865,6 +1865,23 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         {
             desc.push_str(&format!("; page {page} of {page_count}"));
         }
+        if let Some(PreviewData::Text { lines, .. }) = &state.lens.data
+            && !lines.is_empty()
+        {
+            let inner_h = (lens_layout.content.h - 16.0).max(0.0);
+            let visible = (((inner_h - 22.0).max(17.0) / 17.0).floor() as usize).max(1);
+            let start = state.lens.scroll.min(lines.len().saturating_sub(1));
+            let end = (start + visible).min(lines.len());
+            desc.push_str(&format!("; lines {}-{} of {}", start + 1, end, lines.len()));
+        } else if let Some(PreviewData::Markdown { blocks, .. }) = &state.lens.data
+            && !blocks.is_empty()
+        {
+            desc.push_str(&format!(
+                "; scroll {} of {} blocks",
+                state.lens.scroll.min(state.lens.max_scroll(1)),
+                blocks.len()
+            ));
+        }
         panel.set_description(desc);
         panel.set_bounds(scaled(lens_layout.rect, scale));
         panel.set_children(children);

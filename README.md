@@ -26,7 +26,12 @@ Implemented in ZF-04:
   (28–72%) and both pane tabs in `session.json`, plus `Copy →` / `Move →`
   (`Alt+C` / `Alt+M`) that submit explicit captured source/destination targets
   through the authoritative ZF-02 operation engine with normal conflicts,
-  progress, cancellation, journal receipts and revalidation.
+  progress, cancellation, journal receipts and revalidation. Affected panes
+  refresh automatically after copy/move receipts (including partial successes/
+  failures and both panes displaying the same directory) against actual
+  filesystem state, preserving active focus, navigation history, view mode,
+  scroll position and unaffected selections, with stale scan generations
+  rejected.
 - **Read-only ZET Lens previews** (`Space` opens/closes; `+`/`-` zoom;
   `PageUp`/`PageDown` browse PDF pages): real decoded images (PNG/JPEG/GIF/
   WebP/BMP/ICO/PNM/SVG), syntax-highlighted source/text with line numbers,
@@ -40,9 +45,13 @@ Implemented in ZF-04:
   read/execute trusted runtime resources, writable private 0700 workspace only;
   inherited by all optional decoder children; fail closed with an honest
   unsupported notice if isolation cannot be established), bounded
-  output/timeout, cancellation and stale-result rejection. No scripts, HTML,
-  external resources or network are executed/loaded; malformed, oversized,
-  symlink and unsupported inputs report honest errors/notices.
+  output/timeout, cancellation and stale-result rejection. Mouse-wheel and
+  high-resolution touchpad scrolling use the same normalized direction and
+  accumulation as the main explorer, clamp at Lens preview boundaries, and
+  consume wheel input over Lens/modals without scrolling the explorer
+  underneath. No scripts, HTML, external resources or network are
+  executed/loaded; malformed, oversized, symlink and unsupported inputs report
+  honest errors/notices.
 - **Lazy real thumbnails**: only visible grid cards request real image, PDF
   page and video-poster thumbnails through a bounded `--thumbnail-worker`;
   metadata/identity-keyed cache (raw path + device/inode/size/mtime/ctime/mode

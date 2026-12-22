@@ -637,11 +637,14 @@ impl DirState {
         let selection = std::mem::take(&mut self.selection);
         let primary = self.primary.take();
         let anchor = self.anchor.take();
-        self.pending_selection = if selection.is_empty() {
-            None
-        } else {
-            Some((selection, primary, anchor))
-        };
+        if !selection.is_empty() {
+            self.pending_selection = Some((selection, primary, anchor));
+        }
+        // Preserve the scroll position across the refresh scan and restore it
+        // when the newer generation completes (clamped later to the new row
+        // count by the UI).
+        let prior_scroll = self.pending_scroll_row.unwrap_or(self.scroll_row);
+        self.pending_scroll_row = Some(prior_scroll);
         self.primary_pos = None;
         self.anchor_pos = None;
         self.selection_summary = SelectionSummary::default();
@@ -676,6 +679,7 @@ impl DirState {
             self.anchor_pos = None;
             self.selection_summary = SelectionSummary::default();
             self.pending_selection = None;
+            self.pending_scroll_row = None;
             self.scroll_row = 0;
             self.content_revision = self.content_revision.wrapping_add(1);
             return true;
@@ -688,7 +692,20 @@ impl DirState {
         if let Some(pending) = self.pending_select.take()
             && let Some(pos) = self.visible_pos_of_name(&pending)
         {
-            self.select_single(Some(pos));
+            if self.selection.is_empty() {
+                self.select_single(Some(pos));
+            } else {
+                // Preserve unaffected selections and make the operation target
+                // the primary selected entry.
+                self.selection.insert(pending.clone());
+                self.primary = Some(pending.clone());
+                self.primary_pos = Some(pos);
+                if self.anchor.is_none() {
+                    self.anchor = Some(pending);
+                    self.anchor_pos = Some(pos);
+                }
+                self.recompute_summary();
+            }
         }
         if let Some(scroll) = self.pending_scroll_row.take() {
             self.scroll_row = scroll;
@@ -1716,6 +1733,80 @@ impl LensState {
     }
 }
 
+/// Shared wheel normalization/accumulation used by both the main explorer and
+/// ZET Lens. Winit/Wayland delivers the system/compositor-adjusted delta:
+/// positive `dy` means scroll up/away, negative `dy` means scroll down/toward.
+/// Returning a non-zero row/unit delta consumes accumulated high-resolution
+/// touchpad/pixel motion in the same direction as line wheel events.
+pub fn wheel_scroll_units(accum: &mut f32, dy: f32) -> isize {
+    if dy == 0.0 || !dy.is_finite() {
+        return 0;
+    }
+    *accum += -dy * 3.0;
+    let whole = accum.trunc();
+    if whole.abs() >= 1.0 {
+        *accum -= whole;
+        whole as isize
+    } else {
+        0
+    }
+}
+
+impl LensState {
+    /// Maximum bounded scroll offset (in row/unit steps) for the current
+    /// text-like preview and visible line count.
+    pub fn max_scroll(&self, visible_lines: usize) -> usize {
+        match &self.data {
+            Some(PreviewData::Text { lines, .. }) => {
+                lines.len().saturating_sub(visible_lines.max(1))
+            }
+            Some(PreviewData::Markdown { blocks, .. }) => blocks.len().saturating_sub(1),
+            _ => 0,
+        }
+    }
+
+    /// Apply a row/unit scroll delta clamped to the current preview bounds.
+    pub fn scroll_by_rows(&mut self, delta: isize, visible_lines: usize) -> bool {
+        let max = self.max_scroll(visible_lines);
+        let next = (self.scroll as isize)
+            .saturating_add(delta)
+            .clamp(0, max as isize) as usize;
+        if next == self.scroll {
+            false
+        } else {
+            self.scroll = next;
+            true
+        }
+    }
+
+    /// Apply a normalized wheel/pixel delta using the same direction and
+    /// accumulation as the main explorer, clamped to Lens scroll bounds.
+    pub fn apply_wheel_scroll(&mut self, dy: f32, accum: &mut f32, visible_lines: usize) -> bool {
+        let units = wheel_scroll_units(accum, dy);
+        if units == 0 {
+            false
+        } else {
+            self.scroll_by_rows(units, visible_lines)
+        }
+    }
+
+    /// Wheel-up zooms image/PDF previews in, wheel-down zooms out, clamped to
+    /// the same 0.25–8x bounds as keyboard +/-.
+    pub fn apply_wheel_zoom(&mut self, dy: f32) -> bool {
+        if dy == 0.0 || !dy.is_finite() {
+            return false;
+        }
+        let factor = if dy > 0.0 { 1.12 } else { 1.0 / 1.12 };
+        let zoom = (self.zoom * factor).clamp(0.25, 8.0);
+        if (zoom - self.zoom).abs() < f32::EPSILON {
+            false
+        } else {
+            self.zoom = zoom;
+            true
+        }
+    }
+}
+
 impl NavigatorUi {
     /// Apply one incremental worker event, rejecting stale request ids.
     pub fn apply_event(&mut self, event: NavigatorEvent) -> bool {
@@ -1947,6 +2038,123 @@ pub struct AppState {
     /// Monotonic scan generation across all tabs.
     next_generation: u64,
     menu_revision_seq: u64,
+}
+
+/// Which Commander/explorer pane is affected by an operation receipt.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneRefreshPlan {
+    pub active: bool,
+    pub inactive: bool,
+    pub active_select: Option<OsString>,
+    pub inactive_select: Option<OsString>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanDestination {
+    Active,
+    Inactive,
+}
+
+impl AppState {
+    /// Map an operation receipt (including partial successes/failures) to the
+    /// panes whose directory listings must be refreshed against actual
+    /// filesystem state. Parent matching uses raw paths; both panes are marked
+    /// when they display the same directory.
+    pub fn receipt_refresh_plan(&self, receipt: &OperationReceipt) -> PaneRefreshPlan {
+        use crate::ops::OperationKind;
+        let active_path = self.dir.path.as_path();
+        let inactive_path = self
+            .commander
+            .initialized
+            .then_some(self.commander.inactive.dir.path.as_path());
+        let mut plan = PaneRefreshPlan::default();
+        let select_kind = matches!(
+            receipt.kind,
+            OperationKind::CreateFile
+                | OperationKind::CreateFolder
+                | OperationKind::Rename
+                | OperationKind::Copy
+                | OperationKind::Move
+                | OperationKind::Restore
+        );
+        for item in &receipt.items {
+            let source_parent = item.source.parent();
+            let target_parent = item.target.as_deref().and_then(Path::parent);
+            for parent in [source_parent, target_parent].into_iter().flatten() {
+                if parent == active_path {
+                    plan.active = true;
+                }
+                if inactive_path == Some(parent) {
+                    plan.inactive = true;
+                }
+            }
+            if item.outcome.is_success()
+                && select_kind
+                && let Some(target) = &item.target
+                && let Some(name) = target.file_name()
+            {
+                if target.parent() == Some(active_path) && plan.active_select.is_none() {
+                    plan.active_select = Some(name.to_os_string());
+                }
+                if inactive_path == target.parent() && plan.inactive_select.is_none() {
+                    plan.inactive_select = Some(name.to_os_string());
+                }
+            }
+        }
+        plan
+    }
+
+    /// Resolve which pane (if any) owns a generation-tagged scan message.
+    /// Stale generations return None so asynchronous results can never
+    /// overwrite newer directory state after a refresh or navigation.
+    pub fn scan_destination(&self, generation: u64) -> Option<ScanDestination> {
+        if generation == 0 {
+            return None;
+        }
+        if self.dir.generation == generation {
+            return Some(ScanDestination::Active);
+        }
+        if self.commander.initialized && self.commander.inactive.dir.generation == generation {
+            return Some(ScanDestination::Inactive);
+        }
+        None
+    }
+
+    /// Begin a generation-tagged active-pane refresh, preserving selection and
+    /// scroll through `DirState::begin_refresh`.
+    pub fn begin_active_refresh(&mut self) -> (u64, PathBuf, SortSpec) {
+        let generation = self.next_generation();
+        self.dir.generation = generation;
+        self.dir.begin_refresh();
+        (generation, self.dir.path.clone(), self.dir.sort)
+    }
+
+    /// Begin a generation-tagged inactive Commander pane refresh without
+    /// disturbing the active pane, history, view mode or search state.
+    pub fn begin_inactive_refresh(&mut self) -> Option<(u64, PathBuf, SortSpec)> {
+        if !self.commander.initialized {
+            return None;
+        }
+        let generation = self.next_generation();
+        let inactive = &mut self.commander.inactive;
+        inactive.dir.generation = generation;
+        inactive.dir.begin_refresh();
+        Some((generation, inactive.dir.path.clone(), inactive.dir.sort))
+    }
+
+    /// True when a modal owns pointer/wheel input and the underlying explorer
+    /// must not scroll (Lens is handled separately because its docked/overlay
+    /// surface consumes wheel events whenever the pointer is over it).
+    pub fn modal_blocks_wheel(&self) -> bool {
+        self.palette.is_some()
+            || self.navigator.is_some()
+            || self.dialog.is_some()
+            || self.conflict.is_some()
+            || self.open_with.is_some()
+            || self.properties.is_some()
+            || self.archive_browser.is_some()
+            || self.menu.is_some()
+    }
 }
 
 impl AppState {

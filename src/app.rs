@@ -59,9 +59,10 @@ use crate::session;
 use crate::state::{
     AppState, ArchiveUi, ConflictUi, ContextMenuState, DialogKind, DialogState, DirState,
     DirStatus, FileClipboard, FocusRegion, MIN_WINDOW_H, MIN_WINDOW_W, MenuAction, MenuTarget,
-    OpenWithUi, PaneSide, PathEdit, PendingDrag, PropertiesUi, RailEntry, SearchUiState, Target,
-    ViewMode, build_menu_items, is_trash_path, move_primary, rail_entries, rail_entry_row_top,
-    rail_row_height, rail_rows, scroll_units, trash_view_path,
+    OpenWithUi, PaneSide, PathEdit, PendingDrag, PropertiesUi, RailEntry, ScanDestination,
+    SearchUiState, Target, ViewMode, build_menu_items, is_trash_path, move_primary, rail_entries,
+    rail_entry_row_top, rail_row_height, rail_rows, scroll_units, trash_view_path,
+    wheel_scroll_units,
 };
 use crate::text::TextEngine;
 use crate::theme::load_current_theme;
@@ -321,6 +322,7 @@ pub struct App {
     pointer_down: bool,
     scroll_drag: bool,
     scroll_accum: f32,
+    lens_scroll_accum: f32,
     last_click: Option<(Instant, Target)>,
     // Clipboard / drag-and-drop.
     dnd_fetch: Option<DndFetch>,
@@ -539,6 +541,7 @@ impl App {
             pointer_down: false,
             scroll_drag: false,
             scroll_accum: 0.0,
+            lens_scroll_accum: 0.0,
             last_click: None,
             dnd_fetch: None,
             dnd_active_id: None,
@@ -1443,6 +1446,7 @@ impl App {
             stale_results: self.state.lens.stale_results,
         };
         self.state.menu = None;
+        self.lens_scroll_accum = 0.0;
         if let Err(err) = self.preview_client.request(id, path, page.max(1)) {
             self.state.lens.loading = false;
             self.state.lens.error = Some(err.clone());
@@ -1464,6 +1468,7 @@ impl App {
             self.state.lens.path = None;
             self.state.lens.data = None;
             self.state.lens.error = None;
+            self.lens_scroll_accum = 0.0;
             self.state.bump_ui_revision();
             self.mark_dirty();
         }
@@ -1491,6 +1496,7 @@ impl App {
         self.state.lens.page = page;
         self.state.lens.loading = true;
         self.state.lens.error = None;
+        self.lens_scroll_accum = 0.0;
         if let Err(err) = self.preview_client.request(id, path, page) {
             self.state.lens.loading = false;
             self.state.lens.error = Some(err);
@@ -2222,11 +2228,7 @@ impl App {
             self.request_trash_list();
             return;
         }
-        let generation = self.state.next_generation();
-        self.state.dir.generation = generation;
-        self.state.dir.begin_refresh();
-        let path = self.state.dir.path.clone();
-        let sort = self.state.dir.sort;
+        let (generation, path, sort) = self.state.begin_active_refresh();
         let now = Instant::now();
         self.state.menu = None;
         self.state.path_edit = None;
@@ -2238,6 +2240,18 @@ impl App {
         self.scan_outcome_failed = false;
         self.reset_thumbnail_navigation_state();
         self.request_scan_active(generation, path, sort);
+        self.mark_dirty();
+    }
+
+    /// Refresh the inactive Commander pane with a fresh generation while
+    /// preserving its navigation history, view mode, sort, selection and
+    /// scroll position. Uses the inactive pane's scan client; the active pane
+    /// and its benchmark/thumbnail/scan state are untouched.
+    fn refresh_inactive_pane(&mut self) {
+        let Some((generation, path, sort)) = self.state.begin_inactive_refresh() else {
+            return;
+        };
+        self.request_scan_inactive(generation, path, sort);
         self.mark_dirty();
     }
 
@@ -3024,39 +3038,22 @@ impl App {
             }
             return;
         }
-        let current = self.state.dir.path.clone();
-        let mut affected = false;
-        let mut select_name: Option<OsString> = None;
-        for item in &receipt.items {
-            let src_parent = item.source.parent();
-            let tgt_parent = item.target.as_ref().and_then(|p| p.parent());
-            if src_parent == Some(current.as_path()) || tgt_parent == Some(current.as_path()) {
-                affected = true;
-            }
-            if item.outcome.is_success()
-                && select_name.is_none()
-                && matches!(
-                    receipt.kind,
-                    OperationKind::CreateFile
-                        | OperationKind::CreateFolder
-                        | OperationKind::Rename
-                        | OperationKind::Copy
-                        | OperationKind::Move
-                        | OperationKind::Restore
-                )
-                && let Some(target) = &item.target
-                && target.parent() == Some(current.as_path())
-                && receipt.kind != OperationKind::Trash
-            {
-                select_name = target.file_name().map(OsString::from);
-            }
-        }
-        if affected {
-            if let Some(name) = select_name {
+        let plan = self.state.receipt_refresh_plan(receipt);
+        if plan.active {
+            if let Some(name) = plan.active_select {
                 self.state.dir.pending_select = Some(name);
             }
             self.refresh_dir_only();
         }
+        if plan.inactive {
+            if let Some(name) = plan.inactive_select {
+                self.state.commander.inactive.dir.pending_select = Some(name);
+            }
+            self.refresh_inactive_pane();
+        }
+        // Partial successes and failures both refresh affected panes against
+        // actual filesystem state; unaffected selections are re-intersected by
+        // DirState::complete and unaffected panes are not rescanned.
         // Deleting into Trash from another folder still changes Trash contents;
         // the Trash view re-lists when entered/refreshed.
     }
@@ -3556,6 +3553,7 @@ impl App {
                     result,
                 } => {
                     if self.state.lens.accept_result(request_id, &path, result) {
+                        self.lens_scroll_accum = 0.0;
                         changed = true;
                     }
                 }
@@ -3845,30 +3843,30 @@ impl App {
     fn handle_scan_message(&mut self, event_loop: &dyn ActiveEventLoop, message: ScanMessage) {
         match message {
             ScanMessage::DirMeta { generation, meta } => {
-                if generation != self.state.dir.generation {
-                    if self.state.commander.initialized
-                        && self.state.commander.inactive.dir.generation == generation
-                    {
+                match self.state.scan_destination(generation) {
+                    Some(ScanDestination::Active) => {
+                        self.state.dir.dir_meta = meta;
+                        self.frame_dirty = true;
+                    }
+                    Some(ScanDestination::Inactive) => {
                         self.state.commander.inactive.dir.dir_meta = meta;
                         self.frame_dirty = true;
                     }
-                    return;
+                    None => {}
                 }
-                self.state.dir.dir_meta = meta;
-                self.frame_dirty = true;
             }
             ScanMessage::Batch {
                 generation,
                 entries,
             } => {
-                if generation != self.state.dir.generation {
-                    if self.state.commander.initialized
-                        && self.state.commander.inactive.dir.generation == generation
-                    {
+                match self.state.scan_destination(generation) {
+                    Some(ScanDestination::Active) => {}
+                    Some(ScanDestination::Inactive) => {
                         self.state.commander.inactive.dir.append_entries(entries);
                         self.frame_dirty = true;
+                        return;
                     }
-                    return;
+                    None => return,
                 }
                 let now = Instant::now();
                 if self.first_batch_at.is_none() {
@@ -3911,14 +3909,14 @@ impl App {
                 sort: _,
                 order,
             } => {
-                if generation != self.state.dir.generation {
-                    if self.state.commander.initialized
-                        && self.state.commander.inactive.dir.generation == generation
-                    {
+                match self.state.scan_destination(generation) {
+                    Some(ScanDestination::Active) => {}
+                    Some(ScanDestination::Inactive) => {
                         self.state.commander.inactive.dir.apply_order(order);
                         self.frame_dirty = true;
+                        return;
                     }
-                    return;
+                    None => return,
                 }
                 // Responses arrive in request order and the worker updates its
                 // retained keys after each one; applying every response for
@@ -3932,14 +3930,14 @@ impl App {
                 generation,
                 outcome,
             } => {
-                if generation != self.state.dir.generation {
-                    if self.state.commander.initialized
-                        && self.state.commander.inactive.dir.generation == generation
-                    {
+                match self.state.scan_destination(generation) {
+                    Some(ScanDestination::Active) => {}
+                    Some(ScanDestination::Inactive) => {
                         self.state.commander.inactive.dir.complete(outcome);
                         self.frame_dirty = true;
+                        return;
                     }
-                    return;
+                    None => return,
                 }
                 let now = Instant::now();
                 self.complete_at = Some(now);
@@ -4801,7 +4799,12 @@ impl App {
             _ => (0.0, 0.0),
         };
         let _ = dx;
-        if dy == 0.0 {
+        if dy == 0.0 || !dy.is_finite() {
+            return;
+        }
+        // Dialog/menu/palette/Navigator modals consume wheel input so the
+        // explorer underneath cannot scroll.
+        if self.state.modal_blocks_wheel() {
             return;
         }
         let (px, py) = self.state.pointer;
@@ -4811,18 +4814,29 @@ impl App {
         {
             match &self.state.lens.data {
                 Some(PreviewData::Image { .. }) | Some(PreviewData::Pdf { .. }) => {
-                    let factor = if dy < 0.0 { 1.12 } else { 1.0 / 1.12 };
-                    let zoom = (self.state.lens.zoom * factor).clamp(0.25, 8.0);
-                    self.state.lens.zoom = zoom;
+                    if self.state.lens.apply_wheel_zoom(dy) {
+                        self.mark_dirty();
+                    }
                 }
                 Some(PreviewData::Text { .. }) | Some(PreviewData::Markdown { .. }) => {
-                    let step = if dy < 0.0 { -3.0 } else { 3.0 };
-                    let next = (self.state.lens.scroll as isize + step as isize).max(0) as usize;
-                    self.state.lens.scroll = next;
+                    // Match the explorer's normalized wheel direction and
+                    // touchpad pixel accumulation, with bounds clamped to the
+                    // preview content.
+                    let inner_h = (lens.content.h - 16.0).max(0.0);
+                    let visible_lines =
+                        (((inner_h - 22.0).max(17.0) / 17.0).floor() as usize).max(1);
+                    if self.state.lens.apply_wheel_scroll(
+                        dy,
+                        &mut self.lens_scroll_accum,
+                        visible_lines,
+                    ) {
+                        self.mark_dirty();
+                    }
                 }
                 _ => {}
             }
-            self.mark_dirty();
+            // Lens consumes scroll events over its surface even at scroll/zoom
+            // boundaries; the explorer underneath never scrolls.
             return;
         }
         if let Some(area) = self.layout.rail_area
@@ -4835,14 +4849,12 @@ impl App {
             self.mark_dirty();
             return;
         }
-        self.scroll_accum += -dy * 3.0;
-        let whole = self.scroll_accum.trunc();
-        if whole.abs() >= 1.0 {
-            self.scroll_accum -= whole;
+        let whole = wheel_scroll_units(&mut self.scroll_accum, dy);
+        if whole != 0 {
             let view = self.state.view;
             let cols = self.view_columns();
             let visible = self.layout.visible_rows.max(1);
-            scroll_units(&mut self.state.dir, whole as isize, view, cols, visible);
+            scroll_units(&mut self.state.dir, whole, view, cols, visible);
             self.mark_dirty();
         }
     }
