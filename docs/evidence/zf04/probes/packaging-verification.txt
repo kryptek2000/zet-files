@@ -1,0 +1,31 @@
+== validate desktop entry ==
+desktop-file-validate: ok
+== build source tarball in disposable staging ==
+== makepkg in disposable directory ==
+package: zet-files-0.1.0-1-x86_64.pkg.tar.zst
+source_tarball_sha256: f70d1a695a5f23e709355f44db337b9c1689ddb8e89aece6598ffac9300ab888
+package_sha256: bd946103f6b60d39d8c3cce58713b2d3469247b1b6998fd1c9dce782999fa31f
+packaged_binary_sha256: a12bef1c6681f85cbe8997a30d5b70d1b984d14b7657806ede756bf736824563
+.BUILDINFO
+.MTREE
+.PKGINFO
+usr/
+usr/bin/
+usr/bin/zet-files
+usr/share/
+usr/share/applications/
+usr/share/applications/org.zetfiles.ZetFiles.desktop
+usr/share/doc/
+usr/share/doc/zet-files/
+usr/share/doc/zet-files/DESKTOP-INTEGRATION.md
+usr/share/doc/zet-files/README.md
+usr/share/icons/
+usr/share/icons/hicolor/
+usr/share/icons/hicolor/scalable/
+usr/share/icons/hicolor/scalable/apps/
+usr/share/icons/hicolor/scalable/apps/org.zetfiles.ZetFiles.svg
+== isolated extract/install view (no system changes) ==
+zet-files 0.1.0
+isolated package binary/theme smoke: ok
+rollback: extracting into disposable root only; removing /home/bandit/Projects/zet-files/target/zf04-packaging.yiiknw on exit
+rollback/removal verified: ok
