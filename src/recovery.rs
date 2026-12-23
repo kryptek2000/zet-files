@@ -8,14 +8,20 @@
 //! revalidates identities again immediately before mutation.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::{self, JoinHandle};
 
-use crate::ops::{OperationKind, OperationReceipt, ReceiptItem, RecoveryFingerprint};
+use crate::ops::preconditions::{
+    RecoveryActionKind, RecoveryDestinationCondition, RecoveryItemPrecondition,
+    RecoveryPreconditions, VerifiedPath, capture_directory_identity,
+};
+use crate::ops::{
+    DestinationCondition, OperationKind, OperationReceipt, ReceiptItem, RecoveryFingerprint,
+};
 
 pub const COMMAND_QUEUE_CAPACITY: usize = 4;
 pub const RESULT_QUEUE_CAPACITY: usize = 16;
@@ -71,6 +77,28 @@ pub struct RecoveryProposal {
     pub summary: String,
     pub reason: Option<String>,
     pub items: Vec<RecoveryItemStatus>,
+    /// Typed authorization bound to the original journal receipt and the
+    /// verified target/content/destination state. Required by the engine.
+    pub precondition: Option<RecoveryPreconditions>,
+}
+
+impl RecoveryProposal {
+    /// Actual direction of the proposed reversal for one receipt item:
+    /// `(from, Some(to))` for rename/move/batch reversal, or
+    /// `(copied_target, None)` when the action is Trash of a verified copy.
+    pub fn reversal_direction(&self, item: &RecoveryItemStatus) -> (PathBuf, Option<PathBuf>) {
+        match self.kind {
+            OperationKind::Rename | OperationKind::Move | OperationKind::BatchRename => (
+                item.target.clone().unwrap_or_else(|| item.source.clone()),
+                Some(item.source.clone()),
+            ),
+            OperationKind::Copy => (
+                item.target.clone().unwrap_or_else(|| item.source.clone()),
+                None,
+            ),
+            _ => (item.source.clone(), item.target.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -226,45 +254,6 @@ fn fingerprint_matches(
     Ok(current.is_some_and(|cur| expected.matches(&cur)))
 }
 
-fn bytes_equal_bounded(
-    left: &Path,
-    right: &Path,
-    budget: &mut u64,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<bool, String> {
-    let mut a = fs::File::open(left).map_err(|e| format!("source open failed: {e}"))?;
-    let mut b = fs::File::open(right).map_err(|e| format!("target open failed: {e}"))?;
-    let mut ba = vec![0u8; 256 * 1024];
-    let mut bb = vec![0u8; 256 * 1024];
-    loop {
-        if cancelled() {
-            return Err("cancelled".to_string());
-        }
-        let ra = read_chunk(&mut a, &mut ba)?;
-        let rb = read_chunk(&mut b, &mut bb)?;
-        if ra != rb || ba[..ra] != bb[..rb] {
-            return Ok(false);
-        }
-        if ra == 0 {
-            return Ok(true);
-        }
-        if *budget < ra as u64 {
-            return Err("content verification byte limit exceeded".to_string());
-        }
-        *budget -= ra as u64;
-    }
-}
-
-fn read_chunk(file: &mut fs::File, buf: &mut [u8]) -> Result<usize, String> {
-    loop {
-        match file.read(buf) {
-            Ok(n) => return Ok(n),
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(format!("read failed: {err}")),
-        }
-    }
-}
-
 /// Verify that two files or directory trees have identical content. Symlinks
 /// are compared as links (never followed), and traversal is bounded.
 pub fn verify_content_equality(
@@ -273,69 +262,7 @@ pub fn verify_content_equality(
     budget: &mut u64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    let mut stack = vec![(source.to_path_buf(), target.to_path_buf())];
-    let mut entries = 0usize;
-    while let Some((s, t)) = stack.pop() {
-        if cancelled() {
-            return Err("cancelled".to_string());
-        }
-        entries += 1;
-        if entries > MAX_RECOVERY_TREE_ENTRIES {
-            return Err("content verification entry limit exceeded".to_string());
-        }
-        let sm = fs::symlink_metadata(&s).map_err(|e| format!("source unavailable: {e}"))?;
-        let tm = fs::symlink_metadata(&t).map_err(|e| format!("target unavailable: {e}"))?;
-        let sf = sm.file_type();
-        let tf = tm.file_type();
-        if sf.is_symlink() || tf.is_symlink() {
-            if !sf.is_symlink() || !tf.is_symlink() {
-                return Err("type differs (symlink vs non-symlink)".to_string());
-            }
-            let sl = fs::read_link(&s).map_err(|e| format!("source link unreadable: {e}"))?;
-            let tl = fs::read_link(&t).map_err(|e| format!("target link unreadable: {e}"))?;
-            if sl != tl {
-                return Err("symlink targets differ".to_string());
-            }
-            continue;
-        }
-        if sf.is_dir() || tf.is_dir() {
-            if !sf.is_dir() || !tf.is_dir() {
-                return Err("type differs (directory vs file)".to_string());
-            }
-            let mut sn: Vec<_> = fs::read_dir(&s)
-                .map_err(|e| format!("source folder unreadable: {e}"))?
-                .filter_map(Result::ok)
-                .map(|e| e.file_name())
-                .collect();
-            let mut tn: Vec<_> = fs::read_dir(&t)
-                .map_err(|e| format!("target folder unreadable: {e}"))?
-                .filter_map(Result::ok)
-                .map(|e| e.file_name())
-                .collect();
-            sn.sort();
-            tn.sort();
-            if sn != tn {
-                return Err("directory entries differ".to_string());
-            }
-            for name in sn {
-                stack.push((s.join(&name), t.join(&name)));
-            }
-            continue;
-        }
-        if sf.is_file() && tf.is_file() {
-            if sm.len() != tm.len() {
-                return Err("file sizes differ".to_string());
-            }
-            if !bytes_equal_bounded(&s, &t, budget, cancelled)? {
-                return Err("file bytes differ".to_string());
-            }
-            continue;
-        }
-        if sf.is_file() != tf.is_file() {
-            return Err("file types differ".to_string());
-        }
-    }
-    Ok(())
+    crate::ops::preconditions::verify_paths_content_equal(source, target, budget, cancelled)
 }
 
 fn plan_recovery(
@@ -371,8 +298,13 @@ fn plan_recovery(
         if success_items.is_empty() {
             continue;
         }
+        let success_targets: std::collections::HashSet<PathBuf> = success_items
+            .iter()
+            .filter_map(|item| item.target.clone())
+            .collect();
         let mut item_statuses = Vec::new();
         let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut pre_items: Vec<RecoveryItemPrecondition> = Vec::new();
         let mut reason: Option<String> = None;
         let mut already_reversed = false;
         let mut budget = request.max_verify_bytes.min(MAX_RECOVERY_VERIFY_BYTES);
@@ -425,32 +357,46 @@ fn plan_recovery(
                     }
                 }
             }
+            let mut target_verified: Option<VerifiedPath> = None;
+            let mut retained_original: Option<VerifiedPath> = None;
+            let mut destination_parent: Option<RecoveryFingerprint> = None;
             if verified {
                 match receipt.kind {
                     OperationKind::Rename | OperationKind::Move | OperationKind::BatchRename => {
-                        if let Err(err) = path_absent(&item.source) {
+                        let occupied_by_batch_target = receipt.kind == OperationKind::BatchRename
+                            && item.source != target
+                            && success_targets.contains(&item.source);
+                        let destination_check = if occupied_by_batch_target {
+                            Ok(())
+                        } else {
+                            path_absent(&item.source)
+                        };
+                        if let Err(err) = destination_check {
                             verified = false;
                             detail = err;
                         } else if let Some(parent) = item.source.parent() {
-                            match fs::symlink_metadata(parent) {
-                                Ok(m) if m.file_type().is_dir() => {
-                                    if receipt.kind == OperationKind::Move
-                                        && item.source.file_name() != target.file_name()
-                                    {
-                                        verified = false;
-                                        detail = "move source/target basenames differ; reversal unsupported".to_string();
-                                    } else {
-                                        detail = "target identity verified; original path free"
-                                            .to_string();
+                            if receipt.kind == OperationKind::Move
+                                && item.source.file_name() != target.file_name()
+                            {
+                                verified = false;
+                                detail =
+                                    "move source/target basenames differ; reversal unsupported"
+                                        .to_string();
+                            } else {
+                                match capture_directory_identity(parent) {
+                                    Ok(identity) => {
+                                        destination_parent = Some(identity);
+                                        detail = if occupied_by_batch_target {
+                                            "target identity verified; original path occupied by another verified batch target".to_string()
+                                        } else {
+                                            "target identity verified; original path free"
+                                                .to_string()
+                                        };
                                     }
-                                }
-                                Ok(_) => {
-                                    verified = false;
-                                    detail = "original parent is not a folder".to_string();
-                                }
-                                Err(err) => {
-                                    verified = false;
-                                    detail = format!("original folder unavailable: {err}");
+                                    Err(err) => {
+                                        verified = false;
+                                        detail = format!("original folder unavailable: {err}");
+                                    }
                                 }
                             }
                         } else {
@@ -489,6 +435,89 @@ fn plan_recovery(
                     _ => {}
                 }
             }
+            if verified {
+                match VerifiedPath::capture(&target, &mut budget, stopped) {
+                    Ok(path) => {
+                        let identity_bound = item
+                            .target_fingerprint
+                            .as_ref()
+                            .is_some_and(|fp| fp.matches(&path.identity));
+                        let content_bound = item
+                            .target_content_fingerprint
+                            .as_ref()
+                            .is_some_and(|content| content == &path.content);
+                        if identity_bound && content_bound {
+                            target_verified = Some(path);
+                        } else {
+                            verified = false;
+                            detail = if content_bound {
+                                "target changed while recovery verification was captured"
+                                    .to_string()
+                            } else if item.target_content_fingerprint.is_none() {
+                                "receipt predates recovery content fingerprints; reversal refused"
+                                    .to_string()
+                            } else {
+                                "target content or directory descendants changed after operation; reversal refused"
+                                    .to_string()
+                            };
+                        }
+                    }
+                    Err(err) if err == "cancelled" => {
+                        verified = false;
+                        detail = "verification cancelled".to_string();
+                    }
+                    Err(err) => {
+                        verified = false;
+                        detail = format!("target content fingerprint failed: {err}");
+                    }
+                }
+            }
+            if verified && receipt.kind == OperationKind::Copy {
+                match VerifiedPath::capture(&item.source, &mut budget, stopped) {
+                    Ok(original) => retained_original = Some(original),
+                    Err(err) if err == "cancelled" => {
+                        verified = false;
+                        detail = "verification cancelled".to_string();
+                    }
+                    Err(err) => {
+                        verified = false;
+                        detail = format!("retained original fingerprint failed: {err}");
+                    }
+                }
+            }
+            if verified
+                && let (Some(target_path), Some(target_fp), Some(target_content)) = (
+                    target_verified.as_ref(),
+                    item.target_fingerprint.as_ref(),
+                    item.target_content_fingerprint.as_ref(),
+                )
+            {
+                let destination = if receipt.kind == OperationKind::Copy {
+                    retained_original
+                        .clone()
+                        .map(|original| RecoveryDestinationCondition::RetainOriginal { original })
+                } else {
+                    destination_parent.clone().map(|parent_identity| {
+                        RecoveryDestinationCondition::RestoreTo {
+                            path: item.source.clone(),
+                            condition: DestinationCondition::Absent { parent_identity },
+                        }
+                    })
+                };
+                if let Some(destination) = destination {
+                    pre_items.push(RecoveryItemPrecondition {
+                        original_source: item.source.clone(),
+                        original_target: target.clone(),
+                        receipt_target_fingerprint: target_fp.clone(),
+                        receipt_target_content_fingerprint: target_content.clone(),
+                        target: target_path.clone(),
+                        destination,
+                    });
+                } else {
+                    verified = false;
+                    detail = "recovery destination condition could not be verified".to_string();
+                }
+            }
             item_statuses.push(RecoveryItemStatus {
                 source: item.source.clone(),
                 target: Some(target.clone()),
@@ -502,13 +531,64 @@ fn plan_recovery(
                 reason = Some(detail);
             }
         }
-        let available = reason.is_none() && pairs.len() == success_items.len() && !stopped();
+        let mut available = reason.is_none() && pairs.len() == success_items.len() && !stopped();
         let action = match receipt.kind {
             OperationKind::Rename => RecoveryAction::RenameBack { pairs },
             OperationKind::Move => RecoveryAction::MoveBack { moves: pairs },
             OperationKind::BatchRename => RecoveryAction::BatchRenameBack { pairs },
             OperationKind::Copy => RecoveryAction::TrashCopiedTargets { targets: pairs },
             _ => continue,
+        };
+        let action_kind = match receipt.kind {
+            OperationKind::Rename => RecoveryActionKind::RenameBack,
+            OperationKind::Move => RecoveryActionKind::MoveBack,
+            OperationKind::BatchRename => RecoveryActionKind::BatchRenameBack,
+            OperationKind::Copy => RecoveryActionKind::TrashCopiedTargets,
+            _ => continue,
+        };
+        let precondition = if available {
+            let allowed_targets: std::collections::HashSet<PathBuf> = pre_items
+                .iter()
+                .map(|item| item.target.path.clone())
+                .collect();
+            for item in &mut pre_items {
+                if let RecoveryDestinationCondition::RestoreTo { path, condition } =
+                    &mut item.destination
+                    && allowed_targets.contains(path)
+                    && *path != item.target.path
+                {
+                    let parent_identity = match condition {
+                        DestinationCondition::Absent { parent_identity } => parent_identity.clone(),
+                        DestinationCondition::ExistingSourceInPlan { parent_identity } => {
+                            parent_identity.clone()
+                        }
+                        DestinationCondition::VerifiedExisting { .. } => {
+                            // Invalid shape is caught below.
+                            item.receipt_target_fingerprint.clone()
+                        }
+                    };
+                    *condition = DestinationCondition::ExistingSourceInPlan { parent_identity };
+                }
+            }
+            let pre = RecoveryPreconditions {
+                receipt_job_id: receipt.job_id,
+                receipt_kind: receipt.kind,
+                action: action_kind,
+                items: pre_items,
+            };
+            match pre
+                .validate_shape()
+                .and_then(|()| pre.verify_filesystem(stopped))
+            {
+                Ok(()) => Some(pre),
+                Err(err) => {
+                    available = false;
+                    reason = Some(format!("verified recovery authorization invalid: {err}"));
+                    None
+                }
+            }
+        } else {
+            None
         };
         let action_label = action.label();
         let summary = if already_reversed {
@@ -530,6 +610,7 @@ fn plan_recovery(
             summary,
             reason,
             items: item_statuses,
+            precondition,
         });
     }
     proposals
@@ -542,6 +623,11 @@ mod tests {
     use std::time::Duration;
 
     fn item(source: &Path, target: &Path, fp: Option<RecoveryFingerprint>) -> ReceiptItem {
+        let content = {
+            let mut budget = crate::ops::preconditions::MAX_PRECONDITION_HASH_BYTES;
+            crate::ops::preconditions::capture_content_fingerprint(target, &mut budget, &|| false)
+                .ok()
+        };
         ReceiptItem {
             source: source.to_path_buf(),
             target: Some(target.to_path_buf()),
@@ -550,6 +636,7 @@ mod tests {
             bytes: 0,
             notes: Vec::new(),
             target_fingerprint: fp,
+            target_content_fingerprint: content,
         }
     }
 

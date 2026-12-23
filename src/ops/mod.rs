@@ -27,9 +27,11 @@ pub mod archive;
 pub mod engine;
 pub mod fsops;
 pub mod journal;
+pub mod preconditions;
 pub mod trash;
 
 pub use engine::{ConflictDecision, ConflictPrompt, OperationEngine};
+pub use preconditions::*;
 pub use trash::{TrashEntry, list_trash};
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +52,11 @@ pub enum OperationKind {
     Trash,
     Restore,
     ExtractArchive,
+    VerifiedDuplicateCleanup,
+    RecoveryRename,
+    RecoveryMove,
+    RecoveryBatchRename,
+    RecoveryTrash,
 }
 
 impl OperationKind {
@@ -64,6 +71,11 @@ impl OperationKind {
             Self::Trash => "Move to Trash",
             Self::Restore => "Restore from Trash",
             Self::ExtractArchive => "Extract Archive",
+            Self::VerifiedDuplicateCleanup => "Move verified duplicates to Trash",
+            Self::RecoveryRename => "Recovery rename",
+            Self::RecoveryMove => "Recovery move",
+            Self::RecoveryBatchRename => "Recovery batch rename",
+            Self::RecoveryTrash => "Recovery move verified copy to Trash",
         }
     }
     pub fn verb(self) -> &'static str {
@@ -77,12 +89,25 @@ impl OperationKind {
             Self::Trash => "Trashing",
             Self::Restore => "Restoring",
             Self::ExtractArchive => "Extracting",
+            Self::VerifiedDuplicateCleanup => "Trashing verified duplicates",
+            Self::RecoveryRename => "Reversing rename",
+            Self::RecoveryMove => "Reversing move",
+            Self::RecoveryBatchRename => "Reversing batch rename",
+            Self::RecoveryTrash => "Trashing verified copy",
         }
     }
     pub fn is_destructive_source(self) -> bool {
         matches!(
             self,
-            Self::Move | Self::Trash | Self::Rename | Self::BatchRename
+            Self::Move
+                | Self::Trash
+                | Self::Rename
+                | Self::BatchRename
+                | Self::VerifiedDuplicateCleanup
+                | Self::RecoveryRename
+                | Self::RecoveryMove
+                | Self::RecoveryBatchRename
+                | Self::RecoveryTrash
         )
     }
 }
@@ -127,6 +152,10 @@ pub struct OperationRequest {
     /// Explicit target paths aligned with `sources` for BatchRename.
     pub targets: Vec<PathBuf>,
     pub policy: ConflictPolicy,
+    /// Typed verification bindings captured by the preview/verification
+    /// worker. Verified operation kinds fail closed when this is missing,
+    /// stale, ambiguous or does not match the request.
+    pub preconditions: Option<OperationPreconditions>,
 }
 
 impl OperationRequest {
@@ -140,6 +169,7 @@ impl OperationRequest {
             archive_entries: None,
             targets: Vec::new(),
             policy: ConflictPolicy::Ask,
+            preconditions: None,
         }
     }
     pub fn create_folder(destination: PathBuf, name: OsString) -> Self {
@@ -152,6 +182,7 @@ impl OperationRequest {
             archive_entries: None,
             targets: Vec::new(),
             policy: ConflictPolicy::Ask,
+            preconditions: None,
         }
     }
     pub fn rename(source: PathBuf, new_name: OsString) -> Self {
@@ -164,6 +195,7 @@ impl OperationRequest {
             archive_entries: None,
             targets: Vec::new(),
             policy: ConflictPolicy::Ask,
+            preconditions: None,
         }
     }
     pub fn batch_rename(pairs: Vec<(PathBuf, PathBuf)>, policy: ConflictPolicy) -> Self {
@@ -182,6 +214,7 @@ impl OperationRequest {
             archive_entries: None,
             targets,
             policy,
+            preconditions: None,
         }
     }
     pub fn copy(sources: Vec<PathBuf>, destination: PathBuf, policy: ConflictPolicy) -> Self {
@@ -194,6 +227,7 @@ impl OperationRequest {
             archive_entries: None,
             targets: Vec::new(),
             policy,
+            preconditions: None,
         }
     }
     pub fn move_items(sources: Vec<PathBuf>, destination: PathBuf, policy: ConflictPolicy) -> Self {
@@ -206,6 +240,7 @@ impl OperationRequest {
             archive_entries: None,
             targets: Vec::new(),
             policy,
+            preconditions: None,
         }
     }
     pub fn trash(sources: Vec<PathBuf>, policy: ConflictPolicy) -> Self {
@@ -218,6 +253,7 @@ impl OperationRequest {
             archive_entries: None,
             targets: Vec::new(),
             policy,
+            preconditions: None,
         }
     }
     pub fn restore(
@@ -234,6 +270,7 @@ impl OperationRequest {
             archive_entries: None,
             targets: Vec::new(),
             policy,
+            preconditions: None,
         }
     }
     pub fn extract_archive(
@@ -250,6 +287,200 @@ impl OperationRequest {
             archive_entries: selected_entries,
             targets: Vec::new(),
             policy: ConflictPolicy::Ask,
+            preconditions: None,
+        }
+    }
+
+    /// Confirmed Batch Rename preview bound to verified source identities,
+    /// content fingerprints and destination conditions.
+    pub fn batch_rename_verified(
+        preconditions: BatchRenamePreconditions,
+        policy: ConflictPolicy,
+    ) -> Self {
+        let mut sources = Vec::with_capacity(preconditions.entries.len());
+        let mut targets = Vec::with_capacity(preconditions.entries.len());
+        for entry in &preconditions.entries {
+            sources.push(entry.source.path.clone());
+            targets.push(entry.target.clone());
+        }
+        Self {
+            kind: OperationKind::BatchRename,
+            sources,
+            destination: None,
+            name: None,
+            restore_to: None,
+            archive_entries: None,
+            targets,
+            policy,
+            preconditions: Some(OperationPreconditions::VerifiedBatchRename(preconditions)),
+        }
+    }
+
+    /// Explicitly checked duplicate cleanup set bound to verified targets,
+    /// content digests and retained equal copies outside the set.
+    pub fn duplicate_cleanup_verified(
+        preconditions: DuplicateCleanupPreconditions,
+        policy: ConflictPolicy,
+    ) -> Self {
+        let sources = preconditions
+            .items
+            .iter()
+            .map(|item| item.target.path.clone())
+            .collect();
+        Self {
+            kind: OperationKind::VerifiedDuplicateCleanup,
+            sources,
+            destination: None,
+            name: None,
+            restore_to: None,
+            archive_entries: None,
+            targets: Vec::new(),
+            policy,
+            preconditions: Some(OperationPreconditions::VerifiedDuplicateCleanup(
+                preconditions,
+            )),
+        }
+    }
+
+    pub fn recovery_rename(preconditions: RecoveryPreconditions, policy: ConflictPolicy) -> Self {
+        let target = preconditions
+            .items
+            .first()
+            .map(|item| item.target.path.clone())
+            .unwrap_or_default();
+        let name = preconditions
+            .items
+            .first()
+            .and_then(|item| match &item.destination {
+                RecoveryDestinationCondition::RestoreTo { path, .. } => path.file_name(),
+                _ => None,
+            })
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
+        Self {
+            kind: OperationKind::RecoveryRename,
+            sources: vec![target],
+            destination: None,
+            name: Some(name),
+            restore_to: None,
+            archive_entries: None,
+            targets: Vec::new(),
+            policy,
+            preconditions: Some(OperationPreconditions::VerifiedRecovery(preconditions)),
+        }
+    }
+
+    pub fn recovery_move(preconditions: RecoveryPreconditions, policy: ConflictPolicy) -> Self {
+        let target = preconditions
+            .items
+            .first()
+            .map(|item| item.target.path.clone())
+            .unwrap_or_default();
+        let destination = preconditions
+            .items
+            .first()
+            .and_then(|item| match &item.destination {
+                RecoveryDestinationCondition::RestoreTo { path, .. } => {
+                    path.parent().map(Path::to_path_buf)
+                }
+                _ => None,
+            });
+        Self {
+            kind: OperationKind::RecoveryMove,
+            sources: vec![target],
+            destination,
+            name: None,
+            restore_to: None,
+            archive_entries: None,
+            targets: Vec::new(),
+            policy,
+            preconditions: Some(OperationPreconditions::VerifiedRecovery(preconditions)),
+        }
+    }
+
+    pub fn recovery_batch_rename(
+        preconditions: RecoveryPreconditions,
+        policy: ConflictPolicy,
+    ) -> Self {
+        let mut sources = Vec::with_capacity(preconditions.items.len());
+        let mut targets = Vec::with_capacity(preconditions.items.len());
+        for item in &preconditions.items {
+            sources.push(item.target.path.clone());
+            if let RecoveryDestinationCondition::RestoreTo { path, .. } = &item.destination {
+                targets.push(path.clone());
+            }
+        }
+        Self {
+            kind: OperationKind::RecoveryBatchRename,
+            sources,
+            destination: None,
+            name: None,
+            restore_to: None,
+            archive_entries: None,
+            targets,
+            policy,
+            preconditions: Some(OperationPreconditions::VerifiedRecovery(preconditions)),
+        }
+    }
+
+    pub fn recovery_trash(preconditions: RecoveryPreconditions, policy: ConflictPolicy) -> Self {
+        let sources = preconditions
+            .items
+            .iter()
+            .map(|item| item.target.path.clone())
+            .collect();
+        Self {
+            kind: OperationKind::RecoveryTrash,
+            sources,
+            destination: None,
+            name: None,
+            restore_to: None,
+            archive_entries: None,
+            targets: Vec::new(),
+            policy,
+            preconditions: Some(OperationPreconditions::VerifiedRecovery(preconditions)),
+        }
+    }
+
+    pub fn verified_compare_copy(
+        source: PathBuf,
+        destination: PathBuf,
+        preconditions: CompareTransferPreconditions,
+        policy: ConflictPolicy,
+    ) -> Self {
+        Self {
+            kind: OperationKind::Copy,
+            sources: vec![source],
+            destination: Some(destination),
+            name: None,
+            restore_to: None,
+            archive_entries: None,
+            targets: Vec::new(),
+            policy,
+            preconditions: Some(OperationPreconditions::VerifiedCompareTransfer(Box::new(
+                preconditions,
+            ))),
+        }
+    }
+
+    pub fn verified_compare_move(
+        source: PathBuf,
+        destination: PathBuf,
+        preconditions: CompareTransferPreconditions,
+        policy: ConflictPolicy,
+    ) -> Self {
+        Self {
+            kind: OperationKind::Move,
+            sources: vec![source],
+            destination: Some(destination),
+            name: None,
+            restore_to: None,
+            archive_entries: None,
+            targets: Vec::new(),
+            policy,
+            preconditions: Some(OperationPreconditions::VerifiedCompareTransfer(Box::new(
+                preconditions,
+            ))),
         }
     }
 }
@@ -362,6 +593,14 @@ impl RecoveryFingerprint {
             && self.ctime_sec == other.ctime_sec
             && self.ctime_nsec == other.ctime_nsec
     }
+
+    /// Object identity only (device/inode/type), used for destination parent
+    /// folder binding without rejecting unrelated folder mtime changes.
+    pub fn same_object(&self, other: &Self) -> bool {
+        self.dev == other.dev
+            && self.ino == other.ino
+            && (self.mode & libc::S_IFMT) == (other.mode & libc::S_IFMT)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -374,6 +613,8 @@ pub struct ReceiptItem {
     pub notes: Vec<String>,
     #[serde(default)]
     pub target_fingerprint: Option<RecoveryFingerprint>,
+    #[serde(default)]
+    pub target_content_fingerprint: Option<ContentFingerprint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -532,6 +773,8 @@ pub(crate) struct StoredReceiptItem {
     notes: Vec<String>,
     #[serde(default)]
     target_fingerprint: Option<RecoveryFingerprint>,
+    #[serde(default)]
+    target_content_fingerprint: Option<ContentFingerprint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -568,6 +811,7 @@ impl StoredReceipt {
                     bytes: i.bytes,
                     notes: i.notes.clone(),
                     target_fingerprint: i.target_fingerprint.clone(),
+                    target_content_fingerprint: i.target_content_fingerprint.clone(),
                 })
                 .collect(),
             total_bytes: r.total_bytes,
@@ -591,6 +835,7 @@ impl StoredReceipt {
                 bytes: i.bytes,
                 notes: i.notes,
                 target_fingerprint: i.target_fingerprint,
+                target_content_fingerprint: i.target_content_fingerprint,
             });
         }
         Ok(OperationReceipt {

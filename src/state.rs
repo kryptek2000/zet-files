@@ -2169,6 +2169,9 @@ impl AppState {
                 | OperationKind::Rename
                 | OperationKind::Copy
                 | OperationKind::Move
+                | OperationKind::RecoveryRename
+                | OperationKind::RecoveryMove
+                | OperationKind::RecoveryBatchRename
                 | OperationKind::Restore
         );
         for item in &receipt.items {

@@ -1,0 +1,18 @@
+   Compiling zet-files v0.1.0 (/home/bandit/Projects/zet-files)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 23.82s
+     Running tests/zf05_f1_preconditions.rs (target/debug/deps/zf05_f1_preconditions-cb402aa4512b426c)
+
+running 10 tests
+test batch_rename_source_replacement_and_compare_conflict_revalidation ... ok
+test duplicate_cleanup_retained_copy_removal_and_queued_requests_fail_closed ... ok
+test duplicate_cleanup_set_handles_hardlinks_multiple_targets_retained_changes_and_queue ... ok
+test missing_or_tampered_preconditions_fail_closed_and_journal_accurate ... ok
+test queue_delay_revalidates_duplicate_cleanup_before_execution ... ok
+test recovery_batch_and_copy_stale_descendant_changes_fail_closed ... ok
+test recovery_preview_reports_actual_reversal_direction ... ok
+test recovery_proposal_refuses_directory_descendants_changed_before_verification ... ok
+test recovery_rename_and_move_stale_actions_fail_closed_and_unchanged_succeed ... ok
+test stale_duplicate_cleanup_rejects_replacement_and_same_size_modification ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+

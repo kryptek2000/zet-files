@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use zet_files::ops::engine::{ConflictChoice, TestFaults};
 use zet_files::ops::{
-    ConflictPolicy, ItemOutcome, JobState, OpEvent, OperationEngine, OperationReceipt,
-    OperationRequest,
+    BatchRenamePreconditions, ConflictPolicy, ItemOutcome, JobState, MAX_PRECONDITION_HASH_BYTES,
+    OpEvent, OperationEngine, OperationReceipt, OperationRequest,
 };
 use zet_files::recovery::{
     RecoveryAction, RecoveryClient, RecoveryEvent, RecoveryProposal, RecoveryRequest,
@@ -87,6 +87,13 @@ fn drive(engine: &OperationEngine, job_id: u64) -> OperationReceipt {
     }
 }
 
+fn verified_batch_request(pairs: Vec<(PathBuf, PathBuf)>) -> OperationRequest {
+    let mut budget = MAX_PRECONDITION_HASH_BYTES;
+    let pre = BatchRenamePreconditions::capture(&pairs, &mut budget, &|| false)
+        .expect("verified batch precondition capture");
+    OperationRequest::batch_rename_verified(pre, ConflictPolicy::Ask)
+}
+
 fn wait_proposals(client: &RecoveryClient, request_id: u64) -> Vec<RecoveryProposal> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -119,10 +126,7 @@ fn batch_rename_real_engine_handles_chain_cycle_non_utf8_and_receipt_fingerprint
     fs::write(&a, b"A").unwrap();
     fs::write(&b, b"B").unwrap();
     let engine = OperationEngine::spawn(|| {});
-    let req = OperationRequest::batch_rename(
-        vec![(a.clone(), b.clone()), (b.clone(), c.clone())],
-        ConflictPolicy::Ask,
-    );
+    let req = verified_batch_request(vec![(a.clone(), b.clone()), (b.clone(), c.clone())]);
     let job = engine.submit(req).unwrap();
     let receipt = drive(&engine, job);
     assert_eq!(receipt.state, JobState::Succeeded, "{receipt:?}");
@@ -143,10 +147,7 @@ fn batch_rename_real_engine_handles_chain_cycle_non_utf8_and_receipt_fingerprint
     let y = dir.join("y.bin");
     fs::write(&x, b"X").unwrap();
     fs::write(&y, b"Y").unwrap();
-    let req = OperationRequest::batch_rename(
-        vec![(x.clone(), y.clone()), (y.clone(), x.clone())],
-        ConflictPolicy::Ask,
-    );
+    let req = verified_batch_request(vec![(x.clone(), y.clone()), (y.clone(), x.clone())]);
     let job = engine.submit(req).unwrap();
     let receipt = drive(&engine, job);
     assert_eq!(receipt.state, JobState::Succeeded, "{receipt:?}");
@@ -158,10 +159,10 @@ fn batch_rename_real_engine_handles_chain_cycle_non_utf8_and_receipt_fingerprint
     let raw_new = dir.join(OsString::from_vec(b"renamed-\xfe.txt".to_vec()));
     fs::write(&raw_old, b"raw").unwrap();
     let job = engine
-        .submit(OperationRequest::batch_rename(
-            vec![(raw_old.clone(), raw_new.clone())],
-            ConflictPolicy::Ask,
-        ))
+        .submit(verified_batch_request(vec![(
+            raw_old.clone(),
+            raw_new.clone(),
+        )]))
         .unwrap();
     let receipt = drive(&engine, job);
     assert_eq!(receipt.state, JobState::Succeeded);
@@ -179,37 +180,57 @@ fn batch_rename_collision_partial_failure_and_cancel_rollback() {
     fs::write(&a, b"A").unwrap();
     fs::write(&b, b"B").unwrap();
     let engine = OperationEngine::spawn(|| {});
-    // External collision: target c.txt exists and is not in the batch.
+    // External collision after verified preview: the engine must refuse.
     let c = dir.join("c.txt");
+    let request = verified_batch_request(vec![(a.clone(), c.clone())]);
     fs::write(&c, b"existing").unwrap();
-    let job = engine
-        .submit(OperationRequest::batch_rename(
-            vec![(a.clone(), c.clone())],
-            ConflictPolicy::Ask,
-        ))
-        .unwrap();
+    let job = engine.submit(request).unwrap();
     let receipt = drive(&engine, job);
-    assert_eq!(receipt.state, JobState::Failed);
+    assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");
+    assert!(receipt.summary.contains("stale") || receipt.summary.contains("exists"));
     assert_eq!(fs::read(&a).unwrap(), b"A");
     assert_eq!(fs::read(&c).unwrap(), b"existing");
 
-    // Partial: independent component succeeds while another item fails.
+    // Partial: component 1 succeeds; component 2 fails after its verified
+    // source changes during the deterministic staging delay.
     let ok_old = dir.join("ok.txt");
     let ok_new = dir.join("ok2.txt");
+    let bad_old = dir.join("bad.txt");
+    let bad_new = dir.join("bad2.txt");
     fs::write(&ok_old, b"ok").unwrap();
-    let job = engine
-        .submit(OperationRequest::batch_rename(
-            vec![
-                (ok_old.clone(), ok_new.clone()),
-                (dir.join("missing.txt"), dir.join("never.txt")),
-            ],
-            ConflictPolicy::Ask,
-        ))
-        .unwrap();
-    let receipt = drive(&engine, job);
+    fs::write(&bad_old, b"B").unwrap();
+    let slow = OperationEngine::spawn_for_tests_with_faults(
+        || {},
+        TestFaults {
+            batch_rename_delay: Some(Duration::from_millis(180)),
+            ..TestFaults::default()
+        },
+    );
+    let request = verified_batch_request(vec![
+        (ok_old.clone(), ok_new.clone()),
+        (bad_old.clone(), bad_new.clone()),
+    ]);
+    let job = slow.submit(request).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut staged = false;
+    while Instant::now() < deadline {
+        if fs::read_dir(&dir).ok().is_some_and(|rd| {
+            rd.flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(".zfbatch-"))
+        }) {
+            staged = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(staged, "first component should be staged during delay");
+    fs::write(&bad_old, b"Z").unwrap();
+    let receipt = drive(&slow, job);
     assert_eq!(receipt.state, JobState::Partial, "{receipt:?}");
     assert_eq!(fs::read(&ok_new).unwrap(), b"ok");
     assert!(!ok_old.exists());
+    assert_eq!(fs::read(&bad_old).unwrap(), b"Z");
+    assert!(!bad_new.exists());
     assert!(
         receipt
             .items
@@ -224,20 +245,19 @@ fn batch_rename_collision_partial_failure_and_cancel_rollback() {
     let t2 = dir.join("t2.txt");
     fs::write(&s1, b"one").unwrap();
     fs::write(&s2, b"two").unwrap();
-    let slow = OperationEngine::spawn_for_tests_with_faults(
+    let cancel_engine = OperationEngine::spawn_for_tests_with_faults(
         || {},
         TestFaults {
             batch_rename_delay: Some(Duration::from_millis(120)),
             ..TestFaults::default()
         },
     );
-    let job = slow
-        .submit(OperationRequest::batch_rename(
-            vec![(s1.clone(), t1.clone()), (s2.clone(), t2.clone())],
-            ConflictPolicy::Ask,
-        ))
+    let job = cancel_engine
+        .submit(verified_batch_request(vec![
+            (s1.clone(), t1.clone()),
+            (s2.clone(), t2.clone()),
+        ]))
         .unwrap();
-    // Wait until first item staged, then cancel while staging second.
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if fs::symlink_metadata(&s1).is_err() {
@@ -245,8 +265,8 @@ fn batch_rename_collision_partial_failure_and_cancel_rollback() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    slow.cancel(job);
-    let receipt = drive(&slow, job);
+    cancel_engine.cancel(job);
+    let receipt = drive(&cancel_engine, job);
     assert!(
         matches!(receipt.state, JobState::Cancelled | JobState::Partial),
         "{receipt:?}"
@@ -290,11 +310,16 @@ fn journal_backed_recovery_executes_real_rename_copy_and_refuses_changes() {
         proposals[0].action,
         RecoveryAction::RenameBack { .. }
     ));
-    // Execute the verified inverse through the operation engine.
+    // Execute the verified inverse through the operation engine using the
+    // journal-bound recovery authorization (not an ordinary path-only rename).
+    let rename_precondition = proposals[0]
+        .precondition
+        .clone()
+        .expect("recovery precondition");
     let job = engine
-        .submit(OperationRequest::rename(
-            new.clone(),
-            OsString::from("doc.txt"),
+        .submit(OperationRequest::recovery_rename(
+            rename_precondition,
+            ConflictPolicy::Ask,
         ))
         .unwrap();
     let reverse_receipt = drive(&engine, job);
@@ -348,19 +373,32 @@ fn journal_backed_recovery_executes_real_rename_copy_and_refuses_changes() {
     client
         .request(RecoveryRequest {
             request_id: 4,
-            receipts: vec![copy_receipt],
+            receipts: vec![copy_receipt.clone()],
             max_verify_bytes: 1024 * 1024,
         })
         .unwrap();
     let proposals = wait_proposals(&client, 4);
     assert!(!proposals[0].available);
 
-    // Execute explicit Trash of unaffected target through engine (after
-    // restoring source content equality so proposal is verified again).
+    // Execute explicit Trash of unaffected target through engine using a
+    // fresh verified recovery precondition (source restored to equal).
     fs::write(&src, b"copy-body").unwrap();
+    client
+        .request(RecoveryRequest {
+            request_id: 5,
+            receipts: vec![copy_receipt],
+            max_verify_bytes: 1024 * 1024,
+        })
+        .unwrap();
+    let proposals = wait_proposals(&client, 5);
+    assert!(proposals[0].available, "{:?}", proposals[0]);
+    let copy_precondition = proposals[0]
+        .precondition
+        .clone()
+        .expect("copy recovery precondition");
     let job = engine
-        .submit(OperationRequest::trash(
-            vec![copied.clone()],
+        .submit(OperationRequest::recovery_trash(
+            copy_precondition,
             ConflictPolicy::Ask,
         ))
         .unwrap();
@@ -391,13 +429,9 @@ fn batch_rename_permission_failure_leaves_source_intact_and_reports_failed() {
     let target = dir.join("b.txt");
     fs::write(&source, b"protected").unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let request = verified_batch_request(vec![(source.clone(), target.clone())]);
     let engine = OperationEngine::spawn(|| {});
-    let job = engine
-        .submit(OperationRequest::batch_rename(
-            vec![(source.clone(), target.clone())],
-            ConflictPolicy::Ask,
-        ))
-        .unwrap();
+    let job = engine.submit(request).unwrap();
     let receipt = drive(&engine, job);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(receipt.state, JobState::Failed, "{receipt:?}");

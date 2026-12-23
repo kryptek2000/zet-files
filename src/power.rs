@@ -617,6 +617,7 @@ impl PowerUi {
                 request_id,
                 verified,
                 rejected,
+                authorization,
                 cancelled,
             } => {
                 if request_id != self.duplicates.verify_request_id {
@@ -632,6 +633,9 @@ impl PowerUi {
                         rejected.len(),
                         rejected.first().map(|r| r.reason.as_str()).unwrap_or("")
                     )
+                } else if authorization.is_none() {
+                    "Duplicate cleanup authorization incomplete; run a fresh verification"
+                        .to_string()
                 } else {
                     format!(
                         "{} copied target(s) verified for safe Trash",

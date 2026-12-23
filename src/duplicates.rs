@@ -24,76 +24,20 @@ pub const HASH_CHUNK: usize = 256 * 1024;
 pub const COMMAND_QUEUE_CAPACITY: usize = 8;
 pub const RESULT_QUEUE_CAPACITY: usize = 128;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub struct ContentHash {
-    pub a: u64,
-    pub b: u64,
-}
+use crate::ops::RecoveryFingerprint;
+use crate::ops::preconditions::{
+    ContentDigest, ContentFingerprint, DuplicateCleanupItem, DuplicateCleanupPreconditions,
+    DuplicateRetainedCopy, VerifiedPath,
+};
 
-impl ContentHash {
-    pub fn to_hex(self) -> String {
-        format!("{:016x}{:016x}", self.a, self.b)
-    }
-}
-
-struct Hasher {
-    a: u64,
-    b: u64,
-}
-
-impl Hasher {
-    fn new() -> Self {
-        Self {
-            a: 0xcbf2_9ce4_8422_2325,
-            b: 0x8422_2325_cbf2_9ce4,
-        }
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.a ^= byte as u64;
-            self.a = self.a.wrapping_mul(0x0000_0100_0000_01b3);
-            self.b ^= (byte as u64).rotate_left(7) ^ 0x9e;
-            self.b = self.b.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-    fn finish(&self) -> ContentHash {
-        ContentHash {
-            a: self.a,
-            b: self.b,
-        }
-    }
-}
+pub type ContentHash = ContentDigest;
 
 pub fn hash_file(
     path: &Path,
     max_bytes: u64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ContentHash, String> {
-    let mut file = fs::File::open(path).map_err(|e| format!("open failed: {e}"))?;
-    let mut hasher = Hasher::new();
-    let mut buf = vec![0u8; HASH_CHUNK];
-    let mut total = 0u64;
-    loop {
-        if cancelled() {
-            return Err("cancelled".to_string());
-        }
-        let n = match file.read(&mut buf) {
-            Ok(n) => n,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(format!("read failed: {err}")),
-        };
-        if n == 0 {
-            return Ok(hasher.finish());
-        }
-        total = total.saturating_add(n as u64);
-        if total > max_bytes {
-            return Err(format!(
-                "hash budget exceeded ({})",
-                crate::fs::format_size_detail(max_bytes)
-            ));
-        }
-        hasher.write(&buf[..n]);
-    }
+    crate::ops::preconditions::hash_file_digest(path, max_bytes, cancelled)
 }
 
 fn bytes_equal(
@@ -207,6 +151,8 @@ pub struct DuplicateVerification {
     pub original_ino: u64,
     pub size: u64,
     pub hash: ContentHash,
+    pub identity: RecoveryFingerprint,
+    pub content: ContentFingerprint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +186,7 @@ pub enum DuplicateEvent {
         request_id: u64,
         verified: Vec<DuplicateVerification>,
         rejected: Vec<DuplicateRejection>,
+        authorization: Option<DuplicateCleanupPreconditions>,
         cancelled: bool,
     },
 }
@@ -292,12 +239,15 @@ impl DuplicateClient {
                         } => {
                             worker_cancel.store(false, Ordering::Release);
                             let stopped = || worker_cancel.load(Ordering::Acquire);
-                            let (verified, rejected) = verify_candidates(&candidates, &stopped);
+                            let (verified, rejected, authorization) =
+                                verify_candidates(&candidates, &stopped);
+                            let cancelled = stopped();
                             let _ = emitter.send(DuplicateEvent::Verified {
                                 request_id,
                                 verified,
                                 rejected,
-                                cancelled: stopped(),
+                                authorization: if cancelled { None } else { authorization },
+                                cancelled,
                             });
                         }
                     }
@@ -392,109 +342,314 @@ impl DuplicateEmitter {
     }
 }
 
+fn file_identity(meta: &fs::Metadata) -> RecoveryFingerprint {
+    RecoveryFingerprint {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        mode: meta.mode(),
+        size: meta.len(),
+        mtime_sec: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+        ctime_sec: meta.ctime(),
+        ctime_nsec: meta.ctime_nsec(),
+    }
+}
+
 fn verify_candidates(
     candidates: &[VerifyCandidate],
     cancelled: &dyn Fn() -> bool,
-) -> (Vec<DuplicateVerification>, Vec<DuplicateRejection>) {
+) -> (
+    Vec<DuplicateVerification>,
+    Vec<DuplicateRejection>,
+    Option<DuplicateCleanupPreconditions>,
+) {
     let mut verified = Vec::new();
     let mut rejected = Vec::new();
-    for c in candidates {
-        if cancelled() {
-            rejected.push(DuplicateRejection {
-                group_id: c.group_id,
-                path: c.file.path.clone(),
-                reason: "verification cancelled".to_string(),
-            });
-            continue;
-        }
-        let meta = match fs::symlink_metadata(&c.file.path) {
-            Ok(m) => m,
-            Err(err) => {
+    if candidates.is_empty() {
+        return (verified, rejected, None);
+    }
+    // Group the selected cleanup set by duplicate group so one bad target
+    // rejects the whole set and retained-copy assumptions are checked once.
+    let mut group_ids: Vec<u64> = candidates.iter().map(|c| c.group_id).collect();
+    group_ids.sort_unstable();
+    group_ids.dedup();
+    let mut items: Vec<DuplicateCleanupItem> = Vec::new();
+    let mut retained: Vec<DuplicateRetainedCopy> = Vec::new();
+    let mut failed_groups = 0usize;
+
+    for group_id in group_ids {
+        let group_candidates: Vec<&VerifyCandidate> = candidates
+            .iter()
+            .filter(|c| c.group_id == group_id)
+            .collect();
+        let selected_paths: HashSet<PathBuf> = group_candidates
+            .iter()
+            .map(|c| c.file.path.clone())
+            .collect();
+        let mut group_failed = false;
+        let reject_group = |rejected: &mut Vec<DuplicateRejection>,
+                            reason: &str,
+                            group_candidates: &[&VerifyCandidate]| {
+            for c in group_candidates {
                 rejected.push(DuplicateRejection {
-                    group_id: c.group_id,
+                    group_id,
                     path: c.file.path.clone(),
-                    reason: format!("file unavailable: {err}"),
+                    reason: reason.to_string(),
                 });
-                continue;
             }
         };
-        if !meta.file_type().is_file() {
-            rejected.push(DuplicateRejection {
-                group_id: c.group_id,
-                path: c.file.path.clone(),
-                reason: "not a regular file".to_string(),
-            });
+
+        if selected_paths.len() != group_candidates.len() {
+            reject_group(
+                &mut rejected,
+                "same path selected more than once for cleanup",
+                &group_candidates,
+            );
+            failed_groups += 1;
             continue;
         }
-        if meta.dev() != c.file.dev || meta.ino() != c.file.ino || meta.len() != c.file.size {
-            rejected.push(DuplicateRejection {
-                group_id: c.group_id,
-                path: c.file.path.clone(),
-                reason: "identity changed since duplicate discovery".to_string(),
-            });
-            continue;
-        }
-        if !c
-            .remaining_group_paths
+        let expected_hash = group_candidates[0].expected_hash;
+        if group_candidates
             .iter()
-            .any(|p| p != &c.file.path && fs::symlink_metadata(p).is_ok())
+            .any(|c| c.expected_hash != expected_hash)
         {
-            rejected.push(DuplicateRejection {
-                group_id: c.group_id,
-                path: c.file.path.clone(),
-                reason: "refused to trash the only remaining copy in the group".to_string(),
-            });
+            reject_group(
+                &mut rejected,
+                "ambiguous expected content hash for duplicate group",
+                &group_candidates,
+            );
+            failed_groups += 1;
             continue;
         }
-        match hash_file(&c.file.path, c.file.size.max(1), cancelled) {
-            Ok(hash) if hash == c.expected_hash => {
-                // Byte equality against at least one remaining sibling.
-                let mut equal_to_sibling = false;
-                for sibling in &c.remaining_group_paths {
-                    if sibling == &c.file.path {
-                        continue;
-                    }
-                    match bytes_equal(&c.file.path, sibling, c.file.size.max(1), cancelled) {
-                        Ok(true) => {
-                            equal_to_sibling = true;
-                            break;
-                        }
-                        Ok(false) => continue,
-                        Err(_) => continue,
-                    }
-                }
-                if equal_to_sibling {
-                    verified.push(DuplicateVerification {
-                        group_id: c.group_id,
-                        path: c.file.path.clone(),
-                        original_dev: c.file.dev,
-                        original_ino: c.file.ino,
-                        size: c.file.size,
-                        hash,
-                    });
+
+        // Every candidate must agree on the retained paths outside the whole
+        // selected set. Exclude all selected paths, not just this candidate.
+        let mut remaining_sets: Vec<Vec<PathBuf>> = Vec::new();
+        for c in &group_candidates {
+            let mut paths: Vec<PathBuf> = c
+                .remaining_group_paths
+                .iter()
+                .filter(|p| !selected_paths.contains(*p) && *p != &c.file.path)
+                .cloned()
+                .collect();
+            paths.sort();
+            paths.dedup();
+            remaining_sets.push(paths);
+        }
+        let retained_paths = remaining_sets.first().cloned().unwrap_or_default();
+        if retained_paths.is_empty() || remaining_sets.iter().any(|set| set != &retained_paths) {
+            reject_group(
+                &mut rejected,
+                if retained_paths.is_empty() {
+                    "refused to trash the only remaining copy in the group"
                 } else {
+                    "ambiguous retained-copy set for selected duplicates"
+                },
+                &group_candidates,
+            );
+            failed_groups += 1;
+            continue;
+        }
+
+        let mut group_verified: Vec<DuplicateVerification> = Vec::new();
+        let mut group_items: Vec<DuplicateCleanupItem> = Vec::new();
+        for c in &group_candidates {
+            if cancelled() {
+                reject_group(&mut rejected, "verification cancelled", &group_candidates);
+                group_failed = true;
+                break;
+            }
+            let meta = match fs::symlink_metadata(&c.file.path) {
+                Ok(m) => m,
+                Err(err) => {
                     rejected.push(DuplicateRejection {
-                        group_id: c.group_id,
+                        group_id,
                         path: c.file.path.clone(),
-                        reason: "no remaining verified equal copy; content changed".to_string(),
+                        reason: format!("file unavailable: {err}"),
                     });
+                    group_failed = true;
+                    continue;
+                }
+            };
+            if !meta.file_type().is_file() {
+                rejected.push(DuplicateRejection {
+                    group_id,
+                    path: c.file.path.clone(),
+                    reason: "not a regular file".to_string(),
+                });
+                group_failed = true;
+                continue;
+            }
+            if meta.dev() != c.file.dev || meta.ino() != c.file.ino || meta.len() != c.file.size {
+                rejected.push(DuplicateRejection {
+                    group_id,
+                    path: c.file.path.clone(),
+                    reason: "identity changed since duplicate discovery".to_string(),
+                });
+                group_failed = true;
+                continue;
+            }
+            let before = file_identity(&meta);
+            let hash = match hash_file(&c.file.path, c.file.size.max(1), cancelled) {
+                Ok(hash) => hash,
+                Err(err) => {
+                    rejected.push(DuplicateRejection {
+                        group_id,
+                        path: c.file.path.clone(),
+                        reason: err,
+                    });
+                    group_failed = true;
+                    continue;
+                }
+            };
+            if hash != expected_hash {
+                rejected.push(DuplicateRejection {
+                    group_id,
+                    path: c.file.path.clone(),
+                    reason: "content changed since duplicate discovery".to_string(),
+                });
+                group_failed = true;
+                continue;
+            }
+            let after = match fs::symlink_metadata(&c.file.path) {
+                Ok(m) if file_identity(&m).matches(&before) => file_identity(&m),
+                _ => {
+                    rejected.push(DuplicateRejection {
+                        group_id,
+                        path: c.file.path.clone(),
+                        reason: "file changed during cleanup verification".to_string(),
+                    });
+                    group_failed = true;
+                    continue;
+                }
+            };
+            let content = ContentFingerprint::File {
+                size: c.file.size,
+                digest: expected_hash,
+            };
+            group_verified.push(DuplicateVerification {
+                group_id,
+                path: c.file.path.clone(),
+                original_dev: c.file.dev,
+                original_ino: c.file.ino,
+                size: c.file.size,
+                hash,
+                identity: after.clone(),
+                content: content.clone(),
+            });
+            group_items.push(DuplicateCleanupItem {
+                group_id,
+                target: VerifiedPath {
+                    path: c.file.path.clone(),
+                    identity: after,
+                    content,
+                },
+                expected_digest: expected_hash,
+            });
+        }
+        if group_failed || cancelled() {
+            if group_verified.is_empty() && !group_failed {
+                reject_group(&mut rejected, "verification cancelled", &group_candidates);
+            }
+            failed_groups += 1;
+            continue;
+        }
+
+        // Choose at least one verified equal retained path outside the
+        // selected set. Prefer a retained path from a different inode than
+        // the selected targets when available (hardlink aliases are handled
+        // by identity, and a same-inode retained alias still preserves data).
+        let selected_inodes: HashSet<(u64, u64)> = group_items
+            .iter()
+            .map(|item| (item.target.identity.dev, item.target.identity.ino))
+            .collect();
+        let mut retained_choice: Option<DuplicateRetainedCopy> = None;
+        let mut ordered = retained_paths.clone();
+        ordered.sort_by_key(|p| {
+            let different_inode = fs::symlink_metadata(p)
+                .map(|m| !selected_inodes.contains(&(m.dev(), m.ino())))
+                .unwrap_or(false);
+            (!different_inode, p.clone())
+        });
+        for sibling in ordered {
+            if cancelled() {
+                break;
+            }
+            let meta = match fs::symlink_metadata(&sibling) {
+                Ok(m) if m.file_type().is_file() => m,
+                _ => continue,
+            };
+            let before = file_identity(&meta);
+            let hash = match hash_file(&sibling, group_candidates[0].file.size.max(1), cancelled) {
+                Ok(hash) => hash,
+                Err(_) => continue,
+            };
+            if hash != expected_hash {
+                continue;
+            }
+            let mut all_equal = true;
+            for item in &group_items {
+                let mut budget = group_candidates[0].file.size.saturating_add(1).max(1);
+                match crate::ops::preconditions::verify_files_content_equal(
+                    &item.target.path,
+                    &sibling,
+                    &mut budget,
+                    cancelled,
+                ) {
+                    Ok(true) => {}
+                    _ => {
+                        all_equal = false;
+                        break;
+                    }
                 }
             }
-            Ok(_) => rejected.push(DuplicateRejection {
-                group_id: c.group_id,
-                path: c.file.path.clone(),
-                reason: "content changed since duplicate discovery".to_string(),
-            }),
-            Err(err) => rejected.push(DuplicateRejection {
-                group_id: c.group_id,
-                path: c.file.path.clone(),
-                reason: err,
-            }),
+            if !all_equal {
+                continue;
+            }
+            let after = match fs::symlink_metadata(&sibling) {
+                Ok(m) if file_identity(&m).matches(&before) => file_identity(&m),
+                _ => continue,
+            };
+            retained_choice = Some(DuplicateRetainedCopy {
+                group_id,
+                copy: VerifiedPath {
+                    path: sibling,
+                    identity: after,
+                    content: ContentFingerprint::File {
+                        size: group_candidates[0].file.size,
+                        digest: expected_hash,
+                    },
+                },
+                expected_digest: expected_hash,
+            });
+            break;
         }
+        let Some(retained_copy) = retained_choice else {
+            reject_group(
+                &mut rejected,
+                "no remaining verified equal copy outside the selected cleanup set",
+                &group_candidates,
+            );
+            failed_groups += 1;
+            continue;
+        };
+        verified.extend(group_verified);
+        items.extend(group_items);
+        retained.push(retained_copy);
     }
-    (verified, rejected)
-}
 
+    let authorization = if failed_groups == 0
+        && rejected.is_empty()
+        && !cancelled()
+        && verified.len() == candidates.len()
+    {
+        let pre = DuplicateCleanupPreconditions { items, retained };
+        pre.validate_shape().ok().map(|_| pre)
+    } else {
+        None
+    };
+    (verified, rejected, authorization)
+}
 fn file_meta(path: &Path) -> Option<DuplicateFile> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_file() {
@@ -755,11 +910,10 @@ fn run_scan(request: &DuplicateRequest, emitter: &DuplicateEmitter, cancel: &Ato
             let independent_copies = inode_counts.len();
             let hardlink_paths = cluster.len().saturating_sub(independent_copies);
             let size = cluster[0].size;
-            // Conservative upper-bound estimate: all duplicate links other
-            // than one representative path. Hardlinked extra paths may free 0
-            // bytes while the inode still has another link.
-            let duplicate_entries = cluster.len().saturating_sub(1) as u64;
-            let reclaimable_estimate = duplicate_entries.saturating_mul(size);
+            // Conservative reclaimable estimate: at least one independent
+            // copy must remain, and extra hardlink paths in the same inode do
+            // not free blocks while another link to that inode remains.
+            let reclaimable_estimate = independent_copies.saturating_sub(1) as u64 * size;
             let group = DuplicateGroup {
                 id: next_group_id,
                 size,
@@ -870,7 +1024,7 @@ mod tests {
         assert_eq!(group.independent_copies, 2);
         assert_eq!(group.hardlink_paths, 1);
         assert_eq!(group.size, 17);
-        assert_eq!(group.reclaimable_estimate, 34);
+        assert_eq!(group.reclaimable_estimate, 17);
         assert!(summary.skipped_symlinks >= 1);
 
         // Verification accepts unchanged files and rejects a changed/hardlink

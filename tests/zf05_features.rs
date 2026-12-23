@@ -153,6 +153,10 @@ fn sample_power(tab: PowerTab, root: &std::path::Path) -> PowerUi {
                     is_dir: false,
                     is_symlink: false,
                 }),
+                left_verified: None,
+                right_verified: None,
+                left_parent_identity: None,
+                right_parent_identity: None,
                 class: CompareClass::Changed,
                 size_equal: Some(true),
                 mtime_equal: Some(false),
@@ -191,6 +195,10 @@ fn sample_power(tab: PowerTab, root: &std::path::Path) -> PowerUi {
                     is_symlink: false,
                 }),
                 right_meta: None,
+                left_verified: None,
+                right_verified: None,
+                left_parent_identity: None,
+                right_parent_identity: None,
                 class: CompareClass::LeftOnly,
                 size_equal: None,
                 mtime_equal: None,
@@ -241,13 +249,13 @@ fn sample_power(tab: PowerTab, root: &std::path::Path) -> PowerUi {
             ],
             independent_copies: 1,
             hardlink_paths: 1,
-            reclaimable_estimate: 1024,
+            reclaimable_estimate: 0,
         }],
         summary: DuplicateSummary {
             groups: 1,
             duplicate_files: 2,
             hardlink_paths: 1,
-            reclaimable_estimate: 1024,
+            reclaimable_estimate: 0,
             ..DuplicateSummary::default()
         },
         phase: "verifying".into(),
@@ -373,6 +381,7 @@ fn sample_power(tab: PowerTab, root: &std::path::Path) -> PowerUi {
                 verified: true,
                 detail: "target identity verified; original path free".into(),
             }],
+            precondition: None,
         }],
         selected: 0,
         status: Some("1 journal receipt verified".into()),
@@ -687,6 +696,10 @@ fn batch_rename_planner_worker_is_generation_tagged_and_reports_real_plan() {
     }
     let plan = plan.expect("plan");
     assert_eq!(plan.ready_count, 1);
+    assert!(
+        plan.authorization.is_some(),
+        "planner must bind verified preview"
+    );
     assert_eq!(
         plan.items[0].new_name.as_deref(),
         Some(std::ffi::OsStr::new("old_alpha.txt"))

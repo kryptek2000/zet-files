@@ -738,7 +738,12 @@ impl CollectionsStore {
         let mut summary = ReconcileSummary::default();
         if !matches!(
             receipt.kind,
-            OperationKind::Rename | OperationKind::Move | OperationKind::BatchRename
+            OperationKind::Rename
+                | OperationKind::Move
+                | OperationKind::BatchRename
+                | OperationKind::RecoveryRename
+                | OperationKind::RecoveryMove
+                | OperationKind::RecoveryBatchRename
         ) {
             return summary;
         }
@@ -1190,6 +1195,7 @@ mod tests {
                 bytes: 0,
                 notes: Vec::new(),
                 target_fingerprint: None,
+                target_content_fingerprint: None,
             }],
             total_bytes: 0,
             attempted_bytes: 0,

@@ -180,6 +180,7 @@ fn item(source: PathBuf, target: Option<PathBuf>, outcome: ItemOutcome) -> Recei
         bytes: 12,
         notes: Vec::new(),
         target_fingerprint: None,
+        target_content_fingerprint: None,
     }
 }
 

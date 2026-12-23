@@ -174,6 +174,10 @@ pub struct BatchRenamePlan {
     pub collision_count: usize,
     pub exists_count: usize,
     pub error: Option<String>,
+    /// Verified source identities/content/destination conditions captured
+    /// when this exact preview was produced. The engine rejects execution
+    /// when this authorization is missing, stale or does not match the plan.
+    pub authorization: Option<crate::ops::preconditions::BatchRenamePreconditions>,
 }
 
 impl BatchRenamePlan {
@@ -449,6 +453,22 @@ pub fn build_plan(sources: &[PathBuf], rules: &RenameRules) -> BatchRenamePlan {
             RenameItemStatus::InvalidName => plan.invalid_count += 1,
             RenameItemStatus::Collision => plan.collision_count += 1,
             RenameItemStatus::TargetExists => plan.exists_count += 1,
+        }
+    }
+    if plan.error.is_none() && plan.can_apply() {
+        let pairs = plan.ready_pairs();
+        let mut budget = crate::ops::preconditions::MAX_PRECONDITION_HASH_BYTES;
+        match crate::ops::preconditions::BatchRenamePreconditions::capture(
+            &pairs,
+            &mut budget,
+            &|| false,
+        ) {
+            Ok(authorization) => plan.authorization = Some(authorization),
+            Err(err) => {
+                plan.error = Some(format!(
+                    "Cannot bind confirmed preview to current source state: {err}"
+                ));
+            }
         }
     }
     plan

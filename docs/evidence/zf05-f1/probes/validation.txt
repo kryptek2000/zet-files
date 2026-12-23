@@ -1,0 +1,47 @@
+recorded_utc=2026-12-23T05:28:45Z
+baseline_audited_commit=8ad925616d9582909368662386f0293050e51cb0
+baseline_binary_sha256=238c6f1a3dfd33a3c164faa9d3231457805cf4d812a97792a3f075d65e920a40
+
+cargo fmt --all -- --check
+  PASS (no diff)
+
+cargo check --offline --workspace --all-targets
+  PASS
+
+cargo clippy --offline --workspace --all-targets -- -D warnings
+  PASS (0 errors, 0 warnings on final source tree)
+
+cargo test --offline --workspace -- --test-threads=1
+  PASS: 221 tests, 0 failed, 0 ignored
+  - src/lib.rs unit tests: 126
+  - src/main.rs: 0
+  - tests/zf00_fixtures.rs: 7
+  - tests/zf01_explorer.rs: 3
+  - tests/zf02_ops.rs: 27
+  - tests/zf02_ui.rs: 4
+  - tests/zf03_features.rs: 9
+  - tests/zf03_ui.rs: 4
+  - tests/zf04_f1_isolation.rs: 3
+  - tests/zf04_f2.rs: 4
+  - tests/zf04_f3.rs: 3
+  - tests/zf04_features.rs: 6
+  - tests/zf04_ui.rs: 5
+  - tests/zf05_f1_preconditions.rs: 10 (ZF-05-F1 regression suite)
+  - tests/zf05_features.rs: 6
+  - tests/zf05_ops.rs: 4
+  - doctests: 0
+  Full log: full-workspace-tests.txt
+
+cargo build --release --locked --offline
+  PASS
+  target/release/zet-files
+  sha256=2543bc4eb75688f46216697d33f5d23e14e3fc69b64d674e5c4b8b771414665d
+  bytes=29482888
+
+Notes:
+- During earlier development reruns, the known pre-existing ZF-04-F1 ffmpeg
+  isolation timeout was observed once and passed on immediate rerun; the final
+  recorded full workspace run above passed cleanly.
+- `find src Cargo.toml Cargo.lock -newer target/release/zet-files` is empty:
+  no source or manifest changed after the release binary was built.
+- No merge, install, release, default-handler change or ZF-06 work occurred.

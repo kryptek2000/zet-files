@@ -27,9 +27,9 @@
 | 100000 | grid | 153.315 | 145.924 | 181.828 | 328.135 | 1.025 | 114.1 |
 | 100000 | list | 150.375 | 142.9 | 185.347 | 333.395 | 1.224 | 114.5 |
 
-## Comparison against ZF-00 baseline (100k entries, warm medians)
+## Comparison against ZF-04 baseline (100k entries, warm medians)
 
-| Metric | ZF-00 baseline list | current list | current grid | Grid vs baseline |
+| Metric | ZF-04 baseline list | current list | current grid | Grid vs baseline |
 |---|---:|---:|---:|---:|
 | Startup first frame ms | 161.390 | 151.988 | 151.244 | -6.3% |
 | First rows presented ms | 193.716 | 180.508 | 184.395 | -4.8% |

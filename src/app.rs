@@ -3700,20 +3700,23 @@ impl App {
                 self.request_batch_plan();
             }
             PowerAction::BatchApply => {
-                let pairs = self
+                let authorization = self
                     .state
                     .power
                     .as_ref()
                     .filter(|power| !power.batch.loading && power.batch.plan.can_apply())
-                    .map(|power| power.batch.plan.ready_pairs());
-                let Some(pairs) = pairs else {
+                    .and_then(|power| power.batch.plan.authorization.clone());
+                let Some(authorization) = authorization else {
                     if let Some(power) = self.state.power.as_mut() {
-                        power.set_status("Plan has unresolved errors or is still being checked");
+                        power.set_status(
+                            "Confirmed plan is missing current verified authorization; refresh preview",
+                        );
                     }
                     self.mark_dirty();
                     return;
                 };
-                let request = OperationRequest::batch_rename(pairs, ConflictPolicy::Ask);
+                let request =
+                    OperationRequest::batch_rename_verified(authorization, ConflictPolicy::Ask);
                 match self.state.submit_operation(&self.ops, request) {
                     Ok(_) => {
                         self.state.ops.open = true;
@@ -3744,67 +3747,61 @@ impl App {
                 self.mark_dirty();
             }
             PowerAction::CompareTransfer(transfer) => {
-                let Some((entry, left, right)) = self.state.power.as_ref().and_then(|power| {
-                    power.compare.selected_entry().cloned().map(|entry| {
-                        (
-                            entry,
-                            power.compare.left.clone(),
-                            power.compare.right.clone(),
-                        )
+                let Some((entry, left, right, request_id)) =
+                    self.state.power.as_ref().and_then(|power| {
+                        power.compare.selected_entry().cloned().map(|entry| {
+                            (
+                                entry,
+                                power.compare.left.clone(),
+                                power.compare.right.clone(),
+                                power.compare.request_id,
+                            )
+                        })
                     })
-                }) else {
+                else {
                     return;
                 };
                 let (Some(left_root), Some(right_root)) = (left, right) else {
                     return;
                 };
-                let (source, dest, move_items) = match transfer {
-                    CompareTransfer::CopyLeftToRight => {
-                        let Some(src) = entry.left.clone() else {
-                            return;
-                        };
-                        let dest =
-                            right_root.join(entry.relative.parent().unwrap_or(Path::new("")));
-                        (src, dest, false)
-                    }
-                    CompareTransfer::MoveLeftToRight => {
-                        let Some(src) = entry.left.clone() else {
-                            return;
-                        };
-                        let dest =
-                            right_root.join(entry.relative.parent().unwrap_or(Path::new("")));
-                        (src, dest, true)
-                    }
-                    CompareTransfer::CopyRightToLeft => {
-                        let Some(src) = entry.right.clone() else {
-                            return;
-                        };
-                        let dest = left_root.join(entry.relative.parent().unwrap_or(Path::new("")));
-                        (src, dest, false)
-                    }
-                    CompareTransfer::MoveRightToLeft => {
-                        let Some(src) = entry.right.clone() else {
-                            return;
-                        };
-                        let dest = left_root.join(entry.relative.parent().unwrap_or(Path::new("")));
-                        (src, dest, true)
+                let (from_left, move_items) = match transfer {
+                    CompareTransfer::CopyLeftToRight => (true, false),
+                    CompareTransfer::MoveLeftToRight => (true, true),
+                    CompareTransfer::CopyRightToLeft => (false, false),
+                    CompareTransfer::MoveRightToLeft => (false, true),
+                };
+                let preconditions = match entry.transfer_preconditions(
+                    from_left,
+                    move_items,
+                    &left_root,
+                    &right_root,
+                    request_id,
+                ) {
+                    Ok(pre) => pre,
+                    Err(err) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(format!("Compare transfer not authorized: {err}"));
+                        }
+                        self.mark_dirty();
+                        return;
                     }
                 };
-                // If comparing two files directly, the destination parent is
-                // the opposite file's parent folder (metadata comes from the
-                // compare worker; no UI-thread filesystem stat).
-                let file_pair = entry.relative.as_os_str().is_empty()
-                    && entry.left_meta.as_ref().is_some_and(|m| !m.is_dir)
-                    && entry.right_meta.as_ref().is_some_and(|m| !m.is_dir);
-                let dest = if file_pair {
-                    dest.parent().map(Path::to_path_buf).unwrap_or(dest)
-                } else {
-                    dest
-                };
+                let source = preconditions.source.path.clone();
+                let dest = preconditions.destination_dir.clone();
                 let request = if move_items {
-                    OperationRequest::move_items(vec![source], dest, ConflictPolicy::Ask)
+                    OperationRequest::verified_compare_move(
+                        source,
+                        dest,
+                        preconditions,
+                        ConflictPolicy::Ask,
+                    )
                 } else {
-                    OperationRequest::copy(vec![source], dest, ConflictPolicy::Ask)
+                    OperationRequest::verified_compare_copy(
+                        source,
+                        dest,
+                        preconditions,
+                        ConflictPolicy::Ask,
+                    )
                 };
                 match self.state.submit_operation(&self.ops, request) {
                     Ok(_) => {
@@ -4474,18 +4471,25 @@ impl App {
                     self.mark_dirty();
                     return;
                 }
+                let Some(precondition) = proposal.precondition.clone() else {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.set_status(
+                            "Recovery proposal is missing verified authorization; refresh ledger",
+                        );
+                    }
+                    self.mark_dirty();
+                    return;
+                };
                 match proposal.action {
                     RecoveryAction::RenameBack { pairs } => {
-                        let requests: Vec<OperationRequest> = pairs
-                            .into_iter()
-                            .filter_map(|(target, source)| {
-                                source.file_name().map(|name| {
-                                    OperationRequest::rename(target, name.to_os_string())
-                                })
-                            })
-                            .collect();
                         let mut started = 0usize;
-                        for request in requests {
+                        for (target, source) in pairs {
+                            let Some(item_pre) = precondition.for_single_item(&target, &source)
+                            else {
+                                continue;
+                            };
+                            let request =
+                                OperationRequest::recovery_rename(item_pre, ConflictPolicy::Ask);
                             if self.state.submit_operation(&self.ops, request).is_ok() {
                                 started += 1;
                             }
@@ -4500,15 +4504,14 @@ impl App {
                     RecoveryAction::MoveBack { moves } => {
                         let mut started = 0usize;
                         for (target, source) in moves {
-                            if let Some(parent) = source.parent() {
-                                let request = OperationRequest::move_items(
-                                    vec![target],
-                                    parent.to_path_buf(),
-                                    ConflictPolicy::Ask,
-                                );
-                                if self.state.submit_operation(&self.ops, request).is_ok() {
-                                    started += 1;
-                                }
+                            let Some(item_pre) = precondition.for_single_item(&target, &source)
+                            else {
+                                continue;
+                            };
+                            let request =
+                                OperationRequest::recovery_move(item_pre, ConflictPolicy::Ask);
+                            if self.state.submit_operation(&self.ops, request).is_ok() {
+                                started += 1;
                             }
                         }
                         if started > 0 {
@@ -4518,8 +4521,11 @@ impl App {
                             power.set_status("Move reversal not started");
                         }
                     }
-                    RecoveryAction::BatchRenameBack { pairs } => {
-                        let request = OperationRequest::batch_rename(pairs, ConflictPolicy::Ask);
+                    RecoveryAction::BatchRenameBack { .. } => {
+                        let request = OperationRequest::recovery_batch_rename(
+                            precondition,
+                            ConflictPolicy::Ask,
+                        );
                         match self.state.submit_operation(&self.ops, request) {
                             Ok(_) => {
                                 self.state.ops.open = true;
@@ -4532,9 +4538,9 @@ impl App {
                             }
                         }
                     }
-                    RecoveryAction::TrashCopiedTargets { targets } => {
-                        let paths: Vec<PathBuf> = targets.into_iter().map(|(t, _)| t).collect();
-                        let request = OperationRequest::trash(paths, ConflictPolicy::Ask);
+                    RecoveryAction::TrashCopiedTargets { .. } => {
+                        let request =
+                            OperationRequest::recovery_trash(precondition, ConflictPolicy::Ask);
                         match self.state.submit_operation(&self.ops, request) {
                             Ok(_) => {
                                 self.state.ops.open = true;
@@ -5551,12 +5557,13 @@ impl App {
 
         self.duplicate_client.begin_drain();
         while let Some(event) = self.duplicate_client.try_recv() {
-            let mut submit_trash: Option<Vec<PathBuf>> = None;
+            let mut submit_auth = None;
             if let DuplicateEvent::Verified {
                 request_id,
                 verified,
                 rejected,
-                ..
+                authorization,
+                cancelled,
             } = &event
                 && self
                     .state
@@ -5564,14 +5571,18 @@ impl App {
                     .as_ref()
                     .is_some_and(|power| power.duplicates.verify_request_id == *request_id)
                 && !verified.is_empty()
+                && rejected.is_empty()
+                && !*cancelled
             {
-                let _ = rejected;
-                submit_trash = Some(verified.iter().map(|v| v.path.clone()).collect());
+                submit_auth = authorization.clone();
             }
-            if let Some(paths) = submit_trash {
+            if let Some(authorization) = submit_auth {
                 match self.state.submit_operation(
                     &self.ops,
-                    OperationRequest::trash(paths, ConflictPolicy::Ask),
+                    OperationRequest::duplicate_cleanup_verified(
+                        authorization,
+                        ConflictPolicy::Ask,
+                    ),
                 ) {
                     Ok(_) => {
                         self.state.ops.open = true;

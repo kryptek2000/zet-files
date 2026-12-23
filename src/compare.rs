@@ -15,6 +15,11 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::ops::preconditions::{
+    CompareTransferPreconditions, DestinationCondition, VerifiedPath, capture_directory_identity,
+};
+use crate::ops::{OperationKind, RecoveryFingerprint};
+
 pub const MAX_COMPARE_DEPTH: usize = 16;
 pub const MAX_COMPARE_ENTRIES: usize = 50_000;
 pub const MAX_CONTENT_COMPARE_BYTES: u64 = 64 * 1024 * 1024;
@@ -103,12 +108,136 @@ pub struct CompareEntry {
     pub right: Option<PathBuf>,
     pub left_meta: Option<CompareMeta>,
     pub right_meta: Option<CompareMeta>,
+    pub left_verified: Option<VerifiedPath>,
+    pub right_verified: Option<VerifiedPath>,
+    pub left_parent_identity: Option<RecoveryFingerprint>,
+    pub right_parent_identity: Option<RecoveryFingerprint>,
     pub class: CompareClass,
     pub size_equal: Option<bool>,
     pub mtime_equal: Option<bool>,
     pub content_equal: Option<bool>,
     pub details: Vec<String>,
     pub diff: Option<TextDiff>,
+}
+
+fn capture_compare_verified(
+    path: &Path,
+    enabled: bool,
+    stopped: &dyn Fn() -> bool,
+) -> Option<VerifiedPath> {
+    if !enabled {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_dir() {
+        return None;
+    }
+    let mut budget = MAX_CONTENT_COMPARE_BYTES;
+    VerifiedPath::capture(path, &mut budget, stopped).ok()
+}
+
+fn capture_parent_identity(path: &Path) -> Option<RecoveryFingerprint> {
+    path.parent()
+        .and_then(|parent| capture_directory_identity(parent).ok())
+}
+
+impl CompareEntry {
+    /// Build the typed transfer authorization from this exact comparison
+    /// result. Missing content verification or destination-parent identity
+    /// fails closed instead of falling back to a path-only operation.
+    pub fn transfer_preconditions(
+        &self,
+        from_left: bool,
+        move_items: bool,
+        left_root: &Path,
+        right_root: &Path,
+        compare_request_id: u64,
+    ) -> Result<CompareTransferPreconditions, String> {
+        let (source, dest, source_verified, dest_parent_identity, opposite_path, opposite_verified) =
+            if from_left {
+                let src = self
+                    .left
+                    .clone()
+                    .ok_or_else(|| "Compare entry is missing on the left side".to_string())?;
+                let dest = right_root.join(self.relative.parent().unwrap_or(Path::new("")));
+                let source_verified = self.left_verified.clone().ok_or_else(|| {
+                    "Compare transfer requires verified source content; enable Verify content and re-run comparison"
+                        .to_string()
+                })?;
+                let parent_identity = self.right_parent_identity.clone().ok_or_else(|| {
+                    "Compare destination folder has no verified identity; re-run comparison"
+                        .to_string()
+                })?;
+                (
+                    src,
+                    dest,
+                    source_verified,
+                    parent_identity,
+                    self.right.clone(),
+                    self.right_verified.clone(),
+                )
+            } else {
+                let src = self
+                    .right
+                    .clone()
+                    .ok_or_else(|| "Compare entry is missing on the right side".to_string())?;
+                let dest = left_root.join(self.relative.parent().unwrap_or(Path::new("")));
+                let source_verified = self.right_verified.clone().ok_or_else(|| {
+                    "Compare transfer requires verified source content; enable Verify content and re-run comparison"
+                        .to_string()
+                })?;
+                let parent_identity = self.left_parent_identity.clone().ok_or_else(|| {
+                    "Compare destination folder has no verified identity; re-run comparison"
+                        .to_string()
+                })?;
+                (
+                    src,
+                    dest,
+                    source_verified,
+                    parent_identity,
+                    self.left.clone(),
+                    self.left_verified.clone(),
+                )
+            };
+        let file_pair = self.relative.as_os_str().is_empty()
+            && self.left_meta.as_ref().is_some_and(|m| !m.is_dir)
+            && self.right_meta.as_ref().is_some_and(|m| !m.is_dir);
+        let dest = if file_pair {
+            dest.parent().map(Path::to_path_buf).unwrap_or(dest)
+        } else {
+            dest
+        };
+        let target_name = source
+            .file_name()
+            .ok_or_else(|| "Compare source has no filename".to_string())?;
+        let target_path = dest.join(target_name);
+        let target_condition = if opposite_path.as_deref() == Some(target_path.as_path()) {
+            let verified = opposite_verified.ok_or_else(|| {
+                "Compare destination exists without verified content; re-run comparison with Verify content ON"
+                    .to_string()
+            })?;
+            DestinationCondition::VerifiedExisting { path: verified }
+        } else {
+            DestinationCondition::Absent {
+                parent_identity: dest_parent_identity.clone(),
+            }
+        };
+        let preconditions = CompareTransferPreconditions {
+            compare_request_id,
+            transfer_kind: if move_items {
+                OperationKind::Move
+            } else {
+                OperationKind::Copy
+            },
+            source: source_verified,
+            destination_dir: dest,
+            destination_dir_identity: dest_parent_identity,
+            target_path,
+            target_condition,
+        };
+        preconditions.validate_shape()?;
+        Ok(preconditions)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -505,6 +634,10 @@ fn compare_single_pair(
         right: Some(right.to_path_buf()),
         left_meta: lm.as_ref().ok().cloned(),
         right_meta: rm.as_ref().ok().cloned(),
+        left_verified: capture_compare_verified(left, request.compare_content, cancelled),
+        right_verified: capture_compare_verified(right, request.compare_content, cancelled),
+        left_parent_identity: capture_parent_identity(left),
+        right_parent_identity: capture_parent_identity(right),
         class: CompareClass::Unknown,
         size_equal: None,
         mtime_equal: None,
@@ -711,12 +844,22 @@ fn run_compare(
         return;
     };
     if lm.is_dir != rm.is_dir {
+        let left_verified =
+            capture_compare_verified(&request.left, request.compare_content, &stopped);
+        let right_verified =
+            capture_compare_verified(&request.right, request.compare_content, &stopped);
+        let left_parent_identity = capture_parent_identity(&request.left);
+        let right_parent_identity = capture_parent_identity(&request.right);
         let entry = CompareEntry {
             relative: PathBuf::new(),
             left: Some(request.left.clone()),
             right: Some(request.right.clone()),
             left_meta: Some(lm),
             right_meta: Some(rm),
+            left_verified,
+            right_verified,
+            left_parent_identity,
+            right_parent_identity,
             class: CompareClass::Changed,
             size_equal: None,
             mtime_equal: None,
@@ -798,12 +941,42 @@ fn run_compare(
                     SideOnly::Left => (CompareClass::LeftOnly, "only present on left"),
                     SideOnly::Right => (CompareClass::RightOnly, "only present on right"),
                 };
+                let left_verified = (side == SideOnly::Left)
+                    .then(|| capture_compare_verified(&path, request.compare_content, &stopped))
+                    .flatten();
+                let right_verified = (side == SideOnly::Right)
+                    .then(|| capture_compare_verified(&path, request.compare_content, &stopped))
+                    .flatten();
+                let left_parent_identity = if side == SideOnly::Left {
+                    capture_parent_identity(&path)
+                } else {
+                    capture_directory_identity(
+                        &request
+                            .left
+                            .join(child_rel.parent().unwrap_or(Path::new(""))),
+                    )
+                    .ok()
+                };
+                let right_parent_identity = if side == SideOnly::Right {
+                    capture_parent_identity(&path)
+                } else {
+                    capture_directory_identity(
+                        &request
+                            .right
+                            .join(child_rel.parent().unwrap_or(Path::new(""))),
+                    )
+                    .ok()
+                };
                 let entry = CompareEntry {
                     relative: child_rel.clone(),
                     left: (side == SideOnly::Left).then_some(path.clone()),
                     right: (side == SideOnly::Right).then_some(path.clone()),
                     left_meta: (side == SideOnly::Left).then(|| meta.clone()).flatten(),
                     right_meta: (side == SideOnly::Right).then(|| meta.clone()).flatten(),
+                    left_verified,
+                    right_verified,
+                    left_parent_identity,
+                    right_parent_identity,
                     class,
                     size_equal: None,
                     mtime_equal: None,
@@ -884,12 +1057,20 @@ fn run_compare(
                 }
                 (true, false) => {
                     let meta = CompareMeta::from_path(&lp).ok();
+                    let left_verified =
+                        capture_compare_verified(&lp, request.compare_content, &stopped);
+                    let left_parent_identity = capture_directory_identity(&left_dir).ok();
+                    let right_parent_identity = capture_directory_identity(&right_dir).ok();
                     let entry = CompareEntry {
                         relative: child_rel.clone(),
                         left: Some(lp.clone()),
                         right: None,
                         left_meta: meta.clone(),
                         right_meta: None,
+                        left_verified,
+                        right_verified: None,
+                        left_parent_identity,
+                        right_parent_identity,
                         class: CompareClass::LeftOnly,
                         size_equal: None,
                         mtime_equal: None,
@@ -912,12 +1093,20 @@ fn run_compare(
                 }
                 (false, true) => {
                     let meta = CompareMeta::from_path(&rp).ok();
+                    let right_verified =
+                        capture_compare_verified(&rp, request.compare_content, &stopped);
+                    let left_parent_identity = capture_directory_identity(&left_dir).ok();
+                    let right_parent_identity = capture_directory_identity(&right_dir).ok();
                     let entry = CompareEntry {
                         relative: child_rel.clone(),
                         left: None,
                         right: Some(rp.clone()),
                         left_meta: None,
                         right_meta: meta.clone(),
+                        left_verified: None,
+                        right_verified,
+                        left_parent_identity,
+                        right_parent_identity,
                         class: CompareClass::RightOnly,
                         size_equal: None,
                         mtime_equal: None,

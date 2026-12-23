@@ -2188,7 +2188,30 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
                     .recovery
                     .proposals
                     .get(*i)
-                    .map(|p| format!("{} {}", p.action.label(), p.summary))
+                    .map(|p| {
+                        let direction = p.items.first().map(|item| {
+                            let (from, to) = p.reversal_direction(item);
+                            let from = crate::fs::display_path(&from, Some(&state.home));
+                            match to {
+                                Some(to) => format!(
+                                    "reverse {} to {}",
+                                    from,
+                                    crate::fs::display_path(&to, Some(&state.home))
+                                ),
+                                None => format!(
+                                    "trash copied target {}; retained original {}",
+                                    from,
+                                    crate::fs::display_path(&item.source, Some(&state.home))
+                                ),
+                            }
+                        });
+                        match direction {
+                            Some(direction) => {
+                                format!("{} {} — {}", p.action.label(), p.summary, direction)
+                            }
+                            None => format!("{} {}", p.action.label(), p.summary),
+                        }
+                    })
                     .unwrap_or_else(|| "Recovery proposal".to_string()),
                 _ => format!("{action:?}"),
             };

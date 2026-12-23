@@ -5560,7 +5560,9 @@ impl<'a> Builder<'a> {
             "Copy L → R",
             PowerAction::CompareTransfer(CompareTransfer::CopyLeftToRight),
             false,
-            selected.as_ref().is_some_and(|e| e.left.is_some()) && !self.state.is_trash(),
+            selected.as_ref().is_some_and(|e| {
+                e.left.is_some() && e.left_verified.is_some() && e.right_parent_identity.is_some()
+            }) && !self.state.is_trash(),
         );
         self.power_button(
             layer,
@@ -5569,7 +5571,9 @@ impl<'a> Builder<'a> {
             "Move L → R",
             PowerAction::CompareTransfer(CompareTransfer::MoveLeftToRight),
             false,
-            selected.as_ref().is_some_and(|e| e.left.is_some()) && !self.state.is_trash(),
+            selected.as_ref().is_some_and(|e| {
+                e.left.is_some() && e.left_verified.is_some() && e.right_parent_identity.is_some()
+            }) && !self.state.is_trash(),
         );
         self.power_button(
             layer,
@@ -5578,7 +5582,9 @@ impl<'a> Builder<'a> {
             "Copy R → L",
             PowerAction::CompareTransfer(CompareTransfer::CopyRightToLeft),
             false,
-            selected.as_ref().is_some_and(|e| e.right.is_some()) && !self.state.is_trash(),
+            selected.as_ref().is_some_and(|e| {
+                e.right.is_some() && e.right_verified.is_some() && e.left_parent_identity.is_some()
+            }) && !self.state.is_trash(),
         );
         self.power_button(
             layer,
@@ -5587,7 +5593,9 @@ impl<'a> Builder<'a> {
             "Move R → L",
             PowerAction::CompareTransfer(CompareTransfer::MoveRightToLeft),
             false,
-            selected.as_ref().is_some_and(|e| e.right.is_some()) && !self.state.is_trash(),
+            selected.as_ref().is_some_and(|e| {
+                e.right.is_some() && e.right_verified.is_some() && e.left_parent_identity.is_some()
+            }) && !self.state.is_trash(),
         );
         let summary = &compare.summary;
         let summary_text = format!(
@@ -7076,18 +7084,23 @@ impl<'a> Builder<'a> {
                 if dy > detail.bottom() - 70.0 {
                     break;
                 }
-                let src = crate::fs::display_path(&item.source, Some(&self.state.home));
-                let tgt = item
-                    .target
-                    .as_ref()
-                    .map(|t| crate::fs::display_path(t, Some(&self.state.home)))
-                    .unwrap_or_else(|| "—".to_string());
-                layer.text(
-                    self.text.fit_line(
-                        &format!("{} → {}", src, tgt),
-                        TextStyle::mono(9.5, 500),
-                        detail.w - 20.0,
+                let (from, to) = proposal.reversal_direction(item);
+                let from_display = crate::fs::display_path(&from, Some(&self.state.home));
+                let direction = match to {
+                    Some(to) => format!(
+                        "Reverse: {} → {}",
+                        from_display,
+                        crate::fs::display_path(&to, Some(&self.state.home))
                     ),
+                    None => format!(
+                        "Trash copied target: {} (retained original: {})",
+                        from_display,
+                        crate::fs::display_path(&item.source, Some(&self.state.home))
+                    ),
+                };
+                layer.text(
+                    self.text
+                        .fit_line(&direction, TextStyle::mono(9.5, 500), detail.w - 20.0),
                     detail.x + 10.0,
                     dy,
                     Rgba::opaque(if item.verified {
