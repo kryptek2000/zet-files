@@ -1,0 +1,36 @@
+recorded_utc=2026-12-23T00:18:00Z
+host_os=Omarchy (Arch-like), Linux 7.3.6-17-omarchy x86_64
+cpu=Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz (4 threads)
+memory=7.6 GiB total
+rustc=rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo=cargo 1.99.1 (5f94df478 2026-08-27)
+python=Python 3.14.10
+host_compositor=Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean
+host_monitor=eDP-1 1920x1080 scale 1.5 (1280x720 logical)
+host_session_locked_at_final_probe=true (omarchy system lock engaged 2026-12-22T23:51:37Z; dpms_status=false)
+host_activewindow_while_locked=none (wdm/display lock prevents pixel focus/input probes on host workspace)
+candidate_binary=/home/bandit/Projects/zet-files/target/release/zet-files
+candidate_binary_sha256=238c6f1a3dfd33a3c164faa9d3231457805cf4d812a97792a3f075d65e920a40
+candidate_binary_bytes=29230128
+candidate_source_head_at_build=f46718fbb5b73913d1e8e2baa41914a99b537d2e (src/Cargo tree identical; final docs/evidence closure commit changes no source)
+atspi_enabled_runtime=gdbus call --session --dest org.a11y.Bus ... IsEnabled true (runtime property only)
+
+final_live_probe_runner=tools/probes/zf05_nested_hyprland_probe.sh
+final_live_probe_compositor=real Hyprland 0.57.2 (same executable) nested via its Wayland backend inside a disposable headless Sway 1.12 session (WLR_BACKENDS=headless, WLR_RENDERER=gles2, LIBGL_ALWAYS_SOFTWARE=1, 1280x720@scale1 output, temp-only config)
+compat_note=Hyprland 0.57 requests xdg_wm_base v6 while Sway 1.12 advertises v5; the runner compiles a temp LD_PRELOAD shim that caps only that wl_registry bind to v5 for the nested Hyprland process. The tested release binary, probe, hyprctl, wtype, zf-pointer, grim and AT-SPI paths are unchanged. No owner config is read or modified by the nested compositor.
+final_live_probe_tools=hyprctl (nested Hyprland IPC), real AT-SPI actions, wtype 0.4.0 virtual keyboard, tools/zf-pointer release virtual pointer including scroll and Finger-source scroll-pixel, grim screencopy, isolate ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR/CACHE_DIR under temp dirs
+final_live_probe_fixture=/tmp/zet-zf05-live-alqyf7u6/fixture (disposable; removed by probe)
+final_live_probe_artifacts=docs/evidence/zf05/captures/*.png, docs/evidence/zf05/probes/*.txt, zf05-live-results.json, live-probe-console.txt (all captured from candidate binary SHA-256 238c6f1a...)
+
+earlier_owner_session_run=2026-12-22T23:45:53Z release binary 332021ac4c03b6dc1e58f86fbae7d506bbfd56926281e9bfd2c090a546fe049b (feature-equivalent pre-closure build with debug instrumentation and pre-gap header spacing) passed the full owner-session Hyprland eDP-1 probe; preserved in /tmp/opencode/zf05-rel-full at development time, not used as final-binary evidence because final binary has header spacing/debug cleanup changes.
+
+offscreen_capture_runner=tools/capture/run_zf05_captures.sh
+offscreen_capture_renderer=real wgpu Vulkan / IntegratedGpu / Intel HD Graphics 620 (KBL GT2) / Intel Mesa 26.3.1 / Rgba8UnormSrgb 2160x1350 (logical 1440x900 @1.5) while host session locked
+offscreen_capture_outputs=docs/evidence/zf05/offscreen/{batch-rename,compare,duplicates,storage,collections,recovery}.png
+
+feature_benchmark_runner=tools/bench/bench_zf05.py
+feature_benchmark_binary=238c6f1a...; headless production workers; fixture 10,156 entries / 10,152 files / 11,422,794 logical bytes; page cache not dropped; disposable /tmp/zet-zf05-bench-_b3ghzb4 removed
+explorer_benchmark_runner=tools/bench/run_benchmarks.py
+explorer_benchmark_session=host Hyprland 0.57.2 Wayland surface, 10k/100k x list/grid, 3 warm + 1 first-run, isolated config each run; executed while owner session locked (no user input used); baseline docs/evidence/zf04/benchmarks/explorer/summary.json (binary ccef5eb6..., accepted ZF-04). Raw summary records same 1280x720 logical / scale 1.5 geometry as ZF-04.
+isolation=All tests/captures/probes/benchmarks used disposable /tmp fixtures and isolated ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR/CACHE_DIR; owner files, Trash, cache, journal, preferences, default handler and Omarchy/Hyprland configuration were not modified.
+leftover_processes=none (pgrep zet-files/extra sway/extra Hyprland = 0; only owner Hyprland watchdog process 1162 remains)

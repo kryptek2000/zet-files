@@ -325,6 +325,8 @@ ZF-05 evidence commands:
 tools/capture/run_zf05_captures.sh docs/evidence/zf05/offscreen
 python3 tools/probes/zf05_live_probe.py --binary target/release/zet-files \
   --out docs/evidence/zf05
+# locked/display-unavailable fallback (real Hyprland nested in headless Sway):
+tools/probes/zf05_nested_hyprland_probe.sh target/release/zet-files docs/evidence/zf05
 python3 tools/bench/bench_zf05.py --binary target/release/zet-files \
   --out docs/evidence/zf05/benchmarks/features --files-per-side 5000
 python3 tools/bench/run_benchmarks.py --binary target/release/zet-files \

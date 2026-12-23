@@ -1,0 +1,34 @@
+== ZF-05 Power Organization live native Hyprland verification ==
+date_utc=2026-12-23T00:16:34Z
+binary=/home/bandit/Projects/zet-files/target/release/zet-files
+binary_sha256=238c6f1a3dfd33a3c164faa9d3231457805cf4d812a97792a3f075d65e920a40
+fixture=/tmp/zet-zf05-live-alqyf7u6/fixture (disposable, isolated ZET_FILES_* dirs)
+== Places rail wheel direction / bounds / touchpad / isolation ==
+rail wheel down: before=[] after=['Collection 07', 'Collection 08', 'Collection 09', 'Collection 10', 'Collection 11', 'Collection 12', 'Collection 13', 'Collection 14', 'Collection 15', 'Collection 16', 'Text project', '#Important', 'Text files']
+rail wheel up 40: visible collections=[]
+rail wheel down 80: visible collections=['Collection 07', 'Collection 08', 'Collection 09', 'Collection 10', 'Collection 11', 'Collection 12', 'Collection 13', 'Collection 14', 'Collection 15', 'Collection 16', 'Text project', '#Important', 'Text files']
+rail touchpad pixel scroll down: before=[] after=['Collection 07', 'Collection 08', 'Collection 09', 'Collection 10', 'Collection 11', 'Collection 12', 'Collection 13', 'Collection 14', 'Collection 15', 'Collection 16', 'Text project', '#Important', 'Text files']
+rail wheel verification OK
+
+== Batch Rename workspace ==
+/home/bandit/Projects/zet-files/tools/probes/zf05_live_probe.py:252: DeprecationWarning: Atspi.Action.get_action_name is deprecated
+  acts.append(Atspi.Action.get_action_name(node, i))
+batch preview: ready plan with 2 items; applying through operation engine
+
+== Compare workspace with Commander ==
+compare workspace: Commander left/right dirs, verified content, diff.txt selected
+
+== Duplicate Finder workspace ==
+duplicates: hardlink distinguished; explicitly checked dup-b.bin moved to isolated Trash (['dup-b.bin'])
+
+== Storage Intelligence workspace ==
+storage workspace: real report rendered; treemap drilled into sub
+
+== Smart Collections workspace ==
+collections workspace: explicit paths, tag, and filter saved search resolved real files
+
+== Advanced Recovery workspace ==
+recovery: batch rename reversed through engine; files restored
+recovery: verified copied target trashed through engine; isolated Trash=['recover-source.txt', 'dup-b.bin']
+
+== ZF-05 live probe complete ==

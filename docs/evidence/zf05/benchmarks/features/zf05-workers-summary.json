@@ -1,0 +1,37 @@
+{
+  "date_utc": "2026-12-22T23:56:07Z",
+  "binary": "/home/bandit/Projects/zet-files/target/release/zet-files",
+  "binary_sha256": "238c6f1a3dfd33a3c164faa9d3231457805cf4d812a97792a3f075d65e920a40",
+  "fixture": "/tmp/zet-zf05-bench-_b3ghzb4/fixture",
+  "fixture_entries": 10156,
+  "fixture_files": 10152,
+  "fixture_bytes": 11422794,
+  "worker_process_wall_ms": 958.275,
+  "workers": {
+    "fixture": "/tmp/zet-zf05-bench-_b3ghzb4/fixture",
+    "duplicates": {
+      "cold_ms": 219.261,
+      "warm_ms": 219.729,
+      "groups": 2561,
+      "reclaimable_estimate": 10222376
+    },
+    "storage": {
+      "cold_ms": 41.438,
+      "warm_ms": 39.835,
+      "nodes": 10157,
+      "logical_bytes": 11418570,
+      "allocated_bytes": 41533440
+    },
+    "compare": {
+      "cold_ms": 196.381,
+      "warm_ms": 198.628,
+      "entries": 5000,
+      "content_verified": 5000
+    },
+    "collections_filter": {
+      "cold_ms": 18.802,
+      "warm_ms": 17.626,
+      "matched": 5000
+    }
+  }
+}

@@ -291,6 +291,7 @@ class Probe:
         self.monitor_w = 1920
         self.monitor_h = 1080
         self.output_name = "eDP-1"
+        self.ptr_target = None
         self.lines = []
         self.results = {}
         self.artifacts = []
@@ -442,7 +443,13 @@ class Probe:
         x = round((at[0] + 30) * self.scale)
         y = round((at[1] + 20) * self.scale)
         px, py = self.ptr_protocol_coords(x, y)
-        sh([str(self.ptr), "move", str(px), str(py), "sleep", "80"])
+        # Enter at a nearby point then move exactly to the target so
+        # compositors that only emit wl_pointer.enter for a fresh virtual
+        # pointer still deliver a real motion event to the app.
+        sh([
+            str(self.ptr), "move", str(px + 2), str(py + 2), "sleep", "40",
+            "move", str(px), str(py), "sleep", "80",
+        ])
         time.sleep(0.15)
         wait_for(lambda: active_window().get("pid") == self.pid, 5, "app focused")
 
@@ -464,8 +471,23 @@ class Probe:
         args = list(args)
         if len(args) >= 3 and args[0] == "move":
             px, py = self.ptr_protocol_coords(float(args[1]), float(args[2]))
-            args[1] = str(px)
-            args[2] = str(py)
+            self.ptr_target = (px, py)
+            rest = args[3:]
+            args = [
+                "move", str(px + 2), str(py + 2), "sleep", "40",
+                "move", str(px), str(py), *rest,
+            ]
+        elif self.ptr_target is not None:
+            # Keep the virtual pointer alive in this invocation and deliver a
+            # motion event before axis/button input. Some compositors emit
+            # PointerLeft when a previous virtual pointer is destroyed, which
+            # would otherwise clear the app's cached pointer position before
+            # the wheel/scroll event arrives.
+            px, py = self.ptr_target
+            args = [
+                "move", str(px + 2), str(py + 2), "sleep", "40",
+                "move", str(px), str(py), "sleep", "40", *args,
+            ]
         run([str(self.ptr), *args], timeout=20)
         time.sleep(0.2)
 
@@ -507,7 +529,7 @@ class Probe:
         top_collections = self.visible_collections()
         self.screenshot("rail-before.png")
         # Wheel down several notches: rail moves forward/down to later rows.
-        self.pointer("scroll", "down", "6", "sleep", "350")
+        self.pointer("scroll", "down", "24", "sleep", "350")
         after_down = self.visible_collections()
         after_down_explorer = self.a11y.list_box_items()
         self.echo(f"rail wheel down: before={top_collections} after={after_down}")
@@ -515,9 +537,9 @@ class Probe:
         assert after_down != top_collections and any(n.startswith("Collection ") for n in after_down), "wheel down should reveal later Smart Collections rows"
         assert after_down_explorer == before_explorer, "rail wheel must not scroll explorer"
         # Wheel up should reverse toward top (collections disappear again).
-        self.pointer("scroll", "up", "20", "sleep", "350")
+        self.pointer("scroll", "up", "40", "sleep", "350")
         after_up = self.visible_collections()
-        self.echo(f"rail wheel up 20: visible collections={after_up}")
+        self.echo(f"rail wheel up 40: visible collections={after_up}")
         self.screenshot("rail-after-wheel-up.png")
         assert not any(n.startswith("Collection ") for n in after_up), "wheel up should return rail toward top"
         # Top boundary: extra up does nothing.
@@ -555,7 +577,7 @@ class Probe:
         self.results["rail"] = {
             "top_visible": top_collections,
             "after_wheel_down": after_down,
-            "after_wheel_up_20": after_up,
+            "after_wheel_up_40": after_up,
             "bottom_visible": bottom,
             "after_touchpad_pixels": after_pixel,
             "explorer_unchanged": after_down_explorer == before_explorer and pixel_explorer == before_explorer,

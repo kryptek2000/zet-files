@@ -1,0 +1,94 @@
+[frame] name='ZET Files — left' description='/tmp/zet-zf05-live-alqyf7u6/fixture/left' actions=[] states=enabled,sensitive,showing,visible
+  [tool bar] name='Navigation' description='' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Back' description='' actions=[] states=showing,visible
+    [button] name='Forward' description='' actions=[] states=showing,visible
+    [button] name='Up' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [toggle button] name='Search this folder' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Refresh folder and theme' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Hide inspector' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [toggle button] name='List view' description='' actions=['click'] states=enabled,pressed,sensitive,showing,visible
+    [toggle button] name='Grid view' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [toggle button] name='Show hidden files' description='0 hidden entries in this folder' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Go to Root' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Go to tmp' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Go to zet-zf05-live-alqyf7u6' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Go to fixture' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [link] name='Current location: left' description='' actions=[] states=enabled,selectable,selected,sensitive,showing,visible
+    [button] name='Edit folder path' description='/tmp/zet-zf05-live-alqyf7u6/fixture/left' actions=['click'] states=enabled,sensitive,showing,visible
+  [page tab list] name='Tabs' description='' actions=[] states=enabled,horizontal,sensitive,showing,visible
+    [page tab] name='Tab 1: left' description='/tmp/zet-zf05-live-alqyf7u6/fixture/left (active tab)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible
+    [button] name='Close tab 1' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='New tab' description='' actions=['click'] states=enabled,sensitive,showing,visible
+  [landmark] name='Places' description='' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Collapse places rail' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Home: ~' description='~' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Documents: ~/Documents' description='~/Documents' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Downloads: ~/Downloads' description='~/Downloads' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Music: ~/Music' description='~/Music' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Pictures: ~/Pictures' description='~/Pictures' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Videos: ~/Videos' description='~/Videos' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='File System: /' description='Current folder. /' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible
+    [button] name='Trash: Trash' description='Deleted items (restore-only; nothing permanently deleted here)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Device root: /' description='/dev/mapper/root; 76.9 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Device root: /var/log' description='/dev/mapper/root; 76.9 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Device root: /home' description='/dev/mapper/root; 76.9 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Device root: /var/cache/pacman/pkg' description='/dev/mapper/root; 76.9 GiB free of 236 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Device SK hynix SC311 S · sda1: /boot' description='/dev/sda1; 1.7 GiB free of 2.0 GiB; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Device SK hynix SC311 S · sda: not mounted' description='/dev/sda; 238 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Device SK hynix SC311 S · sda2: not mounted' description='/dev/sda2; 236 GiB total; filesystem device' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 07' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 08' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 09' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 10' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 11' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 12' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 13' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 14' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 15' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collection 16' description='collection with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Text project' description='filter collection: .txt' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='#Important' description='tag with 1 path reference(s)' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Text files' description='saved search: .txt' actions=['click'] states=enabled,sensitive,showing,visible
+  [list box] name='Files in /tmp/zet-zf05-live-alqyf7u6/fixture/left — 11 items' description='' actions=[] states=enabled,sensitive,showing,vertical,visible
+    [list item] name='sub' description='Folder, not applicable, modified Dec 22 2026, 19:16, permissions rwxr-xr-x (755)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='alpha.txt' description='Text document, 29 bytes, modified Dec 22 2026, 19:16, permissions rw-r--r-- (644)' actions=['click'] states=enabled,selectable,selected,sensitive,showing,visible
+    [list item] name='beta.txt' description='Text document, 10 bytes, modified Dec 22 2026, 19:16, permissions rw-r--r-- (644); primary selection' actions=['click'] states=enabled,focusable,selectable,selected,sensitive,showing,visible
+    [list item] name='diff.txt' description='Text document, 17 bytes, modified Dec 22 2026, 19:16, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='dup-a.bin' description='File, 3.8 KiB (3,840 bytes), modified Dec 22 2026, 19:16, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='dup-b.bin' description='File, 3.8 KiB (3,840 bytes), modified Dec 22 2026, 19:16, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='gamma.txt' description='Text document, 11 bytes, modified Dec 22 2026, 19:16, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='hardlink.bin' description='File, 3.8 KiB (3,840 bytes), modified Dec 22 2026, 19:16, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='large.bin' description='File, 64.0 KiB (65,536 bytes), modified Dec 22 2026, 19:16, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='recover-source.txt' description='Text document, 11 bytes, modified Dec 22 2026, 19:16, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+    [list item] name='sparse.bin' description='File, 1.0 MiB (1,048,576 bytes), modified Dec 22 2026, 19:16, permissions rw-r--r-- (644)' actions=['click'] states=enabled,sensitive,showing,visible
+  [panel] name='Inspector' description='' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='Collapse inspector' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [label] name='2 items selected' description='' actions=[] states=enabled,sensitive,showing,visible
+    [label] name='Kinds: 2 files' description='' actions=[] states=enabled,sensitive,showing,visible
+    [label] name='Location: /tmp/zet-zf05-live-alqyf7u6/fixture/left' description='' actions=[] states=enabled,sensitive,showing,visible
+    [label] name='Size: 39 bytes' description='' actions=[] states=enabled,sensitive,showing,visible
+    [label] name='Selected: 2 of 11 visible' description='' actions=[] states=enabled,sensitive,showing,visible
+  [status bar] name='11 items · 2 selected' description='' actions=[] states=enabled,sensitive,showing,visible
+  [button] name='Operations' description='' actions=['click'] states=enabled,sensitive,showing,visible
+  [dialog] name='Power Organization — Batch Rename' description='Dry-run preview, collisions and safe chains' actions=[] states=enabled,sensitive,showing,visible
+    [button] name='×' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Batch Rename' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Compare' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Duplicates' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Storage' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Collections' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Recovery' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Regex: literal' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Case: sensitive' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Numbering: off' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Number at: Before ext' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Name case: Keep' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Extension: Keep' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [button] name='Confirm Rename (2 ready)' description='' actions=['click'] states=enabled,sensitive,showing,visible
+    [entry] name='Find' description='' actions=['click'] states=editable,enabled,selectable-text,sensitive,showing,single-line,visible
+    [entry] name='Replace' description='' actions=['click'] states=editable,enabled,selectable-text,sensitive,showing,single-line,visible
+    [entry] name='Prefix' description='' actions=['click'] states=editable,enabled,selectable-text,sensitive,showing,single-line,visible
+    [entry] name='Suffix' description='' actions=['click'] states=editable,enabled,selectable-text,sensitive,showing,single-line,visible
+    [entry] name='Start' description='' actions=['click'] states=editable,enabled,selectable-text,sensitive,showing,single-line,visible
+    [entry] name='Padding' description='' actions=['click'] states=editable,enabled,selectable-text,sensitive,showing,single-line,visible
+    [entry] name='Extension' description='' actions=['click'] states=editable,enabled,selectable-text,sensitive,showing,single-line,visible

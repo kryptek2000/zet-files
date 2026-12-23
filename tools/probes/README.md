@@ -85,3 +85,11 @@ are never shipped in the application binary and are not run by headless CI.
   runtime (no config change); pointer coordinates adapt to the current monitor
   scale/extent. `tools/zf-pointer scroll-pixel` provides high-resolution
   touchpad-style axis events (`AxisSource::Finger`) for the accumulation check.
+- `zf05_nested_hyprland_probe.sh [BINARY] [OUT_DIR]` — fallback runner used for
+  final ZF-05 evidence while the owner's display session was locked: launches
+  real Hyprland 0.57.2 (Wayland backend) nested in a disposable headless Sway
+  1.12 output at 1280×720 with temp-only config and runs `zf05_live_probe.py`
+  against it. Includes a temp `LD_PRELOAD` compatibility shim capping only
+  `xdg_wm_base` v6→v5 for Sway; the tested release binary and all actual
+  `hyprctl`/`wtype`/`zf-pointer`/`grim`/AT-SPI paths are unchanged. Never
+  touches owner config/state/Trash/cache.
