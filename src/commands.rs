@@ -44,6 +44,12 @@ pub enum CommandId {
     LensNextPage,
     Refresh,
     OperationsCenter,
+    OpenBatchRename,
+    OpenCompare,
+    OpenDuplicates,
+    OpenStorage,
+    OpenCollections,
+    OpenRecovery,
 }
 
 #[derive(Debug, Clone)]
@@ -372,6 +378,62 @@ pub fn commands(state: &AppState) -> Vec<PaletteCommand> {
             "Ctrl+J",
             true,
             "",
+        ),
+        cmd(
+            CommandId::OpenBatchRename,
+            "Batch rename selection…",
+            "Organize",
+            "",
+            selected > 0 && !trash,
+            if trash {
+                "Batch rename is unavailable in Trash"
+            } else {
+                "Select one or more items first"
+            },
+        ),
+        cmd(
+            CommandId::OpenCompare,
+            "Compare Commander panes",
+            "Organize",
+            "",
+            in_commander && !trash,
+            if in_commander {
+                "Compare is unavailable in Trash"
+            } else {
+                "Enable ZET Commander first"
+            },
+        ),
+        cmd(
+            CommandId::OpenDuplicates,
+            "Find duplicate files…",
+            "Organize",
+            "",
+            !trash,
+            "Duplicate Finder is unavailable in Trash",
+        ),
+        cmd(
+            CommandId::OpenStorage,
+            "Storage analysis…",
+            "Organize",
+            "",
+            !trash,
+            "Storage analysis is unavailable in Trash",
+        ),
+        cmd(
+            CommandId::OpenCollections,
+            "Smart Collections, tags & saved searches…",
+            "Organize",
+            "",
+            true,
+            "",
+        ),
+        cmd(
+            CommandId::OpenRecovery,
+            "Recovery: verify reversible journal receipts…",
+            "Organize",
+            "",
+            !state.ops.receipts.is_empty(),
+            "No journal receipts yet",
         ),
     ];
     out

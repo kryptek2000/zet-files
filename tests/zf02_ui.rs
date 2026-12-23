@@ -273,6 +273,7 @@ fn operations_center_exposes_progress_cancel_and_receipts() {
             error: None,
             bytes: 0,
             notes: Vec::new(),
+            target_fingerprint: None,
         }],
         total_bytes: 0,
         attempted_bytes: 0,

@@ -35,6 +35,7 @@ pub use trash::{TrashEntry, list_trash};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +44,7 @@ pub enum OperationKind {
     CreateFile,
     CreateFolder,
     Rename,
+    BatchRename,
     Copy,
     Move,
     Trash,
@@ -56,6 +58,7 @@ impl OperationKind {
             Self::CreateFile => "New File",
             Self::CreateFolder => "New Folder",
             Self::Rename => "Rename",
+            Self::BatchRename => "Batch Rename",
             Self::Copy => "Copy",
             Self::Move => "Move",
             Self::Trash => "Move to Trash",
@@ -68,6 +71,7 @@ impl OperationKind {
             Self::CreateFile => "Creating",
             Self::CreateFolder => "Creating",
             Self::Rename => "Renaming",
+            Self::BatchRename => "Renaming batch",
             Self::Copy => "Copying",
             Self::Move => "Moving",
             Self::Trash => "Trashing",
@@ -76,7 +80,10 @@ impl OperationKind {
         }
     }
     pub fn is_destructive_source(self) -> bool {
-        matches!(self, Self::Move | Self::Trash | Self::Rename)
+        matches!(
+            self,
+            Self::Move | Self::Trash | Self::Rename | Self::BatchRename
+        )
     }
 }
 
@@ -117,6 +124,8 @@ pub struct OperationRequest {
     pub restore_to: Option<PathBuf>,
     /// Optional archive entry names (raw bytes) for selective extraction.
     pub archive_entries: Option<Vec<Vec<u8>>>,
+    /// Explicit target paths aligned with `sources` for BatchRename.
+    pub targets: Vec<PathBuf>,
     pub policy: ConflictPolicy,
 }
 
@@ -129,6 +138,7 @@ impl OperationRequest {
             name: Some(name),
             restore_to: None,
             archive_entries: None,
+            targets: Vec::new(),
             policy: ConflictPolicy::Ask,
         }
     }
@@ -140,6 +150,7 @@ impl OperationRequest {
             name: Some(name),
             restore_to: None,
             archive_entries: None,
+            targets: Vec::new(),
             policy: ConflictPolicy::Ask,
         }
     }
@@ -151,7 +162,26 @@ impl OperationRequest {
             name: Some(new_name),
             restore_to: None,
             archive_entries: None,
+            targets: Vec::new(),
             policy: ConflictPolicy::Ask,
+        }
+    }
+    pub fn batch_rename(pairs: Vec<(PathBuf, PathBuf)>, policy: ConflictPolicy) -> Self {
+        let mut sources = Vec::with_capacity(pairs.len());
+        let mut targets = Vec::with_capacity(pairs.len());
+        for (source, target) in pairs {
+            sources.push(source);
+            targets.push(target);
+        }
+        Self {
+            kind: OperationKind::BatchRename,
+            sources,
+            destination: None,
+            name: None,
+            restore_to: None,
+            archive_entries: None,
+            targets,
+            policy,
         }
     }
     pub fn copy(sources: Vec<PathBuf>, destination: PathBuf, policy: ConflictPolicy) -> Self {
@@ -162,6 +192,7 @@ impl OperationRequest {
             name: None,
             restore_to: None,
             archive_entries: None,
+            targets: Vec::new(),
             policy,
         }
     }
@@ -173,6 +204,7 @@ impl OperationRequest {
             name: None,
             restore_to: None,
             archive_entries: None,
+            targets: Vec::new(),
             policy,
         }
     }
@@ -184,6 +216,7 @@ impl OperationRequest {
             name: None,
             restore_to: None,
             archive_entries: None,
+            targets: Vec::new(),
             policy,
         }
     }
@@ -199,6 +232,7 @@ impl OperationRequest {
             name: None,
             restore_to,
             archive_entries: None,
+            targets: Vec::new(),
             policy,
         }
     }
@@ -214,6 +248,7 @@ impl OperationRequest {
             name: None,
             restore_to: None,
             archive_entries: selected_entries,
+            targets: Vec::new(),
             policy: ConflictPolicy::Ask,
         }
     }
@@ -286,6 +321,49 @@ impl JobState {
     }
 }
 
+/// Metadata identity captured at operation publication time. Recovery uses
+/// it to verify a target is still the same object/content before proposing a
+/// narrow reversal. Older receipts without this field are honestly treated as
+/// non-recoverable.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct RecoveryFingerprint {
+    pub dev: u64,
+    pub ino: u64,
+    pub mode: u32,
+    pub size: u64,
+    pub mtime_sec: i64,
+    pub mtime_nsec: i64,
+    pub ctime_sec: i64,
+    pub ctime_nsec: i64,
+}
+
+impl RecoveryFingerprint {
+    pub fn capture(path: &Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        Some(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            mode: meta.mode(),
+            size: meta.len(),
+            mtime_sec: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime_sec: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        })
+    }
+
+    pub fn matches(&self, other: &Self) -> bool {
+        self.dev == other.dev
+            && self.ino == other.ino
+            && (self.mode & libc::S_IFMT) == (other.mode & libc::S_IFMT)
+            && self.size == other.size
+            && self.mtime_sec == other.mtime_sec
+            && self.mtime_nsec == other.mtime_nsec
+            && self.ctime_sec == other.ctime_sec
+            && self.ctime_nsec == other.ctime_nsec
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReceiptItem {
     pub source: PathBuf,
@@ -294,6 +372,8 @@ pub struct ReceiptItem {
     pub error: Option<String>,
     pub bytes: u64,
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub target_fingerprint: Option<RecoveryFingerprint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -450,6 +530,8 @@ pub(crate) struct StoredReceiptItem {
     error: Option<String>,
     bytes: u64,
     notes: Vec<String>,
+    #[serde(default)]
+    target_fingerprint: Option<RecoveryFingerprint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -485,6 +567,7 @@ impl StoredReceipt {
                     error: i.error.clone(),
                     bytes: i.bytes,
                     notes: i.notes.clone(),
+                    target_fingerprint: i.target_fingerprint.clone(),
                 })
                 .collect(),
             total_bytes: r.total_bytes,
@@ -507,6 +590,7 @@ impl StoredReceipt {
                 error: i.error,
                 bytes: i.bytes,
                 notes: i.notes,
+                target_fingerprint: i.target_fingerprint,
             });
         }
         Ok(OperationReceipt {

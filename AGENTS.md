@@ -207,8 +207,8 @@ headless `--print-theme` smoke check.
 - `src/thumbnail.rs` — constrained lazy thumbnail worker/client and metadata-keyed bounded XDG disk cache
 - `src/navigator.rs` — bounded cancellable recursive fuzzy-name/content Instant Navigator worker
 - `src/commands.rs` — real contextual Command Palette catalog and fuzzy command filter
-- `src/zf04_bench.rs` — headless benchmark driver for production preview/thumbnail/Navigator clients
-- `src/batch_rename.rs`, `src/compare.rs`, `src/duplicates.rs`, `src/storage.rs`, `src/collections.rs`, `src/recovery.rs` — ZF-05 pure planning/worker/persistence modules (all mutations through `src/ops/`)
+- `src/zf04_bench.rs`, `src/zf05_bench.rs` — headless benchmark drivers for production preview/thumbnail/Navigator clients and ZF-05 duplicate/storage/compare/collections workers
+- `src/batch_rename.rs`, `src/compare.rs`, `src/duplicates.rs`, `src/storage.rs`, `src/collections.rs`, `src/recovery.rs`, `src/power.rs` — ZF-05 pure planning/worker/persistence/UI-state modules (all mutations through `src/ops/`)
 - `src/theme.rs` — Omarchy `colors.toml` parser, semantic palette, fallback
 - `src/text.rs` — cosmic-text shaping, font loading, layout cache
 - `src/icons.rs`, `assets/` — embedded vector icons and bundled OFL fonts
@@ -220,9 +220,12 @@ headless `--print-theme` smoke check.
 - `tools/zf-pointer/` — probe-only virtual pointer injector for pointer evidence
 - `tools/capture/`, `tools/bench/` — reproducible capture/benchmark scripts
   (`run_zf02_captures.sh`, `run_zf03_captures.sh`, `run_zf04_captures.sh`,
-  `bench_copy.py`, `bench_zf04.py`, `run_benchmarks.py` with `--views list,grid`)
-- `tools/probes/` — live Wayland interaction probe (`zf04_live_probe.sh`) and
-  native Omarchy/AT-SPI probe (`zf04_native_probe.sh`) plus cooperating probes
+  `run_zf05_captures.sh`, `bench_copy.py`, `bench_zf04.py`, `bench_zf05.py`,
+  `run_benchmarks.py` with `--views list,grid`)
+- `tools/probes/` — live Wayland interaction probe (`zf04_live_probe.sh`,
+  `zf05_live_probe.py`) and native Omarchy/AT-SPI probes (`zf04_native_probe.sh`)
+  plus cooperating probes; `tools/zf-pointer` includes mouse wheel and
+  touchpad-style `scroll-pixel` injection
 - `docs/evidence/zf02/` — preserved ZF-02 captures, probes, journal, benchmarks
 - `docs/evidence/zf03/` — preserved ZF-03 native UI captures, feature probes, repeated explorer and copy benchmarks, packaging verification
 - `docs/evidence/zf04/` — ZF-04 native UI captures, live Wayland + native AT-SPI probes, repeated explorer and preview/thumbnail/Navigator benchmarks

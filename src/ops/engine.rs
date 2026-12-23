@@ -2,7 +2,8 @@
 //! worker thread, persistent journal, conflict resolution, progress events.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -24,7 +25,8 @@ use super::journal::{self, Journal};
 use super::trash;
 use super::{
     ConflictPolicy, ItemOutcome, JobProgress, JobState, JournalRecord, OpEvent, OperationKind,
-    OperationReceipt, OperationRequest, ReceiptItem, encode_path, now_unix_ms, state_dir,
+    OperationReceipt, OperationRequest, ReceiptItem, RecoveryFingerprint, encode_path, now_unix_ms,
+    state_dir,
 };
 
 const COMMAND_QUEUE_CAPACITY: usize = 64;
@@ -122,6 +124,7 @@ pub struct TestFaults {
     pub post_publish_delay: Option<Duration>,
     pub fail_exchange_call: Option<u32>,
     pub simulate_exchange_race: bool,
+    pub batch_rename_delay: Option<Duration>,
 }
 
 #[derive(Clone, Default)]
@@ -132,6 +135,7 @@ struct EngineConfig {
     post_publish_delay: Option<Duration>,
     fail_exchange_call: Option<u32>,
     simulate_exchange_race: bool,
+    batch_rename_delay: Option<Duration>,
 }
 
 impl From<TestFaults> for EngineConfig {
@@ -143,6 +147,7 @@ impl From<TestFaults> for EngineConfig {
             post_publish_delay: faults.post_publish_delay,
             fail_exchange_call: faults.fail_exchange_call,
             simulate_exchange_race: faults.simulate_exchange_race,
+            batch_rename_delay: faults.batch_rename_delay,
         }
     }
 }
@@ -338,6 +343,30 @@ fn worker_loop(
 struct PlanStats {
     bytes: u64,
     entries: u64,
+}
+
+struct BatchStaged {
+    plan_index: usize,
+    source: PathBuf,
+    target: PathBuf,
+    temp: PathBuf,
+    expected: StatInfo,
+}
+
+fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn uf_union(parent: &mut [usize], a: usize, b: usize) {
+    let ra = uf_find(parent, a);
+    let rb = uf_find(parent, b);
+    if ra != rb {
+        parent[rb] = ra;
+    }
 }
 
 struct PlanItem {
@@ -605,59 +634,66 @@ impl Runner {
             return;
         }
 
-        let mut cancelled_at: Option<usize> = None;
-        for (index, item) in plan.items.iter().enumerate() {
-            if self.cancelled() {
-                cancelled_at = Some(index);
-                break;
-            }
-            self.progress.current = Some(item_label(&item.source, &item.target));
-            let exec = self.execute_item(index, item);
-            let receipt_item = ReceiptItem {
-                source: item.source.clone(),
-                target: exec.target.clone().or_else(|| item.target.clone()),
-                outcome: exec.outcome,
-                error: exec.error.clone(),
-                bytes: exec.bytes,
-                notes: exec.notes.clone(),
-            };
-            if let Some(err) = &exec.error {
-                self.progress.errors.push(err.clone());
-            }
-            self.items.push(receipt_item.clone());
-            self.progress.completed_items += 1;
-            self.emit_progress(false);
-            let record = JournalRecord::ItemResult {
-                job_id: self.job_id,
-                item_id: item.index as u64,
-                source: encode_path(&receipt_item.source),
-                target: receipt_item.target.as_ref().map(|p| encode_path(p)),
-                outcome: receipt_item.outcome,
-                error: receipt_item.error.clone(),
-                bytes: receipt_item.bytes,
-                notes: receipt_item.notes.clone(),
-            };
-            if let Err(err) = self.append_journal(&record) {
-                let note = format!("item result could not be persisted: {err}");
-                if let Some(last) = self.items.last_mut() {
-                    last.notes.push(note.clone());
+        if self.request.kind == OperationKind::BatchRename {
+            self.run_batch_rename(&plan);
+        } else {
+            let mut cancelled_at: Option<usize> = None;
+            for (index, item) in plan.items.iter().enumerate() {
+                if self.cancelled() {
+                    cancelled_at = Some(index);
+                    break;
                 }
-                self.notes.push(note);
-            }
-            self.last_emit = Instant::now();
-        }
-        if let Some(start) = cancelled_at {
-            for item in &plan.items[start..] {
-                self.items.push(ReceiptItem {
+                self.progress.current = Some(item_label(&item.source, &item.target));
+                let exec = self.execute_item(index, item);
+                let target = exec.target.clone().or_else(|| item.target.clone());
+                let receipt_item = ReceiptItem {
                     source: item.source.clone(),
-                    target: item.target.clone(),
-                    outcome: ItemOutcome::Cancelled,
-                    error: Some("cancelled before starting".to_string()),
-                    bytes: 0,
-                    notes: Vec::new(),
-                });
+                    target: target.clone(),
+                    outcome: exec.outcome,
+                    error: exec.error.clone(),
+                    bytes: exec.bytes,
+                    notes: exec.notes.clone(),
+                    target_fingerprint: target.as_deref().and_then(RecoveryFingerprint::capture),
+                };
+                if let Some(err) = &exec.error {
+                    self.progress.errors.push(err.clone());
+                }
+                self.items.push(receipt_item.clone());
+                self.progress.completed_items += 1;
+                self.emit_progress(false);
+                let record = JournalRecord::ItemResult {
+                    job_id: self.job_id,
+                    item_id: item.index as u64,
+                    source: encode_path(&receipt_item.source),
+                    target: receipt_item.target.as_ref().map(|p| encode_path(p)),
+                    outcome: receipt_item.outcome,
+                    error: receipt_item.error.clone(),
+                    bytes: receipt_item.bytes,
+                    notes: receipt_item.notes.clone(),
+                };
+                if let Err(err) = self.append_journal(&record) {
+                    let note = format!("item result could not be persisted: {err}");
+                    if let Some(last) = self.items.last_mut() {
+                        last.notes.push(note.clone());
+                    }
+                    self.notes.push(note);
+                }
+                self.last_emit = Instant::now();
             }
-            self.progress.completed_items = plan.items.len();
+            if let Some(start) = cancelled_at {
+                for item in &plan.items[start..] {
+                    self.items.push(ReceiptItem {
+                        source: item.source.clone(),
+                        target: item.target.clone(),
+                        outcome: ItemOutcome::Cancelled,
+                        error: Some("cancelled before starting".to_string()),
+                        bytes: 0,
+                        notes: Vec::new(),
+                        target_fingerprint: None,
+                    });
+                }
+                self.progress.completed_items = plan.items.len();
+            }
         }
 
         let (state, summary) = self.summarize_state();
@@ -731,6 +767,430 @@ impl Runner {
         (state, summary)
     }
 
+    fn run_batch_rename(&mut self, plan: &JobPlan) {
+        let mut valid = Vec::new();
+        for (idx, item) in plan.items.iter().enumerate() {
+            if let Some(err) = &item.plan_error {
+                self.push_batch_item_result(
+                    plan,
+                    idx,
+                    ItemOutcome::Failed,
+                    Some(err.clone()),
+                    Vec::new(),
+                );
+            } else {
+                valid.push(idx);
+            }
+        }
+        let source_to_index: HashMap<PathBuf, usize> = valid
+            .iter()
+            .filter_map(|&idx| plan.items.get(idx).map(|item| (item.source.clone(), idx)))
+            .collect();
+        let mut parent: Vec<usize> = (0..plan.items.len()).collect();
+        for &idx in &valid {
+            let Some(item) = plan.items.get(idx) else {
+                continue;
+            };
+            if let Some(target) = &item.target
+                && let Some(&other) = source_to_index.get(target)
+                && other != idx
+            {
+                uf_union(&mut parent, idx, other);
+            }
+        }
+        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+        for &idx in &valid {
+            let root = uf_find(&mut parent, idx);
+            if let Some((_, group)) = groups.iter_mut().find(|(r, _)| *r == root) {
+                group.push(idx);
+            } else {
+                groups.push((root, vec![idx]));
+            }
+        }
+        groups.sort_by_key(|(_, group)| group.iter().copied().min().unwrap_or(usize::MAX));
+        for (_, group) in groups {
+            self.execute_batch_component(plan, &group);
+        }
+    }
+
+    fn push_batch_item_result(
+        &mut self,
+        plan: &JobPlan,
+        plan_index: usize,
+        outcome: ItemOutcome,
+        error: Option<String>,
+        notes: Vec<String>,
+    ) {
+        let Some(item) = plan.items.get(plan_index) else {
+            return;
+        };
+        let receipt_item = ReceiptItem {
+            source: item.source.clone(),
+            target: item.target.clone(),
+            outcome,
+            error: error.clone(),
+            bytes: 0,
+            notes: notes.clone(),
+            target_fingerprint: item
+                .target
+                .as_deref()
+                .and_then(RecoveryFingerprint::capture),
+        };
+        if let Some(err) = &error {
+            self.progress.errors.push(err.clone());
+        }
+        self.items.push(receipt_item.clone());
+        self.progress.completed_items += 1;
+        self.emit_progress(false);
+        let record = JournalRecord::ItemResult {
+            job_id: self.job_id,
+            item_id: item.index as u64,
+            source: encode_path(&receipt_item.source),
+            target: receipt_item.target.as_ref().map(|p| encode_path(p)),
+            outcome: receipt_item.outcome,
+            error: receipt_item.error.clone(),
+            bytes: 0,
+            notes: receipt_item.notes.clone(),
+        };
+        if let Err(err) = self.append_journal(&record) {
+            let note = format!("item result could not be persisted: {err}");
+            if let Some(last) = self.items.last_mut() {
+                last.notes.push(note.clone());
+            }
+            self.notes.push(note);
+        }
+        self.last_emit = Instant::now();
+    }
+
+    fn execute_batch_component(&mut self, plan: &JobPlan, comp: &[usize]) {
+        let comp_sources: HashSet<PathBuf> = comp
+            .iter()
+            .filter_map(|&idx| plan.items.get(idx).map(|item| item.source.clone()))
+            .collect();
+        // Preflight all identities and destination conditions for this
+        // connected chain/cycle component before staging anything.
+        let mut abort: Option<(bool, String)> = None;
+        for &idx in comp {
+            if self.cancelled() {
+                abort = Some((true, "cancelled".to_string()));
+                break;
+            }
+            let item = &plan.items[idx];
+            let Some(expected) = &item.source_stat else {
+                abort = Some((false, "source was unavailable at planning".to_string()));
+                break;
+            };
+            match lstat_info(&item.source) {
+                Ok(cur) if expected.unchanged(&cur) => {}
+                Ok(_) => {
+                    abort = Some((false, "source changed since planning".to_string()));
+                    break;
+                }
+                Err(err) => {
+                    abort = Some((false, format!("source unavailable: {err}")));
+                    break;
+                }
+            }
+            let Some(parent) = item.source.parent() else {
+                abort = Some((false, "source has no parent folder".to_string()));
+                break;
+            };
+            match lstat_info(parent) {
+                Ok(stat) if stat.is_dir() => {}
+                Ok(_) => {
+                    abort = Some((false, "source parent is not a folder".to_string()));
+                    break;
+                }
+                Err(err) => {
+                    abort = Some((false, format!("source folder unavailable: {err}")));
+                    break;
+                }
+            }
+            let Some(target) = &item.target else {
+                abort = Some((false, "rename target missing".to_string()));
+                break;
+            };
+            match lstat_info(target) {
+                Ok(_) if comp_sources.contains(target) => {}
+                Ok(_) => {
+                    abort = Some((
+                        false,
+                        format!(
+                            "destination already exists, overwrite refused: {}",
+                            crate::fs::sanitize_os_str(target.as_os_str())
+                        ),
+                    ));
+                    break;
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    abort = Some((false, format!("cannot inspect destination: {err}")));
+                    break;
+                }
+            }
+        }
+        if let Some((cancelled, reason)) = abort {
+            for &idx in comp {
+                let (outcome, error, notes) = if cancelled {
+                    (
+                        ItemOutcome::Cancelled,
+                        None,
+                        vec!["source preserved; no staged changes".to_string()],
+                    )
+                } else {
+                    (
+                        ItemOutcome::Failed,
+                        Some(reason.clone()),
+                        vec!["source preserved; no staged changes".to_string()],
+                    )
+                };
+                self.push_batch_item_result(plan, idx, outcome, error, notes);
+            }
+            return;
+        }
+
+        // Phase 1: stage every member to a unique hidden sibling temp path.
+        let mut staged: Vec<BatchStaged> = Vec::new();
+        let mut stage_abort: Option<(bool, String)> = None;
+        for &idx in comp {
+            if self.cancelled() {
+                stage_abort = Some((true, "cancelled".to_string()));
+                break;
+            }
+            let item = &plan.items[idx];
+            let Some(expected) = item.source_stat else {
+                stage_abort = Some((false, "source was unavailable at planning".to_string()));
+                break;
+            };
+            match lstat_info(&item.source) {
+                Ok(cur) if expected.unchanged(&cur) => {}
+                Ok(_) => {
+                    stage_abort = Some((false, "source changed before staging".to_string()));
+                    break;
+                }
+                Err(err) => {
+                    stage_abort = Some((false, format!("source unavailable: {err}")));
+                    break;
+                }
+            }
+            let Some(target) = item.target.clone() else {
+                stage_abort = Some((false, "rename target missing".to_string()));
+                break;
+            };
+            let Some(parent) = item.source.parent() else {
+                stage_abort = Some((false, "source has no parent folder".to_string()));
+                break;
+            };
+            let base =
+                OsString::from_vec(format!(".zfbatch-{}-{}", self.job_id, item.index).into_bytes());
+            let temp = parent.join(fsops::unique_name(parent, &base));
+            if let Err(err) = self.journal_intent(
+                item.index,
+                &item.source,
+                Some(&target),
+                Some(&temp),
+                "batch rename staging",
+            ) {
+                stage_abort = Some((false, err));
+                break;
+            }
+            match fsops::rename_noreplace(&item.source, &temp) {
+                Ok(()) => {
+                    staged.push(BatchStaged {
+                        plan_index: idx,
+                        source: item.source.clone(),
+                        target,
+                        temp,
+                        expected,
+                    });
+                    if let Some(delay) = self.config.batch_rename_delay {
+                        thread::sleep(delay);
+                    }
+                }
+                Err(err) => {
+                    stage_abort = Some((false, format!("staging rename failed: {err}")));
+                    break;
+                }
+            }
+        }
+        if let Some((cancelled, reason)) = stage_abort {
+            self.rollback_batch(plan, comp, &staged, &[], cancelled, reason);
+            return;
+        }
+
+        // Phase 2: publish staged temps to final targets without overwrite.
+        let mut published: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
+        let mut publish_abort: Option<(bool, String)> = None;
+        for s in &staged {
+            if self.cancelled() {
+                publish_abort = Some((true, "cancelled".to_string()));
+                break;
+            }
+            match lstat_info(&s.target) {
+                Ok(_) => {
+                    publish_abort = Some((
+                        false,
+                        format!(
+                            "destination appeared during batch rename: {}",
+                            crate::fs::sanitize_os_str(s.target.as_os_str())
+                        ),
+                    ));
+                    break;
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    publish_abort = Some((false, format!("cannot inspect destination: {err}")));
+                    break;
+                }
+            }
+            match lstat_info(&s.temp) {
+                Ok(cur) if s.expected.same_content(&cur) => {}
+                Ok(_) => {
+                    publish_abort =
+                        Some((false, "staged item changed during batch rename".to_string()));
+                    break;
+                }
+                Err(err) => {
+                    publish_abort = Some((false, format!("staged item unavailable: {err}")));
+                    break;
+                }
+            }
+            match fsops::rename_noreplace(&s.temp, &s.target) {
+                Ok(()) => published.push((s.plan_index, s.temp.clone(), s.target.clone())),
+                Err(err) => {
+                    publish_abort = Some((false, format!("publishing rename failed: {err}")));
+                    break;
+                }
+            }
+        }
+        if let Some((cancelled, reason)) = publish_abort {
+            self.rollback_batch(plan, comp, &staged, &published, cancelled, reason);
+            return;
+        }
+        for s in &staged {
+            self.push_batch_item_result(
+                plan,
+                s.plan_index,
+                ItemOutcome::Succeeded,
+                None,
+                vec!["renamed atomically as a verified chain/cycle component".to_string()],
+            );
+        }
+    }
+
+    fn rollback_batch(
+        &mut self,
+        plan: &JobPlan,
+        comp: &[usize],
+        staged: &[BatchStaged],
+        published: &[(usize, PathBuf, PathBuf)],
+        cancelled: bool,
+        reason: String,
+    ) {
+        let mut current: HashMap<usize, PathBuf> = staged
+            .iter()
+            .map(|s| (s.plan_index, s.temp.clone()))
+            .collect();
+        let published_set: HashSet<usize> = published.iter().map(|(idx, _, _)| *idx).collect();
+        for (idx, _, target) in published {
+            current.insert(*idx, target.clone());
+        }
+        let mut rollback_errors: HashMap<usize, String> = HashMap::new();
+        for (idx, temp, target) in published.iter().rev() {
+            match fsops::rename_noreplace(target, temp) {
+                Ok(()) => {
+                    current.insert(*idx, temp.clone());
+                }
+                Err(err) => {
+                    rollback_errors.insert(*idx, format!("could not un-publish target: {err}"));
+                }
+            }
+        }
+        for s in staged.iter().rev() {
+            if published_set.contains(&s.plan_index) {
+                // Only un-publish successful items are back at temp.
+                let at_temp = current.get(&s.plan_index).is_some_and(|p| p == &s.temp);
+                if !at_temp {
+                    continue;
+                }
+            }
+            match fsops::rename_noreplace(&s.temp, &s.source) {
+                Ok(()) => {
+                    current.insert(s.plan_index, s.source.clone());
+                }
+                Err(err) => {
+                    rollback_errors
+                        .entry(s.plan_index)
+                        .or_insert_with(|| format!("could not restore source: {err}"));
+                }
+            }
+        }
+        let staged_indices: HashSet<usize> = staged.iter().map(|s| s.plan_index).collect();
+        for &idx in comp {
+            let item = &plan.items[idx];
+            if !staged_indices.contains(&idx) {
+                let (outcome, error, notes) = if cancelled {
+                    (
+                        ItemOutcome::Cancelled,
+                        None,
+                        vec!["cancelled before mutation; source preserved".to_string()],
+                    )
+                } else {
+                    (
+                        ItemOutcome::Failed,
+                        Some(reason.clone()),
+                        vec!["aborted before mutation; source preserved".to_string()],
+                    )
+                };
+                self.push_batch_item_result(plan, idx, outcome, error, notes);
+                continue;
+            }
+            let at_source = current.get(&idx).is_some_and(|path| path == &item.source);
+            if at_source {
+                let (outcome, error, notes) = if cancelled {
+                    (
+                        ItemOutcome::Cancelled,
+                        None,
+                        vec![
+                            "batch rename cancelled; atomic rollback restored original path"
+                                .to_string(),
+                        ],
+                    )
+                } else {
+                    (
+                        ItemOutcome::Failed,
+                        Some(reason.clone()),
+                        vec![
+                            "batch rename aborted; atomic rollback restored original path"
+                                .to_string(),
+                        ],
+                    )
+                };
+                self.push_batch_item_result(plan, idx, outcome, error, notes);
+            } else {
+                let remaining = current
+                    .get(&idx)
+                    .cloned()
+                    .unwrap_or_else(|| item.source.clone());
+                let extra = rollback_errors
+                    .get(&idx)
+                    .cloned()
+                    .unwrap_or_else(|| "rollback could not restore original path".to_string());
+                let notes = vec![format!(
+                    "ROLLBACK INCOMPLETE: item remains at {}; manual recovery required ({extra})",
+                    crate::fs::sanitize_os_str(remaining.as_os_str())
+                )];
+                self.push_batch_item_result(
+                    plan,
+                    idx,
+                    ItemOutcome::Failed,
+                    Some(format!("{reason}; rollback incomplete: {extra}")),
+                    notes,
+                );
+            }
+        }
+    }
+
     fn finish_receipt(
         &mut self,
         state: JobState,
@@ -787,6 +1247,9 @@ impl Runner {
                 ),
                 crate::fs::sanitize_os_str(self.request.name.as_deref().unwrap_or_default())
             ),
+            OperationKind::BatchRename => {
+                format!("Batch rename {} item(s)", self.request.sources.len())
+            }
             OperationKind::Copy | OperationKind::Move => format!(
                 "{} {} item(s) to {}",
                 self.request.kind.label(),
@@ -835,6 +1298,11 @@ impl Runner {
             .collect();
         req.destination = req.destination.as_ref().map(|p| fsops::lexical_absolute(p));
         req.restore_to = req.restore_to.as_ref().map(|p| fsops::lexical_absolute(p));
+        req.targets = req
+            .targets
+            .iter()
+            .map(|p| fsops::lexical_absolute(p))
+            .collect();
         req
     }
 
@@ -1055,6 +1523,95 @@ impl Runner {
                     items,
                     dest_dir: Some((dest, dest_stat)),
                     total_bytes,
+                })
+            }
+            OperationKind::BatchRename => {
+                if req.sources.is_empty() {
+                    return Err("no items selected for batch rename".to_string());
+                }
+                if req.sources.len() != req.targets.len() {
+                    return Err("batch rename requires one target per source".to_string());
+                }
+                let source_set: std::collections::HashSet<PathBuf> =
+                    req.sources.iter().cloned().collect();
+                let mut target_counts: std::collections::HashMap<PathBuf, usize> =
+                    std::collections::HashMap::new();
+                for target in &req.targets {
+                    *target_counts.entry(target.clone()).or_default() += 1;
+                }
+                let mut items = Vec::with_capacity(req.sources.len());
+                for (index, (source, target)) in
+                    req.sources.iter().zip(req.targets.iter()).enumerate()
+                {
+                    let mut plan_error = None;
+                    let Some(parent) = source.parent() else {
+                        return Err("batch rename source has no parent folder".to_string());
+                    };
+                    let parent = parent.to_path_buf();
+                    if target.parent() != Some(parent.as_path()) {
+                        plan_error =
+                            Some("batch rename targets must stay in the source folder".to_string());
+                    }
+                    if let Some(name) = target.file_name() {
+                        if let Err(err) = fsops::validate_new_name(name) {
+                            plan_error = Some(err);
+                        }
+                    } else {
+                        plan_error = Some("batch rename target has no filename".to_string());
+                    }
+                    if source == target && plan_error.is_none() {
+                        plan_error = Some("new name is unchanged".to_string());
+                    }
+                    if target_counts.get(target).copied().unwrap_or(0) > 1 && plan_error.is_none() {
+                        plan_error =
+                            Some("multiple items produce the same target name".to_string());
+                    }
+                    let source_stat = match lstat_info(source) {
+                        Ok(stat) => {
+                            if !matches!(
+                                stat.mode & libc::S_IFMT,
+                                libc::S_IFREG | libc::S_IFDIR | libc::S_IFLNK
+                            ) {
+                                plan_error.get_or_insert_with(|| {
+                                    format!(
+                                        "unsupported special file type ({}) — not renamed",
+                                        stat.kind_name()
+                                    )
+                                });
+                            }
+                            Some(stat)
+                        }
+                        Err(err) => {
+                            plan_error.get_or_insert_with(|| format!("source unavailable: {err}"));
+                            None
+                        }
+                    };
+                    if plan_error.is_none()
+                        && !source_set.contains(target)
+                        && lstat_info(target).is_ok()
+                    {
+                        plan_error =
+                            Some("destination already exists; overwrite refused".to_string());
+                    }
+                    items.push(PlanItem {
+                        index,
+                        source: source.clone(),
+                        target: Some(target.clone()),
+                        source_stat,
+                        stats: PlanStats {
+                            bytes: 0,
+                            entries: 1,
+                        },
+                        plan_error,
+                        trash_dir: None,
+                        restore_original: None,
+                        archive_entry: None,
+                    });
+                }
+                Ok(JobPlan {
+                    items,
+                    dest_dir: None,
+                    total_bytes: 0,
                 })
             }
             OperationKind::Trash => {
@@ -1450,6 +2007,9 @@ impl Runner {
             OperationKind::CreateFile => self.exec_create(index, item, false),
             OperationKind::CreateFolder => self.exec_create(index, item, true),
             OperationKind::Rename => self.exec_rename(index, item),
+            OperationKind::BatchRename => {
+                Err("batch rename executes through staged components".to_string())
+            }
             OperationKind::Copy | OperationKind::Move => self.exec_copy_move(index, item),
             OperationKind::Trash => self.exec_trash(index, item),
             OperationKind::Restore => self.exec_restore(index, item),

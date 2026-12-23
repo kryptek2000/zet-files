@@ -67,3 +67,21 @@ are never shipped in the application binary and are not run by headless CI.
   automatically revealed/selected in the rendered destination pane while the
   active pane scroll/selection stays preserved, saves secondary clean frames,
   and samples idle CPU ticks to confirm no continuous polling.
+
+## ZF-05 Power Organization live probe
+
+- `zf05_live_probe.py [--binary ...] [--out docs/evidence/zf05]` — native
+  Hyprland verification using disposable fixtures and isolated
+  config/state/Trash/cache. Exercises the Places rail wheel direction, bounds,
+  touchpad-style pixel accumulation and modal isolation with real
+  `zf-pointer` events; then drives the release binary with AT-SPI actions and
+  `wtype` keys through all six Power Organization workspaces: Batch Rename
+  preview + real engine confirmation, Commander Compare with verified content
+  and bounded diff, Duplicate Finder hardlink distinction + explicitly checked
+  Trash, Storage treemap scan/drill-down, Smart Collections explicit paths/tag/
+  saved-search resolution, and Advanced Recovery batch reversal + verified
+  copied-target Trash. It captures real `grim` frames for each workspace and
+  records AT-SPI snapshots/results JSON. If the output is DPMS-off it wakes it at
+  runtime (no config change); pointer coordinates adapt to the current monitor
+  scale/extent. `tools/zf-pointer scroll-pixel` provides high-resolution
+  touchpad-style axis events (`AxisSource::Finger`) for the accumulation check.

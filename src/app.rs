@@ -20,8 +20,14 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::WindowId;
 
+use crate::batch_rename::{BatchRenameClient, RenamePlanEvent, RenamePlanRequest};
 use crate::bookmarks::Bookmarks;
+use crate::collections::{CollectionClient, CollectionsStore};
 use crate::commands::{CommandId, filter_commands};
+use crate::compare::{CompareClient, CompareRequest};
+use crate::duplicates::{
+    DuplicateClient, DuplicateEvent, DuplicateRequest, MAX_TOTAL_HASH_BYTES, VerifyCandidate,
+};
 use crate::fs::places::{Place, PlaceId, discover_places};
 use crate::fs::properties::{PropertiesClient, PropertiesEvent};
 use crate::fs::scan::{ScanClient, ScanMessage};
@@ -51,8 +57,13 @@ use crate::platform::data::{
     read_bounded_io, send_data_for_paths,
 };
 use crate::platform::devices::{DeviceActionKind, DeviceClient, DeviceEvent};
+use crate::power::{
+    CollectionSection, CompareTransfer, DuplicateRow, PowerAction, PowerTab, PowerUi,
+    collection_query_for,
+};
 use crate::prefs::{self, Preferences};
 use crate::preview::{PreviewClient, PreviewData, PreviewEvent};
+use crate::recovery::{MAX_RECOVERY_VERIFY_BYTES, RecoveryAction, RecoveryClient, RecoveryRequest};
 use crate::render::{RenderOutcome, RenderTiming, Renderer, WindowShell};
 use crate::scene::Scene;
 use crate::session;
@@ -64,6 +75,7 @@ use crate::state::{
     rail_entry_row_top, rail_row_height, rail_rows, scroll_units, trash_view_path,
     wheel_scroll_units,
 };
+use crate::storage::{MAX_STORAGE_ENTRIES, StorageClient, StorageRequest};
 use crate::text::TextEngine;
 use crate::theme::load_current_theme;
 use crate::thumbnail::{
@@ -115,6 +127,7 @@ pub struct CaptureOptions {
     pub navigator_root: Option<PathBuf>,
     pub palette_query: Option<String>,
     pub wait_thumbnails: bool,
+    pub power: Option<PowerTab>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -370,6 +383,13 @@ pub struct App {
     preview_client: PreviewClient,
     thumbnail_client: ThumbnailClient,
     navigator_client: NavigatorClient,
+    batch_planner: BatchRenameClient,
+    compare_client: CompareClient,
+    duplicate_client: DuplicateClient,
+    storage_client: StorageClient,
+    collection_client: CollectionClient,
+    recovery_client: RecoveryClient,
+    next_power_request: u64,
     ops: OperationEngine,
     search_client: SearchClient,
     open_client: OpenWithClient,
@@ -385,6 +405,7 @@ pub struct App {
     scroll_drag: bool,
     scroll_accum: f32,
     lens_scroll_accum: f32,
+    rail_scroll_accum: f32,
     last_click: Option<(Instant, Target)>,
     // Clipboard / drag-and-drop.
     dnd_fetch: Option<DndFetch>,
@@ -526,6 +547,9 @@ impl App {
             state.search.active = true;
             state.search.loading = true;
         }
+        let collection_load = CollectionsStore::load();
+        state.collections = collection_load.store;
+        state.collection_warning = collection_load.warning;
         let mut text = TextEngine::new();
         let frame = build_frame(&state, &mut text, state.viewport);
         macro_rules! wake_proxy {
@@ -542,6 +566,12 @@ impl App {
         let preview_client = PreviewClient::spawn(wake_proxy!(), worker_bin.clone());
         let thumbnail_client = ThumbnailClient::spawn(wake_proxy!(), worker_bin);
         let navigator_client = NavigatorClient::spawn(wake_proxy!());
+        let batch_planner = BatchRenameClient::spawn(wake_proxy!());
+        let compare_client = CompareClient::spawn(wake_proxy!());
+        let duplicate_client = DuplicateClient::spawn(wake_proxy!());
+        let storage_client = StorageClient::spawn(wake_proxy!());
+        let collection_client = CollectionClient::spawn(wake_proxy!());
+        let recovery_client = RecoveryClient::spawn(wake_proxy!());
         let ops = OperationEngine::spawn(wake_proxy!());
         let search_client = SearchClient::spawn(wake_proxy!());
         let open_client = OpenWithClient::spawn(wake_proxy!());
@@ -592,6 +622,13 @@ impl App {
             preview_client,
             thumbnail_client,
             navigator_client,
+            batch_planner,
+            compare_client,
+            duplicate_client,
+            storage_client,
+            collection_client,
+            recovery_client,
+            next_power_request: 0,
             ops,
             search_client,
             open_client,
@@ -607,6 +644,7 @@ impl App {
             scroll_drag: false,
             scroll_accum: 0.0,
             lens_scroll_accum: 0.0,
+            rail_scroll_accum: 0.0,
             last_click: None,
             dnd_fetch: None,
             dnd_active_id: None,
@@ -1829,6 +1867,12 @@ impl App {
                 self.state.ops.open = true;
                 self.mark_dirty();
             }
+            CommandId::OpenBatchRename => self.open_power(PowerTab::BatchRename),
+            CommandId::OpenCompare => self.open_power(PowerTab::Compare),
+            CommandId::OpenDuplicates => self.open_power(PowerTab::Duplicates),
+            CommandId::OpenStorage => self.open_power(PowerTab::Storage),
+            CommandId::OpenCollections => self.open_power(PowerTab::Collections),
+            CommandId::OpenRecovery => self.open_power(PowerTab::Recovery),
         }
     }
 
@@ -3070,6 +3114,26 @@ impl App {
                         self.state.clipboard = None;
                     }
                     self.reconcile_after_receipt(&receipt);
+                    let reconciled = self.state.collections.reconcile_receipt(&receipt);
+                    if reconciled.updated_paths > 0 {
+                        self.save_collections();
+                    }
+                    if self
+                        .state
+                        .power
+                        .as_ref()
+                        .is_some_and(|power| power.tab == PowerTab::Recovery)
+                    {
+                        self.request_recovery_scan();
+                    } else if self
+                        .state
+                        .power
+                        .as_ref()
+                        .is_some_and(|power| power.tab == PowerTab::Collections)
+                        && reconciled.updated_paths > 0
+                    {
+                        self.request_collection_query();
+                    }
                     let summary = receipt.summary.clone();
                     self.state
                         .set_transient(summary, Duration::from_secs(4), Instant::now());
@@ -3151,7 +3215,1578 @@ impl App {
         // the Trash view re-lists when entered/refreshed.
     }
 
+    fn next_power_request_id(&mut self) -> u64 {
+        self.next_power_request = self.next_power_request.wrapping_add(1).max(1);
+        self.next_power_request
+    }
+
+    fn save_collections(&mut self) {
+        if let Err(err) = self.state.collections.save() {
+            self.state.collection_warning =
+                Some(format!("Could not save collections metadata: {err}"));
+        }
+    }
+
+    fn setup_compare_targets_if_missing(&mut self) {
+        if !self.state.commander.enabled {
+            return;
+        }
+        let left = if self.state.commander.active == PaneSide::Left {
+            self.state.dir.path.clone()
+        } else {
+            self.state.commander.inactive.dir.path.clone()
+        };
+        let right = if self.state.commander.active == PaneSide::Left {
+            self.state.commander.inactive.dir.path.clone()
+        } else {
+            self.state.dir.path.clone()
+        };
+        let active_file = self
+            .state
+            .dir
+            .selected_entry()
+            .filter(|e| e.kind == EntryKind::File)
+            .map(|e| e.path_in(&self.state.dir.path));
+        let inactive_file = self
+            .state
+            .commander
+            .inactive
+            .dir
+            .selected_entry()
+            .filter(|e| e.kind == EntryKind::File)
+            .map(|e| e.path_in(&self.state.commander.inactive.dir.path));
+        let (file_left, file_right) = if self.state.commander.active == PaneSide::Left {
+            (active_file, inactive_file)
+        } else {
+            (inactive_file, active_file)
+        };
+        let (target_left, target_right) = match (file_left, file_right) {
+            (Some(l), Some(r)) => (l, r),
+            _ => (left, right),
+        };
+        if let Some(power) = self.state.power.as_mut() {
+            if power.compare.left.is_none() {
+                power.compare.left = Some(target_left);
+            }
+            if power.compare.right.is_none() {
+                power.compare.right = Some(target_right);
+            }
+        }
+    }
+
+    fn open_power(&mut self, tab: PowerTab) {
+        let fresh = self.state.power.is_none();
+        if fresh {
+            let mut power = PowerUi::new(tab);
+            match tab {
+                PowerTab::BatchRename => {
+                    let sources = self.state.commander_selected_paths();
+                    power.batch = crate::power::BatchRenameUi::new(sources);
+                }
+                PowerTab::Duplicates => {
+                    if !self.state.is_trash() {
+                        power.duplicates.roots.push(self.state.dir.path.clone());
+                    }
+                    power.duplicates.root_input.clear();
+                }
+                PowerTab::Storage => {
+                    power.storage.root_input = crate::fs::display_path(&self.state.dir.path, None);
+                    power.storage.include_hidden = self.state.show_hidden;
+                    power.storage.respect_boundaries = true;
+                }
+                _ => {}
+            }
+            self.state.power = Some(power);
+        } else if let Some(power) = self.state.power.as_mut()
+            && power.tab != tab
+        {
+            power.editing = None;
+            power.edit_buffer.clear();
+            power.tab = tab;
+        }
+        self.state.menu = None;
+        self.state.path_edit = None;
+        self.state.palette = None;
+        self.state.navigator = None;
+        match tab {
+            PowerTab::BatchRename => {
+                if self
+                    .state
+                    .power
+                    .as_ref()
+                    .is_some_and(|power| !power.batch.sources.is_empty())
+                {
+                    self.request_batch_plan();
+                }
+            }
+            PowerTab::Compare => {
+                self.setup_compare_targets_if_missing();
+                self.request_compare_scan();
+            }
+            PowerTab::Duplicates => {}
+            PowerTab::Storage => {}
+            PowerTab::Collections => {
+                let has_def = self
+                    .state
+                    .power
+                    .as_ref()
+                    .map(|power| {
+                        let c = &power.collections;
+                        match c.section {
+                            CollectionSection::Collections => {
+                                c.selected < self.state.collections.collections.len()
+                            }
+                            CollectionSection::Tags => {
+                                c.selected < self.state.collections.tags.len()
+                            }
+                            CollectionSection::SavedSearches => {
+                                c.selected < self.state.collections.saved_searches.len()
+                            }
+                        }
+                    })
+                    .unwrap_or(false);
+                if has_def {
+                    self.request_collection_query();
+                }
+            }
+            PowerTab::Recovery => self.request_recovery_scan(),
+        }
+        self.state.bump_ui_revision();
+        self.mark_dirty();
+    }
+
+    fn close_power(&mut self) {
+        self.batch_planner.cancel();
+        self.compare_client.cancel();
+        self.duplicate_client.cancel();
+        self.storage_client.cancel();
+        self.collection_client.cancel();
+        self.recovery_client.cancel();
+        if self.state.power.take().is_some() {
+            self.state.bump_ui_revision();
+            self.mark_dirty();
+        }
+    }
+
+    fn request_batch_plan(&mut self) {
+        let request_id = self.next_power_request_id();
+        let Some((sources, rules)) = self.state.power.as_ref().and_then(|power| {
+            (power.tab == PowerTab::BatchRename)
+                .then(|| (power.batch.sources.clone(), power.batch.rules.clone()))
+        }) else {
+            return;
+        };
+        if let Some(power) = self.state.power.as_mut() {
+            power.batch.request_id = request_id;
+            power.batch.loading = true;
+            power.batch.error = None;
+        }
+        if let Err(err) = self.batch_planner.request(RenamePlanRequest {
+            request_id,
+            sources,
+            rules,
+        }) && let Some(power) = self.state.power.as_mut()
+        {
+            power.batch.loading = false;
+            power.batch.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn request_compare_scan(&mut self) {
+        let request_id = self.next_power_request_id();
+        let Some((left, right, compare_content)) = self.state.power.as_ref().and_then(|power| {
+            (power.tab == PowerTab::Compare).then(|| {
+                (
+                    power.compare.left.clone(),
+                    power.compare.right.clone(),
+                    power.compare.compare_content,
+                )
+            })
+        }) else {
+            return;
+        };
+        let (Some(left), Some(right)) = (left, right) else {
+            if let Some(power) = self.state.power.as_mut() {
+                power.compare.loading = false;
+                power.compare.error = Some(
+                    "Enable ZET Commander and choose its Left/Right panes to compare".to_string(),
+                );
+            }
+            self.mark_dirty();
+            return;
+        };
+        if let Some(power) = self.state.power.as_mut() {
+            let compare = &mut power.compare;
+            compare.request_id = request_id;
+            compare.loading = true;
+            compare.error = None;
+            compare.entries.clear();
+            compare.summary = crate::compare::CompareSummary::default();
+            compare.selected = 0;
+        }
+        if let Err(err) = self.compare_client.request(CompareRequest {
+            request_id,
+            left,
+            right,
+            compare_content,
+            include_hidden: self.state.show_hidden,
+            test_delay_per_entry: None,
+        }) && let Some(power) = self.state.power.as_mut()
+        {
+            power.compare.loading = false;
+            power.compare.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn request_duplicates_scan(&mut self) {
+        let request_id = self.next_power_request_id();
+        let Some(roots) = self
+            .state
+            .power
+            .as_ref()
+            .filter(|power| power.tab == PowerTab::Duplicates)
+            .map(|power| power.duplicates.roots.clone())
+        else {
+            return;
+        };
+        if roots.is_empty() {
+            if let Some(power) = self.state.power.as_mut() {
+                power.duplicates.error = Some("Add at least one explicit root folder".to_string());
+            }
+            self.mark_dirty();
+            return;
+        }
+        if let Some(power) = self.state.power.as_mut() {
+            let d = &mut power.duplicates;
+            d.request_id = request_id;
+            d.loading = true;
+            d.checking = false;
+            d.groups.clear();
+            d.summary = Default::default();
+            d.phase = "scanning".to_string();
+            d.scanned_entries = 0;
+            d.hashed_bytes = 0;
+            d.selected_row = None;
+            d.checked.clear();
+            d.status = None;
+            d.error = None;
+            d.partial = None;
+        }
+        if let Err(err) = self.duplicate_client.request(DuplicateRequest {
+            request_id,
+            roots,
+            include_hidden: self.state.show_hidden,
+            max_hash_bytes: MAX_TOTAL_HASH_BYTES,
+            test_delay_per_entry: None,
+        }) && let Some(power) = self.state.power.as_mut()
+        {
+            power.duplicates.loading = false;
+            power.duplicates.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn request_storage_scan(&mut self) {
+        let request_id = self.next_power_request_id();
+        let Some((root_input, include_hidden, boundaries)) =
+            self.state.power.as_ref().and_then(|power| {
+                (power.tab == PowerTab::Storage).then(|| {
+                    (
+                        power.storage.root_input.clone(),
+                        power.storage.include_hidden,
+                        power.storage.respect_boundaries,
+                    )
+                })
+            })
+        else {
+            return;
+        };
+        let root_input = if root_input.trim().is_empty() {
+            self.state.dir.path.clone()
+        } else {
+            match PathEdit::new(root_input.trim().to_string())
+                .resolve(&self.state.home, &self.state.dir.path)
+            {
+                Ok(p) => p,
+                Err(err) => {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.storage.error = Some(format!("Invalid scan root: {err}"));
+                    }
+                    self.mark_dirty();
+                    return;
+                }
+            }
+        };
+        if let Some(power) = self.state.power.as_mut() {
+            let s = &mut power.storage;
+            s.request_id = request_id;
+            s.loading = true;
+            s.report = None;
+            s.current_node = None;
+            s.selected_node = None;
+            s.scanned_entries = 0;
+            s.apparent_bytes = 0;
+            s.partial = None;
+            s.error = None;
+        }
+        if let Err(err) = self.storage_client.request(StorageRequest {
+            request_id,
+            root: root_input,
+            include_hidden,
+            respect_filesystem_boundaries: boundaries,
+            max_entries: MAX_STORAGE_ENTRIES,
+            test_delay_per_entry: None,
+        }) && let Some(power) = self.state.power.as_mut()
+        {
+            power.storage.loading = false;
+            power.storage.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn request_collection_query(&mut self) {
+        let request_id = self.next_power_request_id();
+        let Some((section, selected)) = self.state.power.as_ref().and_then(|power| {
+            (power.tab == PowerTab::Collections)
+                .then_some((power.collections.section, power.collections.selected))
+        }) else {
+            return;
+        };
+        let query = collection_query_for(
+            &self.state.collections,
+            section,
+            selected,
+            request_id,
+            self.state.show_hidden,
+        );
+        let Some(query) = query else {
+            if let Some(power) = self.state.power.as_mut() {
+                power.collections.request_id = request_id;
+                power.collections.entries.clear();
+                power.collections.loading = false;
+                power.collections.selected_entry = None;
+                power.collections.status = None;
+            }
+            self.mark_dirty();
+            return;
+        };
+        if let Some(power) = self.state.power.as_mut() {
+            let c = &mut power.collections;
+            c.request_id = request_id;
+            c.loading = true;
+            c.entries.clear();
+            c.selected_entry = None;
+            c.partial = None;
+            c.error = None;
+            c.status = None;
+        }
+        if let Err(err) = self.collection_client.query(query)
+            && let Some(power) = self.state.power.as_mut()
+        {
+            power.collections.loading = false;
+            power.collections.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn request_recovery_scan(&mut self) {
+        let request_id = self.next_power_request_id();
+        if let Some(power) = self.state.power.as_mut() {
+            power.recovery.request_id = request_id;
+            power.recovery.loading = true;
+            power.recovery.error = None;
+            power.recovery.status = Some("Verifying journal receipts…".to_string());
+        }
+        if let Err(err) = self.recovery_client.request(RecoveryRequest {
+            request_id,
+            receipts: self.state.ops.receipts.clone(),
+            max_verify_bytes: MAX_RECOVERY_VERIFY_BYTES,
+        }) && let Some(power) = self.state.power.as_mut()
+        {
+            power.recovery.loading = false;
+            power.recovery.error = Some(err);
+        }
+        self.mark_dirty();
+    }
+
+    fn reveal_power_path(&mut self, path: PathBuf, is_dir: bool, inspect_lens: bool) {
+        self.close_power();
+        if is_dir {
+            self.navigate_to(path, true, true);
+            return;
+        }
+        let Some(parent) = path.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        let name = path.file_name().map(OsString::from);
+        self.navigate_to(parent, true, true);
+        self.state.dir.pending_select = name;
+        self.reveal_primary_next = true;
+        if inspect_lens {
+            self.open_lens_path(path, 1);
+        } else {
+            self.mark_dirty();
+        }
+    }
+
+    fn power_selected_explorer_paths(&self) -> Vec<PathBuf> {
+        self.state.commander_selected_paths()
+    }
+
+    fn handle_power_action(
+        &mut self,
+        _event_loop: &dyn ActiveEventLoop,
+        action: PowerAction,
+        _is_double: bool,
+        now: Instant,
+    ) {
+        if self.state.power.is_none() {
+            return;
+        }
+        match action {
+            PowerAction::Close => self.close_power(),
+            PowerAction::Tab(tab) => self.open_power(tab),
+            PowerAction::FocusField(field) => {
+                if let Some(power) = self.state.power.as_mut() {
+                    if let Err(err) = power.commit_edit() {
+                        power.set_status(err);
+                    }
+                    power.begin_edit(field);
+                }
+                self.mark_dirty();
+            }
+            PowerAction::ToggleRegex
+            | PowerAction::ToggleCase
+            | PowerAction::ToggleNumbering
+            | PowerAction::CycleNameCase
+            | PowerAction::CycleExtension
+            | PowerAction::CycleNumberPosition => {
+                if let Some(power) = self.state.power.as_mut() {
+                    match action {
+                        PowerAction::ToggleRegex => {
+                            power.batch.rules.use_regex = !power.batch.rules.use_regex;
+                        }
+                        PowerAction::ToggleCase => {
+                            power.batch.rules.match_case = !power.batch.rules.match_case;
+                        }
+                        PowerAction::ToggleNumbering => {
+                            power.batch.rules.numbering = !power.batch.rules.numbering;
+                        }
+                        PowerAction::CycleNameCase => {
+                            power.batch.rules.name_case = power.batch.rules.name_case.next();
+                        }
+                        PowerAction::CycleExtension => {
+                            use crate::batch_rename::ExtensionMode;
+                            power.batch.rules.extension = match &power.batch.rules.extension {
+                                ExtensionMode::Keep => ExtensionMode::Lower,
+                                ExtensionMode::Lower => ExtensionMode::Upper,
+                                ExtensionMode::Upper => ExtensionMode::Remove,
+                                ExtensionMode::Remove => ExtensionMode::Replace(String::new()),
+                                ExtensionMode::Replace(ext) if ext.is_empty() => {
+                                    ExtensionMode::Keep
+                                }
+                                ExtensionMode::Replace(_) => ExtensionMode::Keep,
+                            };
+                        }
+                        PowerAction::CycleNumberPosition => {
+                            power.batch.rules.number_position =
+                                power.batch.rules.number_position.next();
+                        }
+                        _ => {}
+                    }
+                }
+                self.request_batch_plan();
+            }
+            PowerAction::BatchApply => {
+                let pairs = self
+                    .state
+                    .power
+                    .as_ref()
+                    .filter(|power| !power.batch.loading && power.batch.plan.can_apply())
+                    .map(|power| power.batch.plan.ready_pairs());
+                let Some(pairs) = pairs else {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.set_status("Plan has unresolved errors or is still being checked");
+                    }
+                    self.mark_dirty();
+                    return;
+                };
+                let request = OperationRequest::batch_rename(pairs, ConflictPolicy::Ask);
+                match self.state.submit_operation(&self.ops, request) {
+                    Ok(_) => {
+                        self.state.ops.open = true;
+                        self.close_power();
+                        self.mark_dirty();
+                    }
+                    Err(err) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(format!("Batch rename not started: {err}"));
+                        }
+                        self.mark_dirty();
+                    }
+                }
+            }
+            PowerAction::CompareToggleContent => {
+                if let Some(power) = self.state.power.as_mut() {
+                    power.compare.compare_content = !power.compare.compare_content;
+                }
+                self.request_compare_scan();
+            }
+            PowerAction::CompareRun => self.request_compare_scan(),
+            PowerAction::CompareSelect(index) => {
+                if let Some(power) = self.state.power.as_mut()
+                    && index < power.compare.entries.len()
+                {
+                    power.compare.selected = index;
+                }
+                self.mark_dirty();
+            }
+            PowerAction::CompareTransfer(transfer) => {
+                let Some((entry, left, right)) = self.state.power.as_ref().and_then(|power| {
+                    power.compare.selected_entry().cloned().map(|entry| {
+                        (
+                            entry,
+                            power.compare.left.clone(),
+                            power.compare.right.clone(),
+                        )
+                    })
+                }) else {
+                    return;
+                };
+                let (Some(left_root), Some(right_root)) = (left, right) else {
+                    return;
+                };
+                let (source, dest, move_items) = match transfer {
+                    CompareTransfer::CopyLeftToRight => {
+                        let Some(src) = entry.left.clone() else {
+                            return;
+                        };
+                        let dest =
+                            right_root.join(entry.relative.parent().unwrap_or(Path::new("")));
+                        (src, dest, false)
+                    }
+                    CompareTransfer::MoveLeftToRight => {
+                        let Some(src) = entry.left.clone() else {
+                            return;
+                        };
+                        let dest =
+                            right_root.join(entry.relative.parent().unwrap_or(Path::new("")));
+                        (src, dest, true)
+                    }
+                    CompareTransfer::CopyRightToLeft => {
+                        let Some(src) = entry.right.clone() else {
+                            return;
+                        };
+                        let dest = left_root.join(entry.relative.parent().unwrap_or(Path::new("")));
+                        (src, dest, false)
+                    }
+                    CompareTransfer::MoveRightToLeft => {
+                        let Some(src) = entry.right.clone() else {
+                            return;
+                        };
+                        let dest = left_root.join(entry.relative.parent().unwrap_or(Path::new("")));
+                        (src, dest, true)
+                    }
+                };
+                // If comparing two files directly, the destination parent is
+                // the opposite file's parent folder (metadata comes from the
+                // compare worker; no UI-thread filesystem stat).
+                let file_pair = entry.relative.as_os_str().is_empty()
+                    && entry.left_meta.as_ref().is_some_and(|m| !m.is_dir)
+                    && entry.right_meta.as_ref().is_some_and(|m| !m.is_dir);
+                let dest = if file_pair {
+                    dest.parent().map(Path::to_path_buf).unwrap_or(dest)
+                } else {
+                    dest
+                };
+                let request = if move_items {
+                    OperationRequest::move_items(vec![source], dest, ConflictPolicy::Ask)
+                } else {
+                    OperationRequest::copy(vec![source], dest, ConflictPolicy::Ask)
+                };
+                match self.state.submit_operation(&self.ops, request) {
+                    Ok(_) => {
+                        self.state.ops.open = true;
+                        self.close_power();
+                        self.mark_dirty();
+                    }
+                    Err(err) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(format!("Compare transfer not started: {err}"));
+                        }
+                        self.mark_dirty();
+                    }
+                }
+            }
+            PowerAction::DuplicatesAddRoot => {
+                let input = self
+                    .state
+                    .power
+                    .as_ref()
+                    .map(|power| power.duplicates.root_input.trim().to_string())
+                    .unwrap_or_default();
+                if input.is_empty() {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.set_status("Enter an explicit folder root first");
+                    }
+                    self.mark_dirty();
+                    return;
+                }
+                match PathEdit::new(input).resolve(&self.state.home, &self.state.dir.path) {
+                    Ok(path) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            if power.duplicates.roots.contains(&path) {
+                                power.set_status("Root is already listed");
+                            } else {
+                                power.duplicates.roots.push(path);
+                                power.duplicates.root_input.clear();
+                                power.set_status("Added explicit duplicate scan root");
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(format!("Invalid root: {err}"));
+                        }
+                    }
+                }
+                self.mark_dirty();
+            }
+            PowerAction::DuplicatesRemoveRoot => {
+                if let Some(power) = self.state.power.as_mut() {
+                    power.duplicates.roots.pop();
+                    power.set_status("Removed last duplicate scan root");
+                }
+                self.mark_dirty();
+            }
+            PowerAction::DuplicatesScan => self.request_duplicates_scan(),
+            PowerAction::DuplicatesCancel => {
+                self.duplicate_client.cancel();
+                if let Some(power) = self.state.power.as_mut() {
+                    power.duplicates.loading = false;
+                    power.duplicates.checking = false;
+                    power.set_status("Duplicate scan cancelled");
+                }
+                self.mark_dirty();
+            }
+            PowerAction::DuplicatesRow(row_idx) => {
+                let row = self
+                    .state
+                    .power
+                    .as_ref()
+                    .and_then(|power| power.duplicates.rows().get(row_idx).copied());
+                match row {
+                    Some(DuplicateRow::Group(_)) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.duplicates.selected_row = Some(row_idx);
+                        }
+                    }
+                    Some(DuplicateRow::File(gi, fi)) => {
+                        let path = self.state.power.as_ref().and_then(|power| {
+                            power
+                                .duplicates
+                                .groups
+                                .get(gi)
+                                .and_then(|g| g.files.get(fi))
+                                .map(|f| f.path.clone())
+                        });
+                        if let (Some(path), Some(power)) = (path, self.state.power.as_mut()) {
+                            power.duplicates.selected_row = Some(row_idx);
+                            if !power.duplicates.checked.remove(&path) {
+                                power.duplicates.checked.insert(path);
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                self.mark_dirty();
+            }
+            PowerAction::DuplicatesInspect | PowerAction::DuplicatesReveal => {
+                let path = self.state.power.as_ref().and_then(|power| {
+                    power
+                        .duplicates
+                        .focused_file()
+                        .and_then(|(gi, fi)| power.duplicates.groups.get(gi)?.files.get(fi))
+                        .map(|f| f.path.clone())
+                });
+                if let Some(path) = path {
+                    self.reveal_power_path(path, false, action == PowerAction::DuplicatesInspect);
+                }
+            }
+            PowerAction::DuplicatesTrashSelected => {
+                let Some((checked, groups)) = self.state.power.as_ref().map(|power| {
+                    (
+                        power.duplicates.checked.clone(),
+                        power.duplicates.groups.clone(),
+                    )
+                }) else {
+                    return;
+                };
+                if checked.is_empty() {
+                    return;
+                }
+                let mut candidates = Vec::new();
+                for group in &groups {
+                    for file in &group.files {
+                        if !checked.contains(&file.path) {
+                            continue;
+                        }
+                        let remaining: Vec<PathBuf> = group
+                            .files
+                            .iter()
+                            .filter(|f| !checked.contains(&f.path))
+                            .map(|f| f.path.clone())
+                            .collect();
+                        candidates.push(VerifyCandidate {
+                            group_id: group.id,
+                            file: file.clone(),
+                            expected_hash: group.hash,
+                            remaining_group_paths: remaining,
+                        });
+                    }
+                }
+                if candidates.is_empty() {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.set_status("No matching duplicate rows selected");
+                    }
+                    self.mark_dirty();
+                    return;
+                }
+                let request_id = self.next_power_request_id();
+                if let Some(power) = self.state.power.as_mut() {
+                    power.duplicates.verify_request_id = request_id;
+                    power.duplicates.checking = true;
+                    power.duplicates.status =
+                        Some("Revalidating duplicate identity and content…".to_string());
+                }
+                if let Err(err) = self
+                    .duplicate_client
+                    .verify_for_trash(request_id, candidates)
+                    && let Some(power) = self.state.power.as_mut()
+                {
+                    power.duplicates.checking = false;
+                    power.duplicates.status = Some(format!("Verification not started: {err}"));
+                }
+                self.mark_dirty();
+            }
+            PowerAction::StorageScan => self.request_storage_scan(),
+            PowerAction::StorageCancel => {
+                self.storage_client.cancel();
+                if let Some(power) = self.state.power.as_mut() {
+                    power.storage.loading = false;
+                    power.storage.error = Some("Storage scan cancelled".to_string());
+                }
+                self.mark_dirty();
+            }
+            PowerAction::StorageToggleHidden => {
+                if let Some(power) = self.state.power.as_mut() {
+                    power.storage.include_hidden = !power.storage.include_hidden;
+                }
+                self.mark_dirty();
+            }
+            PowerAction::StorageToggleBoundaries => {
+                if let Some(power) = self.state.power.as_mut() {
+                    power.storage.respect_boundaries = !power.storage.respect_boundaries;
+                }
+                self.mark_dirty();
+            }
+            PowerAction::StorageUp => {
+                if let Some(power) = self.state.power.as_mut() {
+                    let parent = power.storage.report.as_ref().and_then(|report| {
+                        power
+                            .storage
+                            .current_node
+                            .and_then(|id| report.node(id))
+                            .and_then(|node| node.parent)
+                    });
+                    if let Some(parent) = parent {
+                        power.storage.current_node = Some(parent);
+                    }
+                }
+                self.mark_dirty();
+            }
+            PowerAction::StorageNode(id) => {
+                let info = self.state.power.as_ref().and_then(|power| {
+                    power
+                        .storage
+                        .report
+                        .as_ref()
+                        .and_then(|report| report.node(id).map(|n| (n.is_dir, n.path.clone())))
+                });
+                if let Some((is_dir, _path)) = info
+                    && let Some(power) = self.state.power.as_mut()
+                {
+                    power.storage.selected_node = Some(id);
+                    if is_dir {
+                        power.storage.current_node = Some(id);
+                    }
+                }
+                self.mark_dirty();
+            }
+            PowerAction::StorageReveal => {
+                let info = self.state.power.as_ref().and_then(|power| {
+                    let id = power.storage.selected_node?;
+                    power
+                        .storage
+                        .report
+                        .as_ref()?
+                        .node(id)
+                        .map(|n| (n.path.clone(), n.is_dir))
+                });
+                if let Some((path, is_dir)) = info {
+                    self.reveal_power_path(path, is_dir, false);
+                }
+            }
+            PowerAction::CollectionsSection(section) => {
+                if let Some(power) = self.state.power.as_mut() {
+                    power.collections.section = section;
+                    power.collections.selected = 0;
+                    power.collections.selected_entry = None;
+                    power.collections.entries.clear();
+                }
+                self.request_collection_query();
+            }
+            PowerAction::CollectionsSelect(index) => {
+                if let Some(power) = self.state.power.as_mut() {
+                    power.collections.selected = index;
+                    power.collections.selected_entry = None;
+                    let section = power.collections.section;
+                    let name = match section {
+                        CollectionSection::Collections => self
+                            .state
+                            .collections
+                            .collections
+                            .get(index)
+                            .map(|c| c.name.clone()),
+                        CollectionSection::Tags => self
+                            .state
+                            .collections
+                            .tags
+                            .get(index)
+                            .map(|t| t.name.clone()),
+                        CollectionSection::SavedSearches => self
+                            .state
+                            .collections
+                            .saved_searches
+                            .get(index)
+                            .map(|s| s.name.clone()),
+                    };
+                    if let Some(name) = name {
+                        power.collections.name_input = name;
+                    }
+                }
+                self.request_collection_query();
+            }
+            PowerAction::CollectionsSelectEntry(index) => {
+                if let Some(power) = self.state.power.as_mut()
+                    && index < power.collections.entries.len()
+                {
+                    power.collections.selected_entry = Some(index);
+                }
+                self.mark_dirty();
+            }
+            PowerAction::CollectionsNew => {
+                let Some((section, name, filter_result)) = self.state.power.as_ref().map(|power| {
+                    (
+                        power.collections.section,
+                        power.collections.name_input.trim().to_string(),
+                        power.collection_filter(),
+                    )
+                }) else {
+                    return;
+                };
+                if name.is_empty() {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.set_status("Enter a name first");
+                    }
+                    self.mark_dirty();
+                    return;
+                }
+                let result: Result<usize, String> = match section {
+                    CollectionSection::Collections => {
+                        let paths = self.power_selected_explorer_paths();
+                        if paths.is_empty() {
+                            Err("Select one or more files/folders in Explorer first".to_string())
+                        } else {
+                            self.state.collections.add_collection(
+                                &name,
+                                paths,
+                                Vec::new(),
+                                crate::collections::FileFilter::default(),
+                            )
+                        }
+                    }
+                    CollectionSection::Tags => self.state.collections.add_tag(&name),
+                    CollectionSection::SavedSearches => match filter_result {
+                        Ok(filter) => self.state.collections.add_saved_search(
+                            &name,
+                            vec![self.state.dir.path.clone()],
+                            filter,
+                        ),
+                        Err(err) => Err(err),
+                    },
+                };
+                match result {
+                    Ok(index) => {
+                        self.save_collections();
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.collections.selected = index;
+                            power.collections.selected_entry = None;
+                            power.set_status(format!("Created {name}"));
+                        }
+                        self.request_collection_query();
+                    }
+                    Err(err) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(err);
+                        }
+                        self.mark_dirty();
+                    }
+                }
+            }
+            PowerAction::CollectionsNewFilter => {
+                let Some((name, filter_result)) = self.state.power.as_ref().map(|power| {
+                    (
+                        power.collections.name_input.trim().to_string(),
+                        power.collection_filter(),
+                    )
+                }) else {
+                    return;
+                };
+                if name.is_empty() {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.set_status("Enter a collection name first");
+                    }
+                    self.mark_dirty();
+                    return;
+                }
+                let result = filter_result.and_then(|filter| {
+                    self.state.collections.add_collection(
+                        &name,
+                        Vec::new(),
+                        vec![self.state.dir.path.clone()],
+                        filter,
+                    )
+                });
+                match result {
+                    Ok(index) => {
+                        self.save_collections();
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.collections.selected = index;
+                            power.set_status(format!("Created filter collection {name}"));
+                        }
+                        self.request_collection_query();
+                    }
+                    Err(err) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(err);
+                        }
+                        self.mark_dirty();
+                    }
+                }
+            }
+            PowerAction::CollectionsAddSelection => {
+                let Some((section, selected)) = self
+                    .state
+                    .power
+                    .as_ref()
+                    .map(|power| (power.collections.section, power.collections.selected))
+                else {
+                    return;
+                };
+                let paths = self.power_selected_explorer_paths();
+                if paths.is_empty() {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.set_status("Select one or more Explorer items first");
+                    }
+                    self.mark_dirty();
+                    return;
+                }
+                let result: Result<usize, String> = match section {
+                    CollectionSection::Collections => {
+                        let mut added = 0usize;
+                        for path in &paths {
+                            match self
+                                .state
+                                .collections
+                                .add_path_to_collection(selected, path)
+                            {
+                                Ok(true) => added += 1,
+                                Ok(false) => {}
+                                Err(err) => {
+                                    return {
+                                        if let Some(power) = self.state.power.as_mut() {
+                                            power.set_status(err);
+                                        }
+                                        self.mark_dirty();
+                                    };
+                                }
+                            }
+                        }
+                        Ok(added)
+                    }
+                    CollectionSection::Tags => {
+                        let mut added = 0usize;
+                        for path in &paths {
+                            match self.state.collections.set_path_tag(selected, path, true) {
+                                Ok(true) => added += 1,
+                                Ok(false) => {}
+                                Err(err) => {
+                                    return {
+                                        if let Some(power) = self.state.power.as_mut() {
+                                            power.set_status(err);
+                                        }
+                                        self.mark_dirty();
+                                    };
+                                }
+                            }
+                        }
+                        Ok(added)
+                    }
+                    CollectionSection::SavedSearches => {
+                        if let Some(search) =
+                            self.state.collections.saved_searches.get_mut(selected)
+                        {
+                            search.set_roots(&paths);
+                            Ok(paths.len())
+                        } else {
+                            Err("Saved search no longer exists".to_string())
+                        }
+                    }
+                };
+                match result {
+                    Ok(added) => {
+                        self.save_collections();
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(format!("Added/updated {added} path reference(s)"));
+                        }
+                        if section != CollectionSection::SavedSearches {
+                            self.request_collection_query();
+                        } else {
+                            self.mark_dirty();
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(err);
+                        }
+                        self.mark_dirty();
+                    }
+                }
+            }
+            PowerAction::CollectionsRemoveEntry | PowerAction::CollectionsUnassignEntry => {
+                let Some((section, selected, entry_index)) =
+                    self.state.power.as_ref().map(|power| {
+                        (
+                            power.collections.section,
+                            power.collections.selected,
+                            power.collections.selected_entry,
+                        )
+                    })
+                else {
+                    return;
+                };
+                let Some(entry_index) = entry_index else {
+                    return;
+                };
+                let path = self.state.power.as_ref().and_then(|power| {
+                    power
+                        .collections
+                        .entries
+                        .get(entry_index)
+                        .map(|e| e.path.clone())
+                });
+                let Some(path) = path else {
+                    return;
+                };
+                let changed = if section == CollectionSection::Tags
+                    || action == PowerAction::CollectionsUnassignEntry
+                {
+                    self.state
+                        .collections
+                        .set_path_tag(selected, &path, false)
+                        .unwrap_or(false)
+                } else {
+                    self.state
+                        .collections
+                        .remove_path_from_collection(selected, &path)
+                };
+                if changed {
+                    self.save_collections();
+                }
+                if let Some(power) = self.state.power.as_mut() {
+                    power.set_status(if changed {
+                        "Removed path reference from metadata"
+                    } else {
+                        "No metadata reference removed"
+                    });
+                }
+                self.request_collection_query();
+            }
+            PowerAction::CollectionsDelete => {
+                let Some((section, selected)) = self
+                    .state
+                    .power
+                    .as_ref()
+                    .map(|power| (power.collections.section, power.collections.selected))
+                else {
+                    return;
+                };
+                let removed = match section {
+                    CollectionSection::Collections => {
+                        self.state.collections.remove_collection(selected)
+                    }
+                    CollectionSection::Tags => self.state.collections.remove_tag(selected),
+                    CollectionSection::SavedSearches => {
+                        self.state.collections.remove_saved_search(selected)
+                    }
+                };
+                if removed {
+                    self.save_collections();
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.collections.selected = power.collections.selected.saturating_sub(1);
+                        power.collections.selected_entry = None;
+                        power.collections.name_input.clear();
+                        power.set_status("Removed definition; files were not modified");
+                    }
+                    self.request_collection_query();
+                }
+                self.mark_dirty();
+            }
+            PowerAction::CollectionsRename => {
+                let Some((section, selected, name)) = self.state.power.as_ref().map(|power| {
+                    (
+                        power.collections.section,
+                        power.collections.selected,
+                        power.collections.name_input.trim().to_string(),
+                    )
+                }) else {
+                    return;
+                };
+                let result = match section {
+                    CollectionSection::Collections => {
+                        self.state.collections.rename_collection(selected, &name)
+                    }
+                    CollectionSection::Tags => self.state.collections.rename_tag(selected, &name),
+                    CollectionSection::SavedSearches => {
+                        self.state.collections.rename_saved_search(selected, &name)
+                    }
+                };
+                match result {
+                    Ok(()) => {
+                        self.save_collections();
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status("Renamed definition");
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(err);
+                        }
+                    }
+                }
+                self.mark_dirty();
+            }
+            PowerAction::CollectionsAssignTag => {
+                let Some(selected) = self
+                    .state
+                    .power
+                    .as_ref()
+                    .map(|power| power.collections.selected)
+                else {
+                    return;
+                };
+                let paths = self.power_selected_explorer_paths();
+                if paths.is_empty() {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.set_status("Select Explorer items to tag first");
+                    }
+                    self.mark_dirty();
+                    return;
+                }
+                let mut added = 0usize;
+                for path in &paths {
+                    match self.state.collections.set_path_tag(selected, path, true) {
+                        Ok(true) => added += 1,
+                        Ok(false) => {}
+                        Err(err) => {
+                            if let Some(power) = self.state.power.as_mut() {
+                                power.set_status(err);
+                            }
+                            break;
+                        }
+                    }
+                }
+                self.save_collections();
+                if let Some(power) = self.state.power.as_mut() {
+                    power.set_status(format!("Tagged {added} path(s) in app-owned metadata"));
+                }
+                self.request_collection_query();
+            }
+            PowerAction::CollectionsRunQuery => self.request_collection_query(),
+            PowerAction::CollectionsInspect | PowerAction::CollectionsReveal => {
+                let info = self.state.power.as_ref().and_then(|power| {
+                    let idx = power.collections.selected_entry?;
+                    power
+                        .collections
+                        .entries
+                        .get(idx)
+                        .map(|e| (e.path.clone(), e.is_dir, e.exists))
+                });
+                if let Some((path, is_dir, exists)) = info {
+                    if exists {
+                        self.reveal_power_path(
+                            path,
+                            is_dir,
+                            action == PowerAction::CollectionsInspect,
+                        );
+                    } else if let Some(power) = self.state.power.as_mut() {
+                        power.set_status("Target is missing; reveal is unavailable");
+                        self.mark_dirty();
+                    }
+                }
+            }
+            PowerAction::RecoveryRefresh => self.request_recovery_scan(),
+            PowerAction::RecoverySelect(index) => {
+                if let Some(power) = self.state.power.as_mut()
+                    && index < power.recovery.proposals.len()
+                {
+                    power.recovery.selected = index;
+                }
+                self.mark_dirty();
+            }
+            PowerAction::RecoveryExecute => {
+                let Some(proposal) = self.state.power.as_ref().and_then(|power| {
+                    power
+                        .recovery
+                        .proposals
+                        .get(power.recovery.selected)
+                        .cloned()
+                }) else {
+                    return;
+                };
+                if !proposal.available {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.set_status("Selected recovery proposal is unavailable");
+                    }
+                    self.mark_dirty();
+                    return;
+                }
+                match proposal.action {
+                    RecoveryAction::RenameBack { pairs } => {
+                        let requests: Vec<OperationRequest> = pairs
+                            .into_iter()
+                            .filter_map(|(target, source)| {
+                                source.file_name().map(|name| {
+                                    OperationRequest::rename(target, name.to_os_string())
+                                })
+                            })
+                            .collect();
+                        let mut started = 0usize;
+                        for request in requests {
+                            if self.state.submit_operation(&self.ops, request).is_ok() {
+                                started += 1;
+                            }
+                        }
+                        if started > 0 {
+                            self.state.ops.open = true;
+                            self.close_power();
+                        } else if let Some(power) = self.state.power.as_mut() {
+                            power.set_status("Rename reversal not started");
+                        }
+                    }
+                    RecoveryAction::MoveBack { moves } => {
+                        let mut started = 0usize;
+                        for (target, source) in moves {
+                            if let Some(parent) = source.parent() {
+                                let request = OperationRequest::move_items(
+                                    vec![target],
+                                    parent.to_path_buf(),
+                                    ConflictPolicy::Ask,
+                                );
+                                if self.state.submit_operation(&self.ops, request).is_ok() {
+                                    started += 1;
+                                }
+                            }
+                        }
+                        if started > 0 {
+                            self.state.ops.open = true;
+                            self.close_power();
+                        } else if let Some(power) = self.state.power.as_mut() {
+                            power.set_status("Move reversal not started");
+                        }
+                    }
+                    RecoveryAction::BatchRenameBack { pairs } => {
+                        let request = OperationRequest::batch_rename(pairs, ConflictPolicy::Ask);
+                        match self.state.submit_operation(&self.ops, request) {
+                            Ok(_) => {
+                                self.state.ops.open = true;
+                                self.close_power();
+                            }
+                            Err(err) => {
+                                if let Some(power) = self.state.power.as_mut() {
+                                    power.set_status(format!("Batch reversal not started: {err}"));
+                                }
+                            }
+                        }
+                    }
+                    RecoveryAction::TrashCopiedTargets { targets } => {
+                        let paths: Vec<PathBuf> = targets.into_iter().map(|(t, _)| t).collect();
+                        let request = OperationRequest::trash(paths, ConflictPolicy::Ask);
+                        match self.state.submit_operation(&self.ops, request) {
+                            Ok(_) => {
+                                self.state.ops.open = true;
+                                self.close_power();
+                            }
+                            Err(err) => {
+                                if let Some(power) = self.state.power.as_mut() {
+                                    power.set_status(format!("Copy cleanup not started: {err}"));
+                                }
+                            }
+                        }
+                    }
+                }
+                self.mark_dirty();
+            }
+            PowerAction::OpenCollectionsManage => self.open_power(PowerTab::Collections),
+            PowerAction::OpenCollection(index) => {
+                self.open_power(PowerTab::Collections);
+                if let Some(power) = self.state.power.as_mut() {
+                    power.collections.section = CollectionSection::Collections;
+                    power.collections.selected = index;
+                }
+                self.request_collection_query();
+            }
+            PowerAction::OpenTag(index) => {
+                self.open_power(PowerTab::Collections);
+                if let Some(power) = self.state.power.as_mut() {
+                    power.collections.section = CollectionSection::Tags;
+                    power.collections.selected = index;
+                }
+                self.request_collection_query();
+            }
+            PowerAction::OpenSavedSearch(index) => {
+                self.open_power(PowerTab::Collections);
+                if let Some(power) = self.state.power.as_mut() {
+                    power.collections.section = CollectionSection::SavedSearches;
+                    power.collections.selected = index;
+                }
+                self.request_collection_query();
+            }
+        }
+        let _ = now;
+    }
+
+    fn handle_power_key(&mut self, _event_loop: &dyn ActiveEventLoop, event: &KeyEvent) -> bool {
+        let Some(power) = self.state.power.as_ref() else {
+            return false;
+        };
+        let editing = power.editing;
+        let tab = power.tab;
+        let ctrl = self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
+        if let Some(field) = editing {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) if !event.repeat => {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.cancel_edit();
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Enter) if !event.repeat => {
+                    let mut err = None;
+                    if let Some(power) = self.state.power.as_mut() {
+                        match power.commit_edit() {
+                            Ok(true) => {}
+                            Ok(false) => {}
+                            Err(e) => err = Some(e),
+                        }
+                        if let Some(e) = err {
+                            power.set_status(e);
+                        }
+                    }
+                    if field.is_batch() {
+                        self.request_batch_plan();
+                    }
+                    self.mark_dirty();
+                }
+                Key::Named(NamedKey::Backspace) if !ctrl && !alt => {
+                    if let Some(power) = self.state.power.as_mut() {
+                        power.edit_buffer.pop();
+                    }
+                    self.mark_dirty();
+                }
+                Key::Character(text) if !ctrl && !alt => {
+                    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty()
+                        && let Some(power) = self.state.power.as_mut()
+                    {
+                        power.edit_buffer.push_str(&clean);
+                    }
+                    self.mark_dirty();
+                }
+                _ => {}
+            }
+            return true;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) if !event.repeat => {
+                self.close_power();
+            }
+            Key::Named(NamedKey::Tab) => {
+                let next = if self.modifiers.shift_key() {
+                    tab.prev()
+                } else {
+                    tab.next()
+                };
+                self.open_power(next);
+            }
+            Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown) => {
+                let delta: isize = if matches!(&event.logical_key, Key::Named(NamedKey::ArrowUp)) {
+                    -1
+                } else {
+                    1
+                };
+                let mut query_collection = false;
+                if let Some(power) = self.state.power.as_mut() {
+                    match tab {
+                        PowerTab::Compare => {
+                            let len = power.compare.entries.len();
+                            if len > 0 {
+                                power.compare.selected = (power.compare.selected as isize + delta)
+                                    .clamp(0, len as isize - 1)
+                                    as usize;
+                            }
+                        }
+                        PowerTab::Duplicates => {
+                            let len = power.duplicates.rows().len();
+                            if len > 0 {
+                                let cur = power.duplicates.selected_row.unwrap_or(0) as isize;
+                                power.duplicates.selected_row =
+                                    Some((cur + delta).clamp(0, len as isize - 1) as usize);
+                            }
+                        }
+                        PowerTab::Collections => {
+                            let len = match power.collections.section {
+                                CollectionSection::Collections => {
+                                    self.state.collections.collections.len()
+                                }
+                                CollectionSection::Tags => self.state.collections.tags.len(),
+                                CollectionSection::SavedSearches => {
+                                    self.state.collections.saved_searches.len()
+                                }
+                            };
+                            if len > 0 {
+                                let next = (power.collections.selected as isize + delta)
+                                    .clamp(0, len as isize - 1)
+                                    as usize;
+                                power.collections.selected = next;
+                                power.collections.selected_entry = None;
+                                let section = power.collections.section;
+                                let name = match section {
+                                    CollectionSection::Collections => self
+                                        .state
+                                        .collections
+                                        .collections
+                                        .get(next)
+                                        .map(|c| c.name.clone()),
+                                    CollectionSection::Tags => self
+                                        .state
+                                        .collections
+                                        .tags
+                                        .get(next)
+                                        .map(|t| t.name.clone()),
+                                    CollectionSection::SavedSearches => self
+                                        .state
+                                        .collections
+                                        .saved_searches
+                                        .get(next)
+                                        .map(|s| s.name.clone()),
+                                };
+                                if let Some(name) = name {
+                                    power.collections.name_input = name;
+                                }
+                                query_collection = true;
+                            }
+                        }
+                        PowerTab::Recovery => {
+                            let len = power.recovery.proposals.len();
+                            if len > 0 {
+                                power.recovery.selected = (power.recovery.selected as isize + delta)
+                                    .clamp(0, len as isize - 1)
+                                    as usize;
+                            }
+                        }
+                        PowerTab::BatchRename | PowerTab::Storage => {}
+                    }
+                }
+                if query_collection {
+                    self.request_collection_query();
+                }
+                self.mark_dirty();
+            }
+            Key::Named(NamedKey::Enter) if !event.repeat => match tab {
+                PowerTab::BatchRename => {
+                    self.handle_power_action(
+                        _event_loop,
+                        PowerAction::BatchApply,
+                        false,
+                        Instant::now(),
+                    );
+                }
+                PowerTab::Duplicates => {
+                    if let Some(row) = self
+                        .state
+                        .power
+                        .as_ref()
+                        .and_then(|power| power.duplicates.selected_row)
+                    {
+                        self.handle_power_action(
+                            _event_loop,
+                            PowerAction::DuplicatesRow(row),
+                            false,
+                            Instant::now(),
+                        );
+                    }
+                }
+                PowerTab::Storage => {
+                    if let Some(id) = self
+                        .state
+                        .power
+                        .as_ref()
+                        .and_then(|power| power.storage.selected_node)
+                    {
+                        self.handle_power_action(
+                            _event_loop,
+                            PowerAction::StorageNode(id),
+                            false,
+                            Instant::now(),
+                        );
+                    }
+                }
+                PowerTab::Recovery => {
+                    self.handle_power_action(
+                        _event_loop,
+                        PowerAction::RecoveryExecute,
+                        false,
+                        Instant::now(),
+                    );
+                }
+                PowerTab::Compare | PowerTab::Collections => {}
+            },
+            _ => {}
+        }
+        let _ = ctrl;
+        let _ = alt;
+        true
+    }
+
     fn handle_modal_key(&mut self, event_loop: &dyn ActiveEventLoop, event: &KeyEvent) -> bool {
+        if self.state.power.is_some() {
+            return self.handle_power_key(event_loop, event);
+        }
         if self.state.palette.is_some() {
             let ctrl = self.modifiers.control_key();
             let alt = self.modifiers.alt_key();
@@ -3890,6 +5525,109 @@ impl App {
                 }
             }
         }
+        self.batch_planner.begin_drain();
+        while let Some(event) = self.batch_planner.try_recv() {
+            match event {
+                RenamePlanEvent::Finished { request_id, plan } => {
+                    if let Some(power) = self.state.power.as_mut()
+                        && power.tab == PowerTab::BatchRename
+                        && power.apply_batch_plan(request_id, plan)
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        self.compare_client.begin_drain();
+        while let Some(event) = self.compare_client.try_recv() {
+            if let Some(power) = self.state.power.as_mut()
+                && power.tab == PowerTab::Compare
+                && power.apply_compare_event(event)
+            {
+                changed = true;
+            }
+        }
+
+        self.duplicate_client.begin_drain();
+        while let Some(event) = self.duplicate_client.try_recv() {
+            let mut submit_trash: Option<Vec<PathBuf>> = None;
+            if let DuplicateEvent::Verified {
+                request_id,
+                verified,
+                rejected,
+                ..
+            } = &event
+                && self
+                    .state
+                    .power
+                    .as_ref()
+                    .is_some_and(|power| power.duplicates.verify_request_id == *request_id)
+                && !verified.is_empty()
+            {
+                let _ = rejected;
+                submit_trash = Some(verified.iter().map(|v| v.path.clone()).collect());
+            }
+            if let Some(paths) = submit_trash {
+                match self.state.submit_operation(
+                    &self.ops,
+                    OperationRequest::trash(paths, ConflictPolicy::Ask),
+                ) {
+                    Ok(_) => {
+                        self.state.ops.open = true;
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.duplicates.checked.clear();
+                            power.duplicates.status = Some(
+                                "Copy cleanup verified; Trash job started through the operation engine"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(power) = self.state.power.as_mut() {
+                            power.set_status(format!("Duplicate cleanup not started: {err}"));
+                        }
+                    }
+                }
+                changed = true;
+            }
+            if let Some(power) = self.state.power.as_mut()
+                && power.tab == PowerTab::Duplicates
+                && power.apply_duplicate_event(event)
+            {
+                changed = true;
+            }
+        }
+
+        self.storage_client.begin_drain();
+        while let Some(event) = self.storage_client.try_recv() {
+            if let Some(power) = self.state.power.as_mut()
+                && power.tab == PowerTab::Storage
+                && power.apply_storage_event(event)
+            {
+                changed = true;
+            }
+        }
+
+        self.collection_client.begin_drain();
+        while let Some(event) = self.collection_client.try_recv() {
+            if let Some(power) = self.state.power.as_mut()
+                && power.tab == PowerTab::Collections
+                && power.apply_collection_event(event)
+            {
+                changed = true;
+            }
+        }
+
+        self.recovery_client.begin_drain();
+        while let Some(event) = self.recovery_client.try_recv() {
+            if let Some(power) = self.state.power.as_mut()
+                && power.tab == PowerTab::Recovery
+                && power.apply_recovery_event(event)
+            {
+                changed = true;
+            }
+        }
         changed
     }
 
@@ -4170,6 +5908,9 @@ impl App {
     ) {
         let (x, y) = self.logical_pointer(position);
         self.state.pointer = (x, y);
+        if self.state.power.is_some() {
+            return;
+        }
         if self.state.path_edit.is_some() {
             self.cancel_path_edit();
             self.frames.mark_dirty();
@@ -4478,6 +6219,12 @@ impl App {
                 self.open_lens_selected();
             }
             MenuAction::CommanderToggle => self.toggle_commander(),
+            MenuAction::BatchRename => self.open_power(PowerTab::BatchRename),
+            MenuAction::ComparePanes => self.open_power(PowerTab::Compare),
+            MenuAction::FindDuplicates => self.open_power(PowerTab::Duplicates),
+            MenuAction::AnalyzeStorage => self.open_power(PowerTab::Storage),
+            MenuAction::SmartCollections => self.open_power(PowerTab::Collections),
+            MenuAction::Recovery => self.open_power(PowerTab::Recovery),
             MenuAction::CommanderCopyOther => self.commander_transfer_other_pane(false),
             MenuAction::CommanderMoveOther => self.commander_transfer_other_pane(true),
             MenuAction::SwitchPane => self.switch_commander_pane(),
@@ -4534,6 +6281,9 @@ impl App {
         let ctrl = self.modifiers.control_key();
         let shift = self.modifiers.shift_key();
         match target {
+            Some(Target::Power(action)) => {
+                self.handle_power_action(event_loop, action, is_double, now);
+            }
             Some(Target::CommanderDivider) => {}
             Some(Target::PaneFocus(side)) => {
                 if self.state.commander.enabled && self.state.commander.active != side {
@@ -4873,16 +6623,53 @@ impl App {
         if dy == 0.0 || !dy.is_finite() {
             return;
         }
-        // Dialog/menu/palette/Navigator modals consume wheel input so the
-        // explorer underneath cannot scroll.
-        if self.state.modal_blocks_wheel() {
-            return;
-        }
         let (px, py) = self.state.pointer;
-        if self.state.lens.open
-            && let Some(lens) = &self.layout.lens
-            && lens.rect.contains(px, py)
-        {
+        let lens_contains = self.state.lens.open
+            && self
+                .layout
+                .lens
+                .as_ref()
+                .is_some_and(|lens| lens.rect.contains(px, py));
+        let rail_contains = self
+            .layout
+            .rail_area
+            .is_some_and(|area| area.contains(px, py))
+            && !self.layout.rail_overlay;
+        match crate::state::wheel_target(
+            self.state.modal_blocks_wheel(),
+            lens_contains,
+            rail_contains,
+        ) {
+            crate::state::WheelTarget::ModalBlocked => return,
+            crate::state::WheelTarget::Lens => {}
+            crate::state::WheelTarget::Rail => {
+                let (next, changed) = crate::state::rail_wheel_scroll(
+                    &mut self.rail_scroll_accum,
+                    dy,
+                    self.state.rail_scroll,
+                    self.layout.rail_max_scroll(),
+                );
+                if changed {
+                    self.state.rail_scroll = next;
+                    self.mark_dirty();
+                }
+                // The rail consumes wheel input over its area: the explorer
+                // underneath never scrolls while the pointer is over Places.
+                return;
+            }
+            crate::state::WheelTarget::Explorer => {
+                let whole = wheel_scroll_units(&mut self.scroll_accum, dy);
+                if whole != 0 {
+                    let view = self.state.view;
+                    let cols = self.view_columns();
+                    let visible = self.layout.visible_rows.max(1);
+                    scroll_units(&mut self.state.dir, whole, view, cols, visible);
+                    self.mark_dirty();
+                }
+                return;
+            }
+        }
+        if let Some(lens) = &self.layout.lens {
             match &self.state.lens.data {
                 Some(PreviewData::Image { .. }) | Some(PreviewData::Pdf { .. }) => {
                     if self.state.lens.apply_wheel_zoom(dy) {
@@ -4910,24 +6697,7 @@ impl App {
             // boundaries; the explorer underneath never scrolls.
             return;
         }
-        if let Some(area) = self.layout.rail_area
-            && !self.layout.rail_overlay
-            && area.contains(px, py)
-        {
-            let step = if dy < 0.0 { -38.0 } else { 38.0 };
-            self.state.rail_scroll =
-                (self.state.rail_scroll + step).clamp(0.0, self.layout.rail_max_scroll());
-            self.mark_dirty();
-            return;
-        }
-        let whole = wheel_scroll_units(&mut self.scroll_accum, dy);
-        if whole != 0 {
-            let view = self.state.view;
-            let cols = self.view_columns();
-            let visible = self.layout.visible_rows.max(1);
-            scroll_units(&mut self.state.dir, whole, view, cols, visible);
-            self.mark_dirty();
-        }
+        let _ = (px, py);
     }
 
     fn start_path_paste(&mut self, event_loop: &dyn ActiveEventLoop) {
@@ -5127,6 +6897,10 @@ impl App {
                 RailEntry::Bookmark(index) => Some(MenuTarget::Bookmark(index)),
                 RailEntry::Recent(index) => Some(MenuTarget::Recent(index)),
                 RailEntry::Device(index) => Some(MenuTarget::Device(index)),
+                RailEntry::CollectionsManage
+                | RailEntry::Collection(_)
+                | RailEntry::Tag(_)
+                | RailEntry::SavedSearch(_) => None,
             };
             if let Some(target) = target {
                 let rail = self.layout.rail.unwrap_or(self.layout.content);
@@ -5356,6 +7130,38 @@ impl App {
                         Some(RailEntry::Bookmark(i)) => self.activate_bookmark(i),
                         Some(RailEntry::Recent(i)) => self.activate_recent(i),
                         Some(RailEntry::Device(i)) => self.activate_device(i),
+                        Some(RailEntry::CollectionsManage) => {
+                            self.handle_power_action(
+                                event_loop,
+                                PowerAction::OpenCollectionsManage,
+                                false,
+                                Instant::now(),
+                            );
+                        }
+                        Some(RailEntry::Collection(i)) => {
+                            self.handle_power_action(
+                                event_loop,
+                                PowerAction::OpenCollection(i),
+                                false,
+                                Instant::now(),
+                            );
+                        }
+                        Some(RailEntry::Tag(i)) => {
+                            self.handle_power_action(
+                                event_loop,
+                                PowerAction::OpenTag(i),
+                                false,
+                                Instant::now(),
+                            );
+                        }
+                        Some(RailEntry::SavedSearch(i)) => {
+                            self.handle_power_action(
+                                event_loop,
+                                PowerAction::OpenSavedSearch(i),
+                                false,
+                                Instant::now(),
+                            );
+                        }
                         None => {}
                     }
                 } else {
@@ -6145,7 +7951,10 @@ impl App {
                     self.mark_dirty();
                 }
             }
-            _ if id >= crate::platform::a11y::LIST_ITEM_BASE => {
+            _ if (crate::platform::a11y::LIST_ITEM_BASE
+                ..crate::platform::a11y::POWER_ACTION_BASE)
+                .contains(&id) =>
+            {
                 if let Some(pos) =
                     crate::platform::a11y::resolve_row_action(&self.state, request.target_node)
                 {
@@ -6156,6 +7965,87 @@ impl App {
                     let rows = self.layout.visible_rows.max(1);
                     self.state.dir.reveal_pos(pos, view, cols, rows);
                     self.mark_dirty();
+                }
+            }
+            _ if (crate::platform::a11y::POWER_ACTION_BASE
+                ..crate::platform::a11y::POWER_ACTION_BASE
+                    + crate::platform::a11y::POWER_ACTION_SLOTS)
+                .contains(&id) =>
+            {
+                let idx = (id - crate::platform::a11y::POWER_ACTION_BASE) as usize;
+                if let Some((action, _)) = self
+                    .layout
+                    .power
+                    .as_ref()
+                    .and_then(|power| power.controls.get(idx))
+                    .copied()
+                {
+                    self.handle_power_action(event_loop, action, false, Instant::now());
+                }
+            }
+            _ if (crate::platform::a11y::POWER_FIELD_BASE
+                ..crate::platform::a11y::POWER_FIELD_BASE
+                    + crate::platform::a11y::POWER_FIELD_SLOTS)
+                .contains(&id) =>
+            {
+                let idx = (id - crate::platform::a11y::POWER_FIELD_BASE) as usize;
+                if let Some((field, _)) = self
+                    .layout
+                    .power
+                    .as_ref()
+                    .and_then(|power| power.fields.get(idx))
+                    .copied()
+                    && let Some(power) = self.state.power.as_mut()
+                {
+                    power.begin_edit(field);
+                    self.mark_dirty();
+                }
+            }
+            _ if (crate::platform::a11y::POWER_ROW_BASE
+                ..crate::platform::a11y::POWER_ROW_BASE
+                    + crate::platform::a11y::POWER_ROW_SLOTS)
+                .contains(&id) =>
+            {
+                let idx = (id - crate::platform::a11y::POWER_ROW_BASE) as usize;
+                if let Some((action, _)) = self
+                    .layout
+                    .power
+                    .as_ref()
+                    .and_then(|power| power.rows.get(idx))
+                    .copied()
+                {
+                    self.handle_power_action(event_loop, action, false, Instant::now());
+                }
+            }
+            _ if (crate::platform::a11y::POWER_TILE_BASE
+                ..crate::platform::a11y::POWER_TILE_BASE
+                    + crate::platform::a11y::POWER_TILE_SLOTS)
+                .contains(&id) =>
+            {
+                let idx = (id - crate::platform::a11y::POWER_TILE_BASE) as usize;
+                if let Some((node_id, _)) = self
+                    .layout
+                    .power
+                    .as_ref()
+                    .and_then(|power| power.storage_tiles.get(idx))
+                    .copied()
+                {
+                    self.handle_power_action(
+                        event_loop,
+                        PowerAction::StorageNode(node_id),
+                        false,
+                        Instant::now(),
+                    );
+                }
+            }
+            _ if (crate::platform::a11y::POWER_RAIL_BASE
+                ..crate::platform::a11y::POWER_RAIL_BASE
+                    + crate::platform::a11y::POWER_RAIL_SLOTS)
+                .contains(&id) =>
+            {
+                let idx = (id - crate::platform::a11y::POWER_RAIL_BASE) as usize;
+                if let Some((action, _)) = self.layout.rail_power.get(idx).copied() {
+                    self.handle_power_action(event_loop, action, false, Instant::now());
                 }
             }
             _ => {}
@@ -6275,6 +8165,121 @@ impl App {
                 }
                 if self.state.commander.inactive.dir.is_loading() {
                     return;
+                }
+            }
+        }
+        if let Some(tab) = capture.power {
+            if self.state.power.is_none() {
+                self.open_power(tab);
+                return;
+            }
+            match tab {
+                PowerTab::BatchRename => {
+                    let loading = self
+                        .state
+                        .power
+                        .as_ref()
+                        .is_some_and(|power| power.batch.loading);
+                    if loading {
+                        return;
+                    }
+                    if self.state.power.as_ref().is_some_and(|power| {
+                        power.batch.request_id == 0 && !power.batch.sources.is_empty()
+                    }) {
+                        self.request_batch_plan();
+                        return;
+                    }
+                }
+                PowerTab::Compare => {
+                    let (loading, request_id, has_targets) =
+                        self.state
+                            .power
+                            .as_ref()
+                            .map_or((false, 0, false), |power| {
+                                (
+                                    power.compare.loading,
+                                    power.compare.request_id,
+                                    power.compare.left.is_some() && power.compare.right.is_some(),
+                                )
+                            });
+                    if loading {
+                        return;
+                    }
+                    if request_id == 0 && has_targets {
+                        self.request_compare_scan();
+                        return;
+                    }
+                }
+                PowerTab::Duplicates => {
+                    let (loading, request_id) =
+                        self.state.power.as_ref().map_or((false, 0), |power| {
+                            (power.duplicates.loading, power.duplicates.request_id)
+                        });
+                    if loading {
+                        return;
+                    }
+                    if request_id == 0 {
+                        self.request_duplicates_scan();
+                        return;
+                    }
+                }
+                PowerTab::Storage => {
+                    let (loading, request_id, has_report) =
+                        self.state
+                            .power
+                            .as_ref()
+                            .map_or((false, 0, false), |power| {
+                                (
+                                    power.storage.loading,
+                                    power.storage.request_id,
+                                    power.storage.report.is_some(),
+                                )
+                            });
+                    if loading {
+                        return;
+                    }
+                    if request_id == 0 && !has_report {
+                        self.request_storage_scan();
+                        return;
+                    }
+                }
+                PowerTab::Collections => {
+                    let (loading, request_id, has_def) =
+                        self.state
+                            .power
+                            .as_ref()
+                            .map_or((false, 0, false), |power| {
+                                let c = &power.collections;
+                                let has = match c.section {
+                                    CollectionSection::Collections => {
+                                        c.selected < self.state.collections.collections.len()
+                                    }
+                                    CollectionSection::Tags => {
+                                        c.selected < self.state.collections.tags.len()
+                                    }
+                                    CollectionSection::SavedSearches => {
+                                        c.selected < self.state.collections.saved_searches.len()
+                                    }
+                                };
+                                (c.loading, c.request_id, has)
+                            });
+                    if loading {
+                        return;
+                    }
+                    if request_id == 0 && has_def {
+                        self.request_collection_query();
+                        return;
+                    }
+                }
+                PowerTab::Recovery => {
+                    let loading = self
+                        .state
+                        .power
+                        .as_ref()
+                        .is_some_and(|power| power.recovery.loading);
+                    if loading {
+                        return;
+                    }
                 }
             }
         }

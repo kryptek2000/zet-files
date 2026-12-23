@@ -121,6 +121,17 @@ pub const NAVIGATOR_FIELD: NodeId = NodeId(882);
 pub const NAVIGATOR_ROOT_FIELD: NodeId = NodeId(883);
 pub const NAVIGATOR_MODE: NodeId = NodeId(884);
 pub const NAVIGATOR_HIDDEN: NodeId = NodeId(885);
+pub const POWER_PANEL: NodeId = NodeId(895);
+pub const POWER_ACTION_BASE: u64 = 1 << 57;
+pub const POWER_ACTION_SLOTS: u64 = 256;
+pub const POWER_FIELD_BASE: u64 = (1 << 57) + 1024;
+pub const POWER_FIELD_SLOTS: u64 = 128;
+pub const POWER_ROW_BASE: u64 = (1 << 57) + 2048;
+pub const POWER_ROW_SLOTS: u64 = 512;
+pub const POWER_TILE_BASE: u64 = (1 << 57) + 4096;
+pub const POWER_TILE_SLOTS: u64 = 512;
+pub const POWER_RAIL_BASE: u64 = (1 << 57) + 8192;
+pub const POWER_RAIL_SLOTS: u64 = 256;
 pub const PALETTE_PANEL: NodeId = NodeId(890);
 pub const PALETTE_CLOSE: NodeId = NodeId(891);
 pub const PALETTE_FIELD: NodeId = NodeId(892);
@@ -1072,6 +1083,62 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
                 node.set_bounds(scaled(*rect, scale));
             }
             let id = device_node(state, index);
+            nodes.push((id, node));
+            rail_children.push(id);
+        }
+        for (idx, (action, rect)) in layout.rail_power.iter().enumerate() {
+            let (label, detail) = match action {
+                crate::power::PowerAction::OpenCollectionsManage => (
+                    "Smart Collections".to_string(),
+                    "Manage collections, tags, saved searches and filters".to_string(),
+                ),
+                crate::power::PowerAction::OpenCollection(i) => state
+                    .collections
+                    .collections
+                    .get(*i)
+                    .map(|c| {
+                        (
+                            c.name.clone(),
+                            if c.is_filter() {
+                                format!("filter collection: {}", c.filter.summary())
+                            } else {
+                                format!("collection with {} path reference(s)", c.paths.len())
+                            },
+                        )
+                    })
+                    .unwrap_or_else(|| ("Collection".to_string(), String::new())),
+                crate::power::PowerAction::OpenTag(i) => state
+                    .collections
+                    .tags
+                    .get(*i)
+                    .map(|t| {
+                        (
+                            format!("#{}", t.name),
+                            format!("tag with {} path reference(s)", t.paths.len()),
+                        )
+                    })
+                    .unwrap_or_else(|| ("Tag".to_string(), String::new())),
+                crate::power::PowerAction::OpenSavedSearch(i) => state
+                    .collections
+                    .saved_searches
+                    .get(*i)
+                    .map(|s| {
+                        (
+                            s.name.clone(),
+                            format!("saved search: {}", s.filter.summary()),
+                        )
+                    })
+                    .unwrap_or_else(|| ("Saved search".to_string(), String::new())),
+                _ => ("Smart Collections".to_string(), String::new()),
+            };
+            let mut node = Node::new(Role::Button);
+            node.set_label(label);
+            if !detail.is_empty() {
+                node.set_description(detail);
+            }
+            node.add_action(Action::Click);
+            node.set_bounds(scaled(*rect, scale));
+            let id = NodeId(POWER_RAIL_BASE + idx as u64);
             nodes.push((id, node));
             rail_children.push(id);
         }
@@ -2032,6 +2099,146 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
         palette_child = Some(PALETTE_PANEL);
     }
 
+    let mut power_child = None;
+    if let (Some(power), Some(power_layout)) = (&state.power, &layout.power) {
+        let mut children = Vec::new();
+        for (idx, (action, rect)) in power_layout.controls.iter().enumerate() {
+            let label = power_layout
+                .control_labels
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| format!("{action:?}"));
+            let mut node = Node::new(Role::Button);
+            node.set_label(label);
+            node.set_bounds(scaled(*rect, scale));
+            node.add_action(Action::Click);
+            let id = NodeId(POWER_ACTION_BASE + idx as u64);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        for (idx, (field, rect)) in power_layout.fields.iter().enumerate() {
+            let mut node = Node::new(Role::TextInput);
+            node.set_label(field.label());
+            node.set_value(power.field_value(*field));
+            node.set_bounds(scaled(*rect, scale));
+            node.add_action(Action::Click);
+            let id = NodeId(POWER_FIELD_BASE + idx as u64);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        for (idx, (action, rect)) in power_layout.rows.iter().enumerate() {
+            let label = match action {
+                crate::power::PowerAction::CompareSelect(i) => power
+                    .compare
+                    .entries
+                    .get(*i)
+                    .map(|e| crate::fs::sanitize_os_str(e.relative.as_os_str()))
+                    .unwrap_or_else(|| "Compare row".to_string()),
+                crate::power::PowerAction::DuplicatesRow(i) => {
+                    match power.duplicates.rows().get(*i).copied() {
+                        Some(crate::power::DuplicateRow::Group(gi)) => {
+                            format!("Duplicate group {}", gi + 1)
+                        }
+                        Some(crate::power::DuplicateRow::File(gi, fi)) => power
+                            .duplicates
+                            .groups
+                            .get(gi)
+                            .and_then(|g| g.files.get(fi))
+                            .map(|f| crate::fs::display_path(&f.path, Some(&state.home)))
+                            .unwrap_or_else(|| "Duplicate file".to_string()),
+                        None => "Duplicate row".to_string(),
+                    }
+                }
+                crate::power::PowerAction::StorageNode(i) => power
+                    .storage
+                    .report
+                    .as_ref()
+                    .and_then(|r| r.node(*i))
+                    .map(|n| n.display_name())
+                    .unwrap_or_else(|| "Storage node".to_string()),
+                crate::power::PowerAction::CollectionsSelect(i) => {
+                    match power.collections.section {
+                        crate::power::CollectionSection::Collections => state
+                            .collections
+                            .collections
+                            .get(*i)
+                            .map(|c| c.name.clone())
+                            .unwrap_or_else(|| "Collection".to_string()),
+                        crate::power::CollectionSection::Tags => state
+                            .collections
+                            .tags
+                            .get(*i)
+                            .map(|t| t.name.clone())
+                            .unwrap_or_else(|| "Tag".to_string()),
+                        crate::power::CollectionSection::SavedSearches => state
+                            .collections
+                            .saved_searches
+                            .get(*i)
+                            .map(|s| s.name.clone())
+                            .unwrap_or_else(|| "Saved search".to_string()),
+                    }
+                }
+                crate::power::PowerAction::CollectionsSelectEntry(i) => power
+                    .collections
+                    .entries
+                    .get(*i)
+                    .map(|e| crate::fs::display_path(&e.path, Some(&state.home)))
+                    .unwrap_or_else(|| "Collection entry".to_string()),
+                crate::power::PowerAction::RecoverySelect(i) => power
+                    .recovery
+                    .proposals
+                    .get(*i)
+                    .map(|p| format!("{} {}", p.action.label(), p.summary))
+                    .unwrap_or_else(|| "Recovery proposal".to_string()),
+                _ => format!("{action:?}"),
+            };
+            let mut node = Node::new(Role::ListItem);
+            node.set_label(label);
+            node.set_bounds(scaled(*rect, scale));
+            node.add_action(Action::Click);
+            let id = NodeId(POWER_ROW_BASE + idx as u64);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        for (idx, (node_id, rect)) in power_layout.storage_tiles.iter().enumerate() {
+            let label = power
+                .storage
+                .report
+                .as_ref()
+                .and_then(|r| r.node(*node_id))
+                .map(|n| {
+                    format!(
+                        "{} ({})",
+                        n.display_name(),
+                        crate::fs::format_size_detail(n.logical_bytes)
+                    )
+                })
+                .unwrap_or_else(|| "Treemap tile".to_string());
+            let mut node = Node::new(Role::Button);
+            node.set_label(label);
+            node.set_bounds(scaled(*rect, scale));
+            node.add_action(Action::Click);
+            let id = NodeId(POWER_TILE_BASE + idx as u64);
+            nodes.push((id, node));
+            children.push(id);
+        }
+        let mut panel = Node::new(Role::Dialog);
+        panel.set_label(format!("Power Organization — {}", power.tab.label()));
+        panel.set_description(format!(
+            "{}{}",
+            power.tab.subtitle(),
+            power
+                .status
+                .as_ref()
+                .map(|s| format!("; {s}"))
+                .unwrap_or_default()
+        ));
+        panel.set_bounds(scaled(power_layout.rect, scale));
+        panel.set_children(children);
+        nodes.push((POWER_PANEL, panel));
+        power_child = Some(POWER_PANEL);
+    }
+
     // ---- Window root (assembled after children exist) ----
     let mut root_children: Vec<NodeId> = vec![TOPBAR];
     if let Some(tabbar) = tabbar_child {
@@ -2057,6 +2264,9 @@ pub fn build_tree_update(state: &AppState, layout: &Layout) -> TreeUpdate {
     }
     if let Some(palette) = palette_child {
         root_children.push(palette);
+    }
+    if let Some(power) = power_child {
+        root_children.push(power);
     }
     if let Some(menu) = menu_child {
         root_children.push(menu);

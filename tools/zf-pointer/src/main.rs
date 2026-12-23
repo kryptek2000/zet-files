@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
-use wayland_client::protocol::wl_pointer::{Axis, ButtonState};
+use wayland_client::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
@@ -135,6 +135,27 @@ fn main() {
                     std::thread::sleep(Duration::from_millis(40));
                 }
                 i += 2 + usize::from(args.get(i + 2).is_some());
+            }
+            "scroll-pixel" => {
+                // Emit high-resolution touchpad-style continuous axis deltas
+                // (Wayland axis source Finger, no discrete/value120 steps), so
+                // winit delivers PixelDelta events that accumulate over frames.
+                let down = args[i + 1] == "down";
+                let value: f64 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(4.0);
+                let count: u32 = args.get(i + 3).and_then(|s| s.parse().ok()).unwrap_or(1);
+                let axis_value = if down { value } else { -value };
+                pointer.axis_source(AxisSource::Finger);
+                pointer.frame();
+                flush(&conn, &mut queue, &mut state);
+                for _ in 0..count {
+                    pointer.axis(now_ms(), Axis::VerticalScroll, axis_value);
+                    pointer.frame();
+                    flush(&conn, &mut queue, &mut state);
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                pointer.axis_stop(now_ms(), Axis::VerticalScroll);
+                pointer.frame();
+                i += 3 + usize::from(args.get(i + 3).is_some());
             }
             "sleep" => {
                 let ms: u64 = args[i + 1].parse().unwrap_or(100);

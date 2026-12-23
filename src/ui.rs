@@ -13,6 +13,9 @@ use crate::fs::{
 };
 use crate::icons::IconId;
 use crate::navigator::NavigatorMatch;
+use crate::power::{
+    CollectionSection, CompareTransfer, DuplicateRow, PowerAction, PowerField, PowerTab,
+};
 use crate::preview::{MdBlockKind, PreviewData, SyntaxClass};
 use crate::scene::{Fill, Layer, Rect, RectPrim, Rgba, Scene};
 use crate::state::{
@@ -168,6 +171,15 @@ pub struct PaletteLayout {
 }
 
 #[derive(Debug, Clone)]
+pub struct PowerLayout {
+    pub rect: Rect,
+    pub fields: Vec<(PowerField, Rect)>,
+    pub controls: Vec<(PowerAction, Rect)>,
+    pub control_labels: Vec<String>,
+    pub rows: Vec<(PowerAction, Rect)>,
+    pub storage_tiles: Vec<(usize, Rect)>,
+}
+
 pub struct Layout {
     pub viewport: (f32, f32),
     pub topbar: Rect,
@@ -195,6 +207,7 @@ pub struct Layout {
     pub rail_bookmarks: Vec<(usize, Rect)>,
     pub rail_recents: Vec<(usize, Rect)>,
     pub rail_devices: Vec<(usize, Rect)>,
+    pub rail_power: Vec<(PowerAction, Rect)>,
     pub rail_area: Option<Rect>,
     pub rail_content_h: f32,
     pub rail_scroll_used: f32,
@@ -234,6 +247,7 @@ pub struct Layout {
     pub commander_copy_other: Option<Rect>,
     pub commander_move_other: Option<Rect>,
     pub commander_inactive_items: Vec<(usize, Rect)>,
+    pub power: Option<PowerLayout>,
 }
 
 pub struct Frame {
@@ -270,6 +284,7 @@ impl Layout {
             rail_bookmarks: Vec::new(),
             rail_recents: Vec::new(),
             rail_devices: Vec::new(),
+            rail_power: Vec::new(),
             rail_area: None,
             rail_content_h: 0.0,
             rail_scroll_used: 0.0,
@@ -306,6 +321,7 @@ impl Layout {
             commander_copy_other: None,
             commander_move_other: None,
             commander_inactive_items: Vec::new(),
+            power: None,
         }
     }
 
@@ -497,6 +513,34 @@ fn hit_test_inner(
     y: f32,
     include_menu: bool,
 ) -> Option<Target> {
+    if state.power.is_some()
+        && let Some(power) = &layout.power
+    {
+        for (field, rect) in &power.fields {
+            if rect.contains(x, y) {
+                return Some(Target::Power(PowerAction::FocusField(*field)));
+            }
+        }
+        for (action, rect) in &power.rows {
+            if rect.contains(x, y) {
+                return Some(Target::Power(*action));
+            }
+        }
+        for (action, rect) in &power.controls {
+            if rect.contains(x, y) {
+                return Some(Target::Power(*action));
+            }
+        }
+        for (id, rect) in &power.storage_tiles {
+            if rect.contains(x, y) {
+                return Some(Target::Power(PowerAction::StorageNode(*id)));
+            }
+        }
+        if power.rect.contains(x, y) {
+            return None;
+        }
+        return Some(Target::Power(PowerAction::Close));
+    }
     if state.palette.is_some()
         && let Some(palette) = &layout.palette
     {
@@ -793,6 +837,11 @@ fn hit_test_inner(
                     return Some(Target::Device(*index));
                 }
             }
+            for (action, item) in &layout.rail_power {
+                if item.contains(x, y) {
+                    return Some(Target::Power(*action));
+                }
+            }
             return None;
         }
         if let Some(scrim) = layout.scrim
@@ -830,6 +879,11 @@ fn hit_test_inner(
         for (index, item) in &layout.rail_devices {
             if item.contains(x, y) {
                 return Some(Target::Device(*index));
+            }
+        }
+        for (action, item) in &layout.rail_power {
+            if item.contains(x, y) {
+                return Some(Target::Power(*action));
             }
         }
         return None;
@@ -1910,6 +1964,108 @@ impl<'a> Builder<'a> {
                                     !device.is_mounted,
                                 );
                                 layout.rail_devices.push((index, item));
+                            }
+                        }
+                        RailEntry::CollectionsManage => {
+                            if drawable {
+                                let active = s
+                                    .power
+                                    .as_ref()
+                                    .is_some_and(|p| p.tab == PowerTab::Collections);
+                                let action = PowerAction::OpenCollectionsManage;
+                                let hovered = s.hover == Some(Target::Power(action));
+                                self.draw_rail_row(
+                                    layer,
+                                    item,
+                                    active,
+                                    hovered,
+                                    cursor,
+                                    IconId::Layers,
+                                    "Smart Collections…",
+                                    None,
+                                    false,
+                                );
+                                layout.rail_power.push((action, item));
+                            }
+                        }
+                        RailEntry::Collection(index) => {
+                            if drawable
+                                && let Some(collection) = s.collections.collections.get(index)
+                            {
+                                let action = PowerAction::OpenCollection(index);
+                                let active = s.power.as_ref().is_some_and(|p| {
+                                    p.tab == PowerTab::Collections
+                                        && p.collections.section == CollectionSection::Collections
+                                        && p.collections.selected == index
+                                });
+                                let hovered = s.hover == Some(Target::Power(action));
+                                let detail = if collection.is_filter() {
+                                    format!("filter · {}", collection.filter.summary())
+                                } else {
+                                    format!("{} path(s)", collection.paths.len())
+                                };
+                                self.draw_rail_row(
+                                    layer,
+                                    item,
+                                    active,
+                                    hovered,
+                                    cursor,
+                                    IconId::Star,
+                                    &collection.name,
+                                    Some(&detail),
+                                    false,
+                                );
+                                layout.rail_power.push((action, item));
+                            }
+                        }
+                        RailEntry::Tag(index) => {
+                            if drawable && let Some(tag) = s.collections.tags.get(index) {
+                                let action = PowerAction::OpenTag(index);
+                                let active = s.power.as_ref().is_some_and(|p| {
+                                    p.tab == PowerTab::Collections
+                                        && p.collections.section == CollectionSection::Tags
+                                        && p.collections.selected == index
+                                });
+                                let hovered = s.hover == Some(Target::Power(action));
+                                let detail = format!("{} path(s)", tag.paths.len());
+                                self.draw_rail_row(
+                                    layer,
+                                    item,
+                                    active,
+                                    hovered,
+                                    cursor,
+                                    IconId::FolderLine,
+                                    &format!("#{}", tag.name),
+                                    Some(&detail),
+                                    false,
+                                );
+                                layout.rail_power.push((action, item));
+                            }
+                        }
+                        RailEntry::SavedSearch(index) => {
+                            if drawable
+                                && let Some(search) = s.collections.saved_searches.get(index)
+                            {
+                                let action = PowerAction::OpenSavedSearch(index);
+                                let active = s.power.as_ref().is_some_and(|p| {
+                                    p.tab == PowerTab::Collections
+                                        && p.collections.section == CollectionSection::SavedSearches
+                                        && p.collections.selected == index
+                                });
+                                let hovered = s.hover == Some(Target::Power(action));
+                                let detail = search.filter.summary();
+                                self.draw_rail_row(
+                                    layer,
+                                    item,
+                                    active,
+                                    hovered,
+                                    cursor,
+                                    IconId::Search,
+                                    &search.name,
+                                    Some(&detail),
+                                    false,
+                                );
+                                layout.rail_power.push((action, item));
                             }
                         }
                     }
@@ -4803,6 +4959,2197 @@ impl<'a> Builder<'a> {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn power_button(
+        &mut self,
+        layer: &mut Layer,
+        layout: &mut Layout,
+        rect: Rect,
+        label: &str,
+        action: PowerAction,
+        active: bool,
+        enabled: bool,
+    ) {
+        let p = self.p;
+        let hovered = self.state.hover == Some(Target::Power(action));
+        let fill = if !enabled {
+            p.panel.mix(p.panel_bottom, 0.45)
+        } else if active {
+            p.panel.mix(p.accent, 0.30)
+        } else if hovered {
+            p.button_hover
+        } else {
+            p.button
+        };
+        layer.rect(RectPrim::solid(rect, 7.0, fill).border(
+            1.0,
+            if active {
+                p.accent_bright
+            } else {
+                p.panel_border
+            },
+        ));
+        let shaped =
+            self.text
+                .fit_line(label, TextStyle::sans(11.0, 600), (rect.w - 10.0).max(8.0));
+        layer.text(
+            shaped.clone(),
+            rect.center_x() - shaped.width * 0.5,
+            rect.center_y() - shaped.height * 0.5,
+            Rgba::opaque(if !enabled {
+                p.text_faint
+            } else if active {
+                p.text
+            } else {
+                p.text_secondary
+            }),
+        );
+        if let Some(power) = layout.power.as_mut() {
+            power.controls.push((action, rect));
+            power.control_labels.push(label.to_string());
+        }
+    }
+
+    fn power_field_box(
+        &mut self,
+        layer: &mut Layer,
+        layout: &mut Layout,
+        cell: Rect,
+        field: PowerField,
+        value: &str,
+        placeholder: &str,
+    ) {
+        let p = self.p;
+        let label = self.text.fit_line(
+            field.label(),
+            TextStyle::sans(9.5, 700).tracked(0.04),
+            cell.w,
+        );
+        layer.text(label, cell.x, cell.y, Rgba::opaque(p.text_muted));
+        let box_rect = Rect::new(cell.x, cell.y + 14.0, cell.w, (cell.h - 14.0).max(22.0));
+        let editing = self.state.power.as_ref().and_then(|power| power.editing) == Some(field);
+        let text_value = if editing {
+            self.state
+                .power
+                .as_ref()
+                .map(|power| power.edit_buffer.as_str())
+                .unwrap_or("")
+        } else {
+            value
+        };
+        layer.rect(
+            RectPrim::solid(box_rect, 6.0, p.panel.mix(p.backdrop[0], 0.35)).border(
+                if editing { 1.2 } else { 1.0 },
+                if editing {
+                    p.accent_bright
+                } else {
+                    p.panel_border
+                },
+            ),
+        );
+        let shown = if text_value.is_empty() && !editing {
+            placeholder.to_string()
+        } else if editing {
+            format!("{text_value}▏")
+        } else {
+            text_value.to_string()
+        };
+        let fitted = self.text.fit_line(
+            &shown,
+            TextStyle::mono(11.0, 500),
+            (box_rect.w - 12.0).max(8.0),
+        );
+        layer.text(
+            fitted,
+            box_rect.x + 7.0,
+            box_rect.center_y() - 8.0,
+            Rgba::opaque(if text_value.is_empty() && !editing {
+                p.text_faint
+            } else {
+                p.text
+            }),
+        );
+        if let Some(power) = layout.power.as_mut() {
+            power.fields.push((field, box_rect));
+        }
+    }
+
+    fn power_section_title(&mut self, layer: &mut Layer, x: f32, y: f32, text: &str) {
+        let p = self.p;
+        let shaped = self
+            .text
+            .fit_line(text, TextStyle::sans(10.5, 700).tracked(0.06), 500.0);
+        layer.text(shaped, x, y, Rgba::opaque(p.text_muted));
+    }
+
+    fn draw_power(&mut self, layer: &mut Layer, layout: &mut Layout, viewport: Rect) {
+        let p = self.p;
+        let w = viewport.w;
+        let h = viewport.h;
+        layer.rect(
+            RectPrim::solid(viewport, 0.0, p.overlay_scrim).fill_alpha(if p.is_light {
+                0.30
+            } else {
+                0.56
+            }),
+        );
+        let panel_w = (w - 28.0).clamp(320.0, 1160.0);
+        let panel_h = (h - 28.0).clamp(420.0, 720.0);
+        let panel = Rect::new((w - panel_w) * 0.5, (h - panel_h) * 0.5, panel_w, panel_h);
+        layer.rect(
+            RectPrim::vertical(panel, 14.0, p.panel, p.panel_bottom)
+                .border(1.0, p.panel_border_strong)
+                .glow(24.0, p.shadow, 0.55),
+        );
+        layout.power = Some(PowerLayout {
+            rect: panel,
+            fields: Vec::new(),
+            controls: Vec::new(),
+            control_labels: Vec::new(),
+            rows: Vec::new(),
+            storage_tiles: Vec::new(),
+        });
+        let Some((tab, subtitle, status)) = self.state.power.as_ref().map(|power| {
+            (
+                power.tab,
+                power.tab.subtitle().to_string(),
+                power.status.clone(),
+            )
+        }) else {
+            return;
+        };
+        let title = self.shape("Power Organization", TextStyle::sans(18.0, 700));
+        layer.text(
+            title.clone(),
+            panel.x + 22.0,
+            panel.y + 14.0,
+            Rgba::opaque(p.text),
+        );
+        let sub_x = panel.x + 22.0 + title.width + 14.0;
+        let sub = self.text.fit_line(
+            &subtitle,
+            TextStyle::sans(11.0, 500),
+            (panel.right() - 52.0 - sub_x).max(40.0),
+        );
+        layer.text(sub, sub_x, panel.y + 20.0, Rgba::opaque(p.text_muted));
+        let close = Rect::new(panel.right() - 40.0, panel.y + 12.0, 28.0, 28.0);
+        self.power_button(layer, layout, close, "×", PowerAction::Close, false, true);
+
+        // Tabs.
+        let tab_y = panel.y + 52.0;
+        let tab_gap = 6.0;
+        let tab_w = ((panel.w - 36.0 - tab_gap * 5.0) / 6.0).max(40.0);
+        for (i, t) in PowerTab::ALL.iter().enumerate() {
+            let r = Rect::new(
+                panel.x + 18.0 + i as f32 * (tab_w + tab_gap),
+                tab_y,
+                tab_w,
+                28.0,
+            );
+            self.power_button(
+                layer,
+                layout,
+                r,
+                t.label(),
+                PowerAction::Tab(*t),
+                *t == tab,
+                true,
+            );
+        }
+        let content = Rect::new(
+            panel.x + 18.0,
+            panel.y + 92.0,
+            panel.w - 36.0,
+            (panel.h - 132.0).max(100.0),
+        );
+        match tab {
+            PowerTab::BatchRename => self.draw_power_batch(layer, layout, content),
+            PowerTab::Compare => self.draw_power_compare(layer, layout, content),
+            PowerTab::Duplicates => self.draw_power_duplicates(layer, layout, content),
+            PowerTab::Storage => self.draw_power_storage(layer, layout, content),
+            PowerTab::Collections => self.draw_power_collections(layer, layout, content),
+            PowerTab::Recovery => self.draw_power_recovery(layer, layout, content),
+        }
+        let footer = if let Some(status) = status {
+            status
+        } else if let Some(warning) = &self.state.collection_warning {
+            warning.clone()
+        } else {
+            "Esc closes · Tab cycles workspaces · every action is explicit and journaled"
+                .to_string()
+        };
+        let footer_shaped = self.text.fit_line(
+            &footer,
+            TextStyle::sans(10.5, 500),
+            (panel.w - 44.0).max(40.0),
+        );
+        layer.text(
+            footer_shaped,
+            panel.x + 22.0,
+            panel.bottom() - 18.0,
+            Rgba::opaque(p.text_muted),
+        );
+    }
+
+    fn draw_power_batch(&mut self, layer: &mut Layer, layout: &mut Layout, content: Rect) {
+        let p = self.p;
+        let Some(batch) = self.state.power.as_ref().map(|power| power.batch.clone()) else {
+            return;
+        };
+        let gap = 10.0;
+        let left_w = (content.w * 0.42).clamp(210.0, 430.0);
+        let left = Rect::new(content.x, content.y, left_w, content.h);
+        let right = Rect::new(
+            content.x + left_w + gap,
+            content.y,
+            (content.w - left_w - gap).max(80.0),
+            content.h,
+        );
+        let col_gap = 8.0;
+        let field_w = (left.w - col_gap) / 2.0;
+        let field_h = 42.0;
+        let mut y = left.y + 10.0;
+        let fields = [
+            (PowerField::BatchFind, 0, 0, "text/regex"),
+            (PowerField::BatchReplace, 1, 0, "replacement"),
+            (PowerField::BatchPrefix, 0, 1, "prefix"),
+            (PowerField::BatchSuffix, 1, 1, "suffix"),
+            (PowerField::BatchNumberStart, 0, 3, "1"),
+            (PowerField::BatchNumberPadding, 1, 3, "2"),
+        ];
+        let y_base = y;
+        for (field, col, row, placeholder) in fields {
+            let value = match field {
+                PowerField::BatchFind => batch.rules.find.clone(),
+                PowerField::BatchReplace => batch.rules.replace.clone(),
+                PowerField::BatchPrefix => batch.rules.prefix.clone(),
+                PowerField::BatchSuffix => batch.rules.suffix.clone(),
+                PowerField::BatchNumberStart => batch.rules.number_start.to_string(),
+                PowerField::BatchNumberPadding => batch.rules.number_padding.to_string(),
+                _ => String::new(),
+            };
+            let row_y = y_base + row as f32 * (field_h + 8.0);
+            let cell = Rect::new(
+                left.x + col as f32 * (field_w + col_gap),
+                row_y,
+                field_w,
+                field_h,
+            );
+            self.power_field_box(layer, layout, cell, field, &value, placeholder);
+        }
+        self.power_section_title(layer, left.x, y_base + 120.0, "NUMBERING");
+        let _ = &mut y;
+        // Toggles/text sections.
+        let toggle_y = y_base + 204.0;
+        let bw = (left.w - col_gap) / 2.0;
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(left.x, toggle_y, bw, 26.0),
+            if batch.rules.use_regex {
+                "Regex: ON"
+            } else {
+                "Regex: literal"
+            },
+            PowerAction::ToggleRegex,
+            batch.rules.use_regex,
+            true,
+        );
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(left.x + bw + col_gap, toggle_y, bw, 26.0),
+            if batch.rules.match_case {
+                "Case: sensitive"
+            } else {
+                "Case: ignore"
+            },
+            PowerAction::ToggleCase,
+            !batch.rules.match_case,
+            true,
+        );
+        let toggle_y2 = toggle_y + 32.0;
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(left.x, toggle_y2, bw, 26.0),
+            if batch.rules.numbering {
+                "Numbering: ON"
+            } else {
+                "Numbering: off"
+            },
+            PowerAction::ToggleNumbering,
+            batch.rules.numbering,
+            true,
+        );
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(left.x + bw + col_gap, toggle_y2, bw, 26.0),
+            &format!("Number at: {}", batch.rules.number_position.label()),
+            PowerAction::CycleNumberPosition,
+            batch.rules.numbering,
+            true,
+        );
+        let toggle_y3 = toggle_y2 + 32.0;
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(left.x, toggle_y3, bw, 26.0),
+            &format!("Name case: {}", batch.rules.name_case.label()),
+            PowerAction::CycleNameCase,
+            batch.rules.name_case != crate::batch_rename::CaseMode::Keep,
+            true,
+        );
+        let ext_label = match &batch.rules.extension {
+            crate::batch_rename::ExtensionMode::Keep => "Extension: Keep".to_string(),
+            crate::batch_rename::ExtensionMode::Lower => "Extension: lower".to_string(),
+            crate::batch_rename::ExtensionMode::Upper => "Extension: UPPER".to_string(),
+            crate::batch_rename::ExtensionMode::Remove => "Extension: Remove".to_string(),
+            crate::batch_rename::ExtensionMode::Replace(e) if e.is_empty() => {
+                "Extension: Replace…".to_string()
+            }
+            crate::batch_rename::ExtensionMode::Replace(e) => format!("Extension: .{e}"),
+        };
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(left.x + bw + col_gap, toggle_y3, bw, 26.0),
+            &ext_label,
+            PowerAction::CycleExtension,
+            !matches!(
+                batch.rules.extension,
+                crate::batch_rename::ExtensionMode::Keep
+            ),
+            true,
+        );
+        let ext_value = match &batch.rules.extension {
+            crate::batch_rename::ExtensionMode::Replace(ext) => ext.clone(),
+            _ => String::new(),
+        };
+        let ext_cell = Rect::new(left.x, toggle_y3 + 36.0, field_w, field_h);
+        self.power_field_box(
+            layer,
+            layout,
+            ext_cell,
+            PowerField::BatchExtensionReplace,
+            &ext_value,
+            "e.g. txt",
+        );
+        let apply_y = left.bottom() - 42.0;
+        let apply_label = format!("Confirm Rename ({} ready)", batch.plan.ready_count);
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(left.x, apply_y, left.w, 30.0),
+            &apply_label,
+            PowerAction::BatchApply,
+            batch.plan.can_apply(),
+            batch.plan.can_apply() && !batch.loading,
+        );
+        layer.text(
+            self.text.fit_line(
+                &format!(
+                    "Plan: {} ready · {} unchanged · {} invalid · {} duplicate · {} exists",
+                    batch.plan.ready_count,
+                    batch.plan.unchanged_count,
+                    batch.plan.invalid_count,
+                    batch.plan.collision_count,
+                    batch.plan.exists_count
+                ),
+                TextStyle::sans(10.5, 500),
+                left.w,
+            ),
+            left.x,
+            left.bottom() - 64.0,
+            Rgba::opaque(p.text_secondary),
+        );
+
+        // Preview list.
+        layer.rect(
+            RectPrim::solid(right, 9.0, p.panel.mix(p.backdrop[0], 0.28))
+                .border(1.0, p.panel_border),
+        );
+        let header = format!(
+            "Live preview · {} item(s){}",
+            batch.plan.items.len(),
+            if batch.loading { " · planning…" } else { "" }
+        );
+        layer.text(
+            self.text
+                .fit_line(&header, TextStyle::sans(11.0, 700), right.w - 20.0),
+            right.x + 10.0,
+            right.y + 8.0,
+            Rgba::opaque(p.text),
+        );
+        let mut status_y = right.y + 28.0;
+        if let Some(err) = batch.plan.error.as_deref().or(batch.error.as_deref()) {
+            layer.text(
+                self.text
+                    .fit_line(err, TextStyle::sans(10.5, 500), right.w - 20.0),
+                right.x + 10.0,
+                status_y,
+                Rgba::opaque(p.error),
+            );
+            status_y += 18.0;
+        } else if batch.plan.ready_count > 0 && !batch.sources.is_empty() {
+            layer.text(
+                self.text.fit_line(
+                    "Checked exact target list is previewed here; Confirm Rename authorizes this plan.",
+                    TextStyle::sans(10.0, 500),
+                    right.w - 20.0,
+                ),
+                right.x + 10.0,
+                status_y,
+                Rgba::opaque(p.text_muted),
+            );
+            status_y += 18.0;
+        }
+        let row_h = 30.0;
+        let rows = (((right.bottom() - status_y - 6.0) / row_h).floor() as usize).max(1);
+        for (index, item) in batch.plan.items.iter().take(rows).enumerate() {
+            let row = Rect::new(
+                right.x + 6.0,
+                status_y + index as f32 * row_h,
+                right.w - 12.0,
+                row_h - 2.0,
+            );
+            layer.rect(RectPrim::solid(row, 5.0, p.chip).fill_alpha(0.55));
+            let old_name = crate::fs::sanitize_os_str(&item.old_name);
+            let new_name = item
+                .new_name
+                .as_ref()
+                .map(|n| crate::fs::sanitize_os_str(n))
+                .unwrap_or_else(|| "<invalid>".to_string());
+            let color = match item.status {
+                crate::batch_rename::RenameItemStatus::Ready => p.accent_teal,
+                crate::batch_rename::RenameItemStatus::Unchanged => p.text_muted,
+                _ => p.error,
+            };
+            let tag = self.shape(item.status.label(), TextStyle::sans(9.5, 700));
+            let avail = (row.w - tag.width - 20.0).max(40.0);
+            let display = format!("{old_name}  →  {new_name}");
+            let fitted = self
+                .text
+                .fit_line(&display, TextStyle::mono(10.5, 500), avail);
+            layer.text(
+                self.text.fit_line(
+                    &old_name,
+                    TextStyle::mono(10.5, 500),
+                    (avail * 0.38).max(20.0),
+                ),
+                row.x + 7.0,
+                row.center_y() - 8.0,
+                Rgba::opaque(if item.status.is_ready() {
+                    p.text
+                } else {
+                    p.text_muted
+                }),
+            );
+            let arrow_x = row.x + 7.0 + (avail * 0.38) + 8.0;
+            layer.text(
+                self.text.fit_line("→", TextStyle::sans(10.5, 600), 14.0),
+                arrow_x,
+                row.center_y() - 8.0,
+                Rgba::opaque(p.text_faint),
+            );
+            let new_x = arrow_x + 16.0;
+            let new_w = (row.w - tag.width - 24.0 - (new_x - row.x)).max(20.0);
+            layer.text(
+                self.text
+                    .fit_line(&new_name, TextStyle::mono(10.5, 600), new_w),
+                new_x,
+                row.center_y() - 8.0,
+                Rgba::opaque(color),
+            );
+            layer.text(
+                tag.clone(),
+                row.right() - tag.width - 7.0,
+                row.center_y() - 8.0,
+                Rgba::opaque(color),
+            );
+            let _ = fitted;
+        }
+        if batch.plan.items.len() > rows {
+            layer.text(
+                self.text.fit_line(
+                    &format!("… {} more item(s) in plan", batch.plan.items.len() - rows),
+                    TextStyle::sans(10.0, 500),
+                    right.w - 20.0,
+                ),
+                right.x + 10.0,
+                right.bottom() - 18.0,
+                Rgba::opaque(p.text_muted),
+            );
+        }
+    }
+
+    fn draw_power_compare(&mut self, layer: &mut Layer, layout: &mut Layout, content: Rect) {
+        let p = self.p;
+        let Some(compare) = self.state.power.as_ref().map(|power| power.compare.clone()) else {
+            return;
+        };
+        let left_path = compare
+            .left
+            .as_ref()
+            .map(|path| crate::fs::display_path(path, Some(&self.state.home)))
+            .unwrap_or_else(|| "Choose Commander panes".to_string());
+        let right_path = compare
+            .right
+            .as_ref()
+            .map(|path| crate::fs::display_path(path, Some(&self.state.home)))
+            .unwrap_or_else(|| "not set".to_string());
+        layer.text(
+            self.text.fit_line(
+                &format!("Left: {left_path}"),
+                TextStyle::mono(10.5, 500),
+                content.w * 0.48,
+            ),
+            content.x,
+            content.y,
+            Rgba::opaque(p.text_secondary),
+        );
+        layer.text(
+            self.text.fit_line(
+                &format!("Right: {right_path}"),
+                TextStyle::mono(10.5, 500),
+                content.w * 0.48,
+            ),
+            content.x + content.w * 0.5,
+            content.y,
+            Rgba::opaque(p.text_secondary),
+        );
+        let y2 = content.y + 20.0;
+        let mut x = content.x;
+        let btn = |x: &mut f32, w: f32| -> Rect {
+            let r = Rect::new(*x, y2, w, 26.0);
+            *x += w + 6.0;
+            r
+        };
+        self.power_button(
+            layer,
+            layout,
+            btn(&mut x, 116.0),
+            if compare.compare_content {
+                "Verify content: ON"
+            } else {
+                "Verify content: off"
+            },
+            PowerAction::CompareToggleContent,
+            compare.compare_content,
+            true,
+        );
+        self.power_button(
+            layer,
+            layout,
+            btn(&mut x, 118.0),
+            if compare.loading {
+                "Comparing…"
+            } else {
+                "Compare panes"
+            },
+            PowerAction::CompareRun,
+            false,
+            compare.left.is_some() && compare.right.is_some() && !compare.loading,
+        );
+        let selected = compare.selected_entry().cloned();
+        self.power_button(
+            layer,
+            layout,
+            btn(&mut x, 96.0),
+            "Copy L → R",
+            PowerAction::CompareTransfer(CompareTransfer::CopyLeftToRight),
+            false,
+            selected.as_ref().is_some_and(|e| e.left.is_some()) && !self.state.is_trash(),
+        );
+        self.power_button(
+            layer,
+            layout,
+            btn(&mut x, 96.0),
+            "Move L → R",
+            PowerAction::CompareTransfer(CompareTransfer::MoveLeftToRight),
+            false,
+            selected.as_ref().is_some_and(|e| e.left.is_some()) && !self.state.is_trash(),
+        );
+        self.power_button(
+            layer,
+            layout,
+            btn(&mut x, 96.0),
+            "Copy R → L",
+            PowerAction::CompareTransfer(CompareTransfer::CopyRightToLeft),
+            false,
+            selected.as_ref().is_some_and(|e| e.right.is_some()) && !self.state.is_trash(),
+        );
+        self.power_button(
+            layer,
+            layout,
+            btn(&mut x, 96.0),
+            "Move R → L",
+            PowerAction::CompareTransfer(CompareTransfer::MoveRightToLeft),
+            false,
+            selected.as_ref().is_some_and(|e| e.right.is_some()) && !self.state.is_trash(),
+        );
+        let summary = &compare.summary;
+        let summary_text = format!(
+            "{} total · {} identical · {} changed · {} left-only · {} right-only · {} unknown · {} content verified{}",
+            summary.total(),
+            summary.identical,
+            summary.changed,
+            summary.left_only,
+            summary.right_only,
+            summary.unknown,
+            summary.content_verified,
+            summary
+                .partial
+                .as_ref()
+                .map(|s| format!(" · partial: {s}"))
+                .unwrap_or_default()
+        );
+        layer.text(
+            self.text
+                .fit_line(&summary_text, TextStyle::sans(10.0, 500), content.w),
+            content.x,
+            y2 + 32.0,
+            Rgba::opaque(p.text_muted),
+        );
+        let list_y = y2 + 50.0;
+        let list_h = ((content.bottom() - list_y) * 0.52).max(80.0);
+        let list_rect = Rect::new(content.x, list_y, content.w, list_h);
+        layer.rect(
+            RectPrim::solid(list_rect, 8.0, p.panel.mix(p.backdrop[0], 0.25))
+                .border(1.0, p.panel_border),
+        );
+        let row_h = 28.0;
+        let visible = ((list_h - 8.0) / row_h).floor().max(1.0) as usize;
+        let start = compare.selected.saturating_sub(visible.saturating_sub(1));
+        let end = (start + visible).min(compare.entries.len());
+        if compare.entries.is_empty() {
+            let msg = compare.error.clone().unwrap_or_else(|| {
+                "No comparison yet. Enable ZET Commander and choose Compare panes.".to_string()
+            });
+            layer.text(
+                self.text
+                    .fit_line(&msg, TextStyle::sans(11.0, 500), list_rect.w - 20.0),
+                list_rect.x + 10.0,
+                list_rect.y + 14.0,
+                Rgba::opaque(p.text_muted),
+            );
+        }
+        for (slot, idx) in (start..end).enumerate() {
+            let Some(entry) = compare.entries.get(idx) else {
+                continue;
+            };
+            let row = Rect::new(
+                list_rect.x + 6.0,
+                list_rect.y + 5.0 + slot as f32 * row_h,
+                list_rect.w - 12.0,
+                row_h - 2.0,
+            );
+            if idx == compare.selected {
+                layer.rect(
+                    RectPrim::solid(row, 5.0, p.selection_left.mix(p.panel, 0.35))
+                        .border(1.0, p.selection_border),
+                );
+            } else {
+                layer.rect(RectPrim::solid(row, 5.0, p.chip).fill_alpha(0.45));
+            }
+            let class_color = match entry.class {
+                crate::compare::CompareClass::Identical => p.accent_teal,
+                crate::compare::CompareClass::Changed => p.warning,
+                crate::compare::CompareClass::LeftOnly => p.accent_bright,
+                crate::compare::CompareClass::RightOnly => p.accent,
+                crate::compare::CompareClass::Unknown => p.error,
+            };
+            let rel = if entry.relative.as_os_str().is_empty() {
+                ".".to_string()
+            } else {
+                crate::fs::sanitize_os_str(entry.relative.as_os_str())
+            };
+            layer.text(
+                self.text
+                    .fit_line(&rel, TextStyle::mono(11.0, 500), row.w * 0.47),
+                row.x + 8.0,
+                row.center_y() - 8.0,
+                Rgba::opaque(p.text),
+            );
+            let badge = self.shape(entry.class.label(), TextStyle::sans(9.5, 700));
+            let size_text = match (&entry.left_meta, &entry.right_meta) {
+                (Some(l), Some(r)) => format!(
+                    "{} / {}",
+                    crate::fs::format_size_detail(l.size),
+                    crate::fs::format_size_detail(r.size)
+                ),
+                (Some(l), None) => crate::fs::format_size_detail(l.size),
+                (None, Some(r)) => crate::fs::format_size_detail(r.size),
+                (None, None) => "—".to_string(),
+            };
+            layer.text(
+                self.text
+                    .fit_line(&size_text, TextStyle::mono(9.5, 500), row.w * 0.28),
+                row.x + row.w * 0.53,
+                row.center_y() - 8.0,
+                Rgba::opaque(p.text_muted),
+            );
+            layer.text(
+                badge.clone(),
+                row.right() - badge.width - 8.0,
+                row.center_y() - 8.0,
+                Rgba::opaque(class_color),
+            );
+            if let Some(power) = layout.power.as_mut() {
+                power.rows.push((PowerAction::CompareSelect(idx), row));
+            }
+        }
+        if compare.entries.len() > end {
+            layer.text(
+                self.text.fit_line(
+                    &format!("… {} more entries", compare.entries.len() - end),
+                    TextStyle::sans(9.5, 500),
+                    list_rect.w - 16.0,
+                ),
+                list_rect.x + 10.0,
+                list_rect.bottom() - 14.0,
+                Rgba::opaque(p.text_faint),
+            );
+        }
+        // Details / diff panel.
+        let detail = Rect::new(
+            content.x,
+            list_y + list_h + 8.0,
+            content.w,
+            (content.bottom() - (list_y + list_h + 8.0)).max(80.0),
+        );
+        layer.rect(
+            RectPrim::solid(detail, 8.0, p.panel.mix(p.backdrop[0], 0.22))
+                .border(1.0, p.panel_border),
+        );
+        if let Some(entry) = selected {
+            let mut dy = detail.y + 8.0;
+            let detail_line = entry.details.join(" · ");
+            layer.text(
+                self.text
+                    .fit_line(&detail_line, TextStyle::sans(10.5, 500), detail.w - 20.0),
+                detail.x + 10.0,
+                dy,
+                Rgba::opaque(p.text_secondary),
+            );
+            dy += 18.0;
+            if let Some(diff) = &entry.diff {
+                if let Some(note) = &diff.note {
+                    layer.text(
+                        self.text
+                            .fit_line(note, TextStyle::sans(10.5, 500), detail.w - 20.0),
+                        detail.x + 10.0,
+                        dy,
+                        Rgba::opaque(p.text_muted),
+                    );
+                    dy += 18.0;
+                }
+                let line_h = 16.0;
+                let max_lines = (((detail.bottom() - dy - 6.0) / line_h).floor() as usize).max(1);
+                for line in diff.lines.iter().take(max_lines) {
+                    let (marker, text, color) = match line.kind {
+                        crate::compare::DiffKind::Equal => {
+                            (" ", line.left.clone().unwrap_or_default(), p.text_muted)
+                        }
+                        crate::compare::DiffKind::Delete => {
+                            ("-", line.left.clone().unwrap_or_default(), p.error)
+                        }
+                        crate::compare::DiffKind::Insert => {
+                            ("+", line.right.clone().unwrap_or_default(), p.accent_teal)
+                        }
+                        crate::compare::DiffKind::Replace => (
+                            "~",
+                            format!(
+                                "{}  →  {}",
+                                line.left.clone().unwrap_or_default(),
+                                line.right.clone().unwrap_or_default()
+                            ),
+                            p.warning,
+                        ),
+                    };
+                    layer.text(
+                        self.text.fit_line(
+                            &format!("{marker} {text}"),
+                            TextStyle::mono(10.0, 500),
+                            detail.w - 20.0,
+                        ),
+                        detail.x + 10.0,
+                        dy,
+                        Rgba::opaque(color),
+                    );
+                    dy += line_h;
+                }
+                if diff.truncated {
+                    layer.text(
+                        self.text.fit_line(
+                            "… diff truncated (bounded preview)",
+                            TextStyle::sans(9.5, 500),
+                            detail.w - 20.0,
+                        ),
+                        detail.x + 10.0,
+                        dy.min(detail.bottom() - 16.0),
+                        Rgba::opaque(p.text_faint),
+                    );
+                }
+            } else {
+                layer.text(
+                    self.text.fit_line(
+                        "Select a changed text file to view a bounded diff; binary files show equality only.",
+                        TextStyle::sans(10.0, 500),
+                        detail.w - 20.0,
+                    ),
+                    detail.x + 10.0,
+                    dy,
+                    Rgba::opaque(p.text_muted),
+                );
+            }
+        } else {
+            layer.text(
+                self.text.fit_line(
+                    "Select a row to review details and optional text diff.",
+                    TextStyle::sans(10.5, 500),
+                    detail.w - 20.0,
+                ),
+                detail.x + 10.0,
+                detail.y + 10.0,
+                Rgba::opaque(p.text_muted),
+            );
+        }
+    }
+
+    fn draw_power_duplicates(&mut self, layer: &mut Layer, layout: &mut Layout, content: Rect) {
+        let p = self.p;
+        let Some(dups) = self
+            .state
+            .power
+            .as_ref()
+            .map(|power| power.duplicates.clone())
+        else {
+            return;
+        };
+        let root_text = if dups.roots.is_empty() {
+            "No roots — add an explicit folder".to_string()
+        } else {
+            dups.roots
+                .iter()
+                .map(|r| crate::fs::display_path(r, Some(&self.state.home)))
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+        };
+        layer.text(
+            self.text.fit_line(
+                &format!("Roots: {root_text}"),
+                TextStyle::mono(10.5, 500),
+                content.w,
+            ),
+            content.x,
+            content.y,
+            Rgba::opaque(p.text_secondary),
+        );
+        let y2 = content.y + 26.0;
+        let next = |x: &mut f32, w: f32| -> Rect {
+            let r = Rect::new(*x, y2, w, 28.0);
+            *x += w + 6.0;
+            r
+        };
+        let root_cell = Rect::new(content.x, y2, 250.0, 44.0);
+        self.power_field_box(
+            layer,
+            layout,
+            Rect::new(root_cell.x, y2 - 8.0, root_cell.w, 44.0),
+            PowerField::DuplicateRoot,
+            &dups.root_input,
+            "/path/to/folder",
+        );
+        let mut x = content.x + root_cell.w + 10.0;
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 80.0),
+            "Add root",
+            PowerAction::DuplicatesAddRoot,
+            false,
+            !dups.root_input.trim().is_empty(),
+        );
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 94.0),
+            "Remove last",
+            PowerAction::DuplicatesRemoveRoot,
+            false,
+            !dups.roots.is_empty() && !dups.loading,
+        );
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, if dups.loading { 78.0 } else { 92.0 }),
+            if dups.loading {
+                "Scanning…"
+            } else {
+                "Scan roots"
+            },
+            PowerAction::DuplicatesScan,
+            false,
+            !dups.roots.is_empty() && !dups.loading,
+        );
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 76.0),
+            "Cancel",
+            PowerAction::DuplicatesCancel,
+            false,
+            dups.loading,
+        );
+        let checked_n = dups.checked.len();
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 132.0),
+            &format!("Trash checked ({checked_n})"),
+            PowerAction::DuplicatesTrashSelected,
+            false,
+            checked_n > 0 && !dups.loading && !dups.checking,
+        );
+        let focused_file = dups.focused_file();
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 88.0),
+            "Inspect Lens",
+            PowerAction::DuplicatesInspect,
+            false,
+            focused_file.is_some(),
+        );
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 74.0),
+            "Reveal",
+            PowerAction::DuplicatesReveal,
+            false,
+            focused_file.is_some(),
+        );
+        let progress = format!(
+            "Phase: {} · scanned {} · hashed {} · {} group(s) · {} duplicate path(s) · {} hardlink path(s) · estimate {} reclaimable{}",
+            if dups.phase.is_empty() {
+                "idle"
+            } else {
+                &dups.phase
+            },
+            dups.scanned_entries,
+            crate::fs::format_size_detail(dups.hashed_bytes),
+            dups.summary.groups,
+            dups.summary.duplicate_files,
+            dups.summary.hardlink_paths,
+            crate::fs::format_size_detail(dups.summary.reclaimable_estimate),
+            dups.summary
+                .partial
+                .as_ref()
+                .map(|s| format!(" · partial: {s}"))
+                .unwrap_or_default()
+        );
+        layer.text(
+            self.text
+                .fit_line(&progress, TextStyle::sans(10.0, 500), content.w),
+            content.x,
+            y2 + 40.0,
+            Rgba::opaque(p.text_muted),
+        );
+        layer.text(
+            self.text.fit_line(
+                "Reclaimable is a conservative estimate, not a guarantee. Nothing is selected by default; cleanup moves only explicitly checked verified copies to Trash.",
+                TextStyle::sans(9.5, 500),
+                content.w,
+            ),
+            content.x,
+            y2 + 56.0,
+            Rgba::opaque(p.text_faint),
+        );
+        let list_y = y2 + 74.0;
+        let list_rect = Rect::new(
+            content.x,
+            list_y,
+            content.w,
+            (content.bottom() - list_y).max(80.0),
+        );
+        layer.rect(
+            RectPrim::solid(list_rect, 8.0, p.panel.mix(p.backdrop[0], 0.25))
+                .border(1.0, p.panel_border),
+        );
+        let rows = dups.rows();
+        if rows.is_empty() {
+            let msg = dups
+                .error
+                .clone()
+                .or_else(|| dups.status.clone())
+                .unwrap_or_else(|| {
+                    "Add explicit folder roots and run a bounded size → hash → byte-equality scan."
+                        .to_string()
+                });
+            layer.text(
+                self.text
+                    .fit_line(&msg, TextStyle::sans(11.0, 500), list_rect.w - 20.0),
+                list_rect.x + 12.0,
+                list_rect.y + 14.0,
+                Rgba::opaque(p.text_muted),
+            );
+            return;
+        }
+        let row_h = 27.0;
+        let visible = ((list_rect.h - 10.0) / row_h).floor().max(1.0) as usize;
+        let sel = dups.selected_row.unwrap_or(0);
+        let start = sel.saturating_sub(visible.saturating_sub(1));
+        let end = (start + visible).min(rows.len());
+        for (slot, row_idx) in (start..end).enumerate() {
+            let row = Rect::new(
+                list_rect.x + 6.0,
+                list_rect.y + 5.0 + slot as f32 * row_h,
+                list_rect.w - 12.0,
+                row_h - 2.0,
+            );
+            let selected = dups.selected_row == Some(row_idx);
+            match rows[row_idx] {
+                DuplicateRow::Group(gi) => {
+                    let Some(group) = dups.groups.get(gi) else {
+                        continue;
+                    };
+                    layer.rect(
+                        RectPrim::solid(row, 5.0, p.panel.mix(p.accent, 0.10))
+                            .border(1.0, p.panel_border),
+                    );
+                    let label = format!(
+                        "Group #{} · {} · {} independent cop{} · {} hardlink path(s) · estimate {}",
+                        gi + 1,
+                        crate::fs::format_size_detail(group.size),
+                        group.independent_copies,
+                        if group.independent_copies == 1 {
+                            "y"
+                        } else {
+                            "ies"
+                        },
+                        group.hardlink_paths,
+                        crate::fs::format_size_detail(group.reclaimable_estimate)
+                    );
+                    layer.text(
+                        self.text
+                            .fit_line(&label, TextStyle::sans(10.5, 700), row.w - 18.0),
+                        row.x + 10.0,
+                        row.center_y() - 8.0,
+                        Rgba::opaque(p.text_secondary),
+                    );
+                    if let Some(power) = layout.power.as_mut() {
+                        power.rows.push((PowerAction::DuplicatesRow(row_idx), row));
+                    }
+                }
+                DuplicateRow::File(gi, fi) => {
+                    let Some(file) = dups.groups.get(gi).and_then(|g| g.files.get(fi)) else {
+                        continue;
+                    };
+                    if selected {
+                        layer.rect(
+                            RectPrim::solid(row, 5.0, p.selection_left.mix(p.panel, 0.35))
+                                .border(1.0, p.selection_border),
+                        );
+                    } else {
+                        layer.rect(RectPrim::solid(row, 5.0, p.chip).fill_alpha(0.35));
+                    }
+                    let checked = dups.checked.contains(&file.path);
+                    let box_rect = Rect::new(row.x + 8.0, row.center_y() - 8.0, 16.0, 16.0);
+                    layer.rect(
+                        RectPrim::solid(
+                            box_rect,
+                            4.0,
+                            if checked { p.accent_bright } else { p.panel },
+                        )
+                        .border(1.0, p.accent_bright),
+                    );
+                    if checked {
+                        layer.icon(
+                            Rect::new(box_rect.x + 2.0, box_rect.y + 2.0, 12.0, 12.0),
+                            IconId::Check,
+                            Rgba::opaque(p.panel),
+                        );
+                    }
+                    let first_inode = dups.groups[gi]
+                        .files
+                        .iter()
+                        .take(fi)
+                        .any(|other| other.shares_inode(file));
+                    let name = crate::fs::display_path(&file.path, Some(&self.state.home));
+                    layer.text(
+                        self.text
+                            .fit_line(&name, TextStyle::mono(10.5, 500), row.w - 250.0),
+                        row.x + 32.0,
+                        row.center_y() - 8.0,
+                        Rgba::opaque(if checked { p.text } else { p.text_secondary }),
+                    );
+                    let size_text = crate::fs::format_size_detail(file.size);
+                    layer.text(
+                        self.text
+                            .fit_line(&size_text, TextStyle::mono(10.0, 500), 72.0),
+                        row.right() - 168.0,
+                        row.center_y() - 8.0,
+                        Rgba::opaque(p.text_muted),
+                    );
+                    let badge = if first_inode { "HARDLINK" } else { "file" };
+                    layer.text(
+                        self.text.fit_line(badge, TextStyle::sans(9.0, 700), 76.0),
+                        row.right() - 82.0,
+                        row.center_y() - 8.0,
+                        Rgba::opaque(if first_inode {
+                            p.accent_teal
+                        } else {
+                            p.text_faint
+                        }),
+                    );
+                    if let Some(power) = layout.power.as_mut() {
+                        power.rows.push((PowerAction::DuplicatesRow(row_idx), row));
+                    }
+                }
+            }
+        }
+        if rows.len() > end {
+            layer.text(
+                self.text.fit_line(
+                    &format!(
+                        "… {} more row(s) · {} checked",
+                        rows.len() - end,
+                        dups.checked.len()
+                    ),
+                    TextStyle::sans(9.5, 500),
+                    list_rect.w - 20.0,
+                ),
+                list_rect.x + 10.0,
+                list_rect.bottom() - 14.0,
+                Rgba::opaque(p.text_faint),
+            );
+        }
+        if let Some(msg) = &dups.status {
+            layer.text(
+                self.text
+                    .fit_line(msg, TextStyle::sans(10.0, 500), content.w),
+                content.x,
+                content.bottom() - 14.0,
+                Rgba::opaque(p.accent_bright),
+            );
+        }
+    }
+
+    fn draw_power_storage(&mut self, layer: &mut Layer, layout: &mut Layout, content: Rect) {
+        let p = self.p;
+        let Some(storage) = self.state.power.as_ref().map(|power| power.storage.clone()) else {
+            return;
+        };
+        let report = storage.report.clone();
+        let root_cell = Rect::new(content.x, content.y, 270.0, 42.0);
+        self.power_field_box(
+            layer,
+            layout,
+            root_cell,
+            PowerField::StorageRoot,
+            &storage.root_input,
+            "absolute root",
+        );
+        let mut x = content.x + 280.0;
+        let next = |x: &mut f32, w: f32| -> Rect {
+            let r = Rect::new(*x, content.y + 16.0, w, 26.0);
+            *x += w + 6.0;
+            r
+        };
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 86.0),
+            if storage.loading {
+                "Scanning…"
+            } else {
+                "Scan root"
+            },
+            PowerAction::StorageScan,
+            false,
+            !storage.loading && !storage.root_input.trim().is_empty(),
+        );
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 70.0),
+            "Cancel",
+            PowerAction::StorageCancel,
+            false,
+            storage.loading,
+        );
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 78.0),
+            if storage.include_hidden {
+                "Hidden: ON"
+            } else {
+                "Hidden: off"
+            },
+            PowerAction::StorageToggleHidden,
+            storage.include_hidden,
+            true,
+        );
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 126.0),
+            if storage.respect_boundaries {
+                "FS boundaries: ON"
+            } else {
+                "FS boundaries: off"
+            },
+            PowerAction::StorageToggleBoundaries,
+            storage.respect_boundaries,
+            true,
+        );
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 62.0),
+            "Up",
+            PowerAction::StorageUp,
+            false,
+            storage.current_node.unwrap_or(0) > 0,
+        );
+        self.power_button(
+            layer,
+            layout,
+            next(&mut x, 124.0),
+            "Reveal in Explorer",
+            PowerAction::StorageReveal,
+            false,
+            report.is_some(),
+        );
+        let mut info_y = content.y + 48.0;
+        let summary = if let Some(report) = &report {
+            format!(
+                "Logical {} · Apparent {} · Allocated {} · {} files · {} dirs · {} symlinks · {} hardlink dup · sparse saved {} · {} FS skips{}",
+                crate::fs::format_size_detail(report.total_logical_bytes),
+                crate::fs::format_size_detail(report.total_apparent_bytes),
+                crate::fs::format_size_detail(report.total_allocated_bytes),
+                report.files,
+                report.dirs,
+                report.symlinks,
+                report.hardlink_duplicates,
+                crate::fs::format_size_detail(report.sparse_saved_bytes),
+                report.cross_filesystem_skips,
+                report
+                    .partial
+                    .as_ref()
+                    .map(|s| format!(" · partial: {s}"))
+                    .unwrap_or_default()
+            )
+        } else if storage.loading {
+            format!(
+                "Scanning {} entries · apparent {}…",
+                storage.scanned_entries,
+                crate::fs::format_size_detail(storage.apparent_bytes)
+            )
+        } else {
+            storage
+                .error
+                .clone()
+                .unwrap_or_else(|| "No storage report yet. Scan an explicit root.".to_string())
+        };
+        layer.text(
+            self.text
+                .fit_line(&summary, TextStyle::sans(10.0, 500), content.w),
+            content.x,
+            info_y,
+            Rgba::opaque(p.text_muted),
+        );
+        info_y += 18.0;
+        if let Some(report) = &report {
+            let current = storage.current_node.unwrap_or(0);
+            let breadcrumb = report
+                .node(current)
+                .map(|n| crate::fs::display_path(&n.path, Some(&self.state.home)))
+                .unwrap_or_default();
+            layer.text(
+                self.text.fit_line(
+                    &format!("Treemap drill-down: {breadcrumb}"),
+                    TextStyle::mono(10.0, 500),
+                    content.w,
+                ),
+                content.x,
+                info_y,
+                Rgba::opaque(p.text_secondary),
+            );
+            info_y += 18.0;
+            let body_top = info_y;
+            let body_h = (content.bottom() - body_top).max(120.0);
+            let treemap_w = (content.w * 0.58).max(180.0);
+            let treemap = Rect::new(content.x, body_top, treemap_w, body_h);
+            layer.rect(
+                RectPrim::solid(treemap, 9.0, p.panel.mix(p.backdrop[0], 0.35))
+                    .border(1.0, p.panel_border),
+            );
+            // Build a two-level hierarchical slice-and-dice treemap.
+            let children: Vec<(usize, u64, u64, bool, String)> = report
+                .nodes
+                .iter()
+                .filter(|n| n.parent == Some(current))
+                .map(|n| {
+                    (
+                        n.id,
+                        n.logical_bytes.max(1),
+                        n.logical_bytes,
+                        n.is_dir,
+                        n.display_name(),
+                    )
+                })
+                .collect();
+            let total: u64 = children.iter().map(|c| c.1).sum();
+            let inner = treemap.inset(6.0, 6.0);
+            if children.is_empty() || total == 0 {
+                layer.text(
+                    self.text.fit_line(
+                        "No child items (empty folder or unreadable).",
+                        TextStyle::sans(10.5, 500),
+                        inner.w - 10.0,
+                    ),
+                    inner.x + 8.0,
+                    inner.y + 10.0,
+                    Rgba::opaque(p.text_muted),
+                );
+            } else {
+                let mut tile_x = inner.x;
+                let mut remaining_area = total.max(1);
+                let mut remaining_width = inner.w;
+                for (idx, child) in children.iter().enumerate() {
+                    let w = if idx + 1 == children.len() {
+                        remaining_width
+                    } else {
+                        let frac = child.1 as f64 / remaining_area.max(1) as f64;
+                        (inner.w * frac as f32).clamp(1.0, (remaining_width - 1.0).max(1.0))
+                    };
+                    let rect = Rect::new(tile_x, inner.y, (w - 2.0).max(2.0), inner.h);
+                    tile_x += w;
+                    remaining_width = (remaining_width - w).max(0.0);
+                    remaining_area = remaining_area.saturating_sub(child.1);
+                    let palette_idx = idx % 4;
+                    let color = match palette_idx {
+                        0 => p.accent.mix(p.panel, 0.55),
+                        1 => p.accent_teal.mix(p.panel, 0.55),
+                        2 => p.selection_left.mix(p.panel, 0.55),
+                        _ => p.accent_secondary.mix(p.panel, 0.55),
+                    };
+                    layer.rect(RectPrim::solid(rect, 5.0, color).border(
+                        1.0,
+                        if storage.selected_node == Some(child.0) {
+                            p.accent_bright
+                        } else {
+                            p.panel_border
+                        },
+                    ));
+                    // Draw grandchildren subdivisions for hierarchy.
+                    if child.3 && rect.w > 42.0 {
+                        let grand: Vec<(usize, u64)> = report
+                            .nodes
+                            .iter()
+                            .filter(|n| n.parent == Some(child.0))
+                            .map(|n| (n.id, n.logical_bytes.max(1)))
+                            .collect();
+                        let gtotal: u64 = grand.iter().map(|g| g.1).sum();
+                        if gtotal > 0 {
+                            let gy = rect.y + 4.0;
+                            let gh = (rect.h - 8.0) / grand.len().max(1) as f32;
+                            for (gi, (_, size)) in grand.iter().take(8).enumerate() {
+                                let frac = (*size as f64 / gtotal as f64) as f32;
+                                let sub = Rect::new(
+                                    rect.x + 4.0 + 4.0,
+                                    gy + gi as f32 * gh + 1.0,
+                                    (rect.w - 14.0) * frac.clamp(0.15, 1.0),
+                                    (gh - 2.0).max(2.0),
+                                );
+                                let sub_color = p.panel.mix(color, 0.55);
+                                layer.rect(RectPrim::solid(sub, 2.0, sub_color).fill_alpha(0.8));
+                            }
+                        }
+                    }
+                    if rect.w > 54.0 {
+                        let label =
+                            format!("{}\n{}", child.4, crate::fs::format_size_detail(child.2));
+                        layer.text(
+                            self.text.fit_line(
+                                &label.replace('\n', " · "),
+                                TextStyle::sans(9.5, 600),
+                                rect.w - 10.0,
+                            ),
+                            rect.x + 5.0,
+                            rect.y + 5.0,
+                            Rgba::opaque(p.text),
+                        );
+                    }
+                    if let Some(power) = layout.power.as_mut() {
+                        power.storage_tiles.push((child.0, rect));
+                    }
+                }
+            }
+            // Right lists: largest files, folders, extensions.
+            let side_x = content.x + treemap_w + 12.0;
+            let side_w = (content.right() - side_x).max(120.0);
+            let mut sy = body_top;
+            self.power_section_title(layer, side_x, sy, "LARGEST FILES");
+            sy += 16.0;
+            for node in report.largest_files.iter().take(6) {
+                let row = Rect::new(side_x, sy, side_w, 22.0);
+                layer.rect(RectPrim::solid(row, 4.0, p.chip).fill_alpha(0.4));
+                let label = format!(
+                    "{} · {}",
+                    node.display_name(),
+                    crate::fs::format_size_detail(node.apparent_bytes)
+                );
+                layer.text(
+                    self.text
+                        .fit_line(&label, TextStyle::mono(9.5, 500), side_w - 10.0),
+                    row.x + 5.0,
+                    row.center_y() - 7.0,
+                    Rgba::opaque(p.text_secondary),
+                );
+                if let Some(power) = layout.power.as_mut() {
+                    power.rows.push((PowerAction::StorageNode(node.id), row));
+                }
+                sy += 24.0;
+            }
+            sy += 4.0;
+            self.power_section_title(layer, side_x, sy, "LARGEST FOLDERS");
+            sy += 16.0;
+            for node in report.largest_dirs.iter().take(5) {
+                let row = Rect::new(side_x, sy, side_w, 22.0);
+                let label = format!(
+                    "{} · {}",
+                    node.display_name(),
+                    crate::fs::format_size_detail(node.logical_bytes)
+                );
+                layer.text(
+                    self.text
+                        .fit_line(&label, TextStyle::mono(9.5, 500), side_w - 8.0),
+                    row.x + 4.0,
+                    row.center_y() - 7.0,
+                    Rgba::opaque(p.text_muted),
+                );
+                if let Some(power) = layout.power.as_mut() {
+                    power.rows.push((PowerAction::StorageNode(node.id), row));
+                }
+                sy += 23.0;
+            }
+            sy += 4.0;
+            self.power_section_title(layer, side_x, sy, "FILE TYPES");
+            sy += 16.0;
+            for ext in report.extensions.iter().take(6) {
+                let label = format!(
+                    ".{} · {} · {}",
+                    ext.extension,
+                    ext.files,
+                    crate::fs::format_size_detail(ext.logical_bytes)
+                );
+                layer.text(
+                    self.text
+                        .fit_line(&label, TextStyle::mono(9.5, 500), side_w - 4.0),
+                    side_x + 2.0,
+                    sy,
+                    Rgba::opaque(p.text_muted),
+                );
+                sy += 19.0;
+            }
+            if let Some(node) = storage.selected_node.and_then(|id| report.node(id)) {
+                layer.text(
+                    self.text.fit_line(
+                        &format!(
+                            "Selected: {} · logical {} · apparent {} · allocated {}",
+                            crate::fs::display_path(&node.path, Some(&self.state.home)),
+                            crate::fs::format_size_detail(node.logical_bytes),
+                            crate::fs::format_size_detail(node.apparent_bytes),
+                            crate::fs::format_size_detail(node.allocated_bytes)
+                        ),
+                        TextStyle::mono(9.5, 500),
+                        content.w,
+                    ),
+                    content.x,
+                    content.bottom() - 14.0,
+                    Rgba::opaque(p.text_secondary),
+                );
+            }
+        }
+    }
+
+    fn draw_power_collections(&mut self, layer: &mut Layer, layout: &mut Layout, content: Rect) {
+        let p = self.p;
+        let Some(collections) = self
+            .state
+            .power
+            .as_ref()
+            .map(|power| power.collections.clone())
+        else {
+            return;
+        };
+        let section = collections.section;
+        // Section tabs + definitions list.
+        let section_y = content.y;
+        let mut sx = content.x;
+        for sec in CollectionSection::ALL {
+            let r = Rect::new(sx, section_y, 112.0, 26.0);
+            sx += 118.0;
+            self.power_button(
+                layer,
+                layout,
+                r,
+                sec.label(),
+                PowerAction::CollectionsSection(sec),
+                sec == section,
+                true,
+            );
+        }
+        let list_top = section_y + 34.0;
+        let list_w = (content.w * 0.34).clamp(170.0, 360.0);
+        let list_rect = Rect::new(
+            content.x,
+            list_top,
+            list_w,
+            (content.bottom() - list_top).max(120.0),
+        );
+        layer.rect(
+            RectPrim::solid(list_rect, 8.0, p.panel.mix(p.backdrop[0], 0.25))
+                .border(1.0, p.panel_border),
+        );
+        let (defs_len, names): (usize, Vec<(String, String)>) = match section {
+            CollectionSection::Collections => (
+                self.state.collections.collections.len(),
+                self.state
+                    .collections
+                    .collections
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.name.clone(),
+                            if c.is_filter() {
+                                format!("filter · {}", c.filter.summary())
+                            } else {
+                                format!("{} path(s)", c.paths.len())
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+            CollectionSection::Tags => (
+                self.state.collections.tags.len(),
+                self.state
+                    .collections
+                    .tags
+                    .iter()
+                    .map(|t| (format!("#{}", t.name), format!("{} path(s)", t.paths.len())))
+                    .collect(),
+            ),
+            CollectionSection::SavedSearches => (
+                self.state.collections.saved_searches.len(),
+                self.state
+                    .collections
+                    .saved_searches
+                    .iter()
+                    .map(|s| (s.name.clone(), s.filter.summary()))
+                    .collect(),
+            ),
+        };
+        if defs_len == 0 {
+            layer.text(
+                self.text.fit_line(
+                    "No definitions yet. Create one on the right.",
+                    TextStyle::sans(10.5, 500),
+                    list_rect.w - 16.0,
+                ),
+                list_rect.x + 8.0,
+                list_rect.y + 12.0,
+                Rgba::opaque(p.text_muted),
+            );
+        }
+        let row_h = 34.0;
+        let visible = ((list_rect.h - 8.0) / row_h).floor().max(1.0) as usize;
+        let start = collections
+            .selected
+            .saturating_sub(visible.saturating_sub(1));
+        let end = (start + visible).min(names.len());
+        for (slot, idx) in (start..end).enumerate() {
+            let Some((name, detail)) = names.get(idx) else {
+                continue;
+            };
+            let row = Rect::new(
+                list_rect.x + 5.0,
+                list_rect.y + 5.0 + slot as f32 * row_h,
+                list_rect.w - 10.0,
+                row_h - 3.0,
+            );
+            if idx == collections.selected {
+                layer.rect(
+                    RectPrim::solid(row, 5.0, p.selection_left.mix(p.panel, 0.35))
+                        .border(1.0, p.selection_border),
+                );
+            } else {
+                layer.rect(RectPrim::solid(row, 5.0, p.chip).fill_alpha(0.35));
+            }
+            layer.text(
+                self.text
+                    .fit_line(name, TextStyle::sans(11.0, 600), row.w - 10.0),
+                row.x + 7.0,
+                row.y + 3.0,
+                Rgba::opaque(p.text),
+            );
+            layer.text(
+                self.text
+                    .fit_line(detail, TextStyle::sans(9.0, 500), row.w - 10.0),
+                row.x + 7.0,
+                row.y + 17.0,
+                Rgba::opaque(p.text_muted),
+            );
+            if let Some(power) = layout.power.as_mut() {
+                power.rows.push((PowerAction::CollectionsSelect(idx), row));
+            }
+        }
+        // Right management panel.
+        let right_x = content.x + list_w + 12.0;
+        let right_w = (content.right() - right_x).max(180.0);
+        let name_cell = Rect::new(right_x, list_top, 190.0, 40.0);
+        self.power_field_box(
+            layer,
+            layout,
+            name_cell,
+            PowerField::CollectionName,
+            &collections.name_input,
+            "name",
+        );
+        let mut bx = right_x + 200.0;
+        let b = |x: &mut f32, w: f32, y: f32| -> Rect {
+            let r = Rect::new(*x, y, w, 26.0);
+            *x += w + 5.0;
+            r
+        };
+        let buttons: Vec<(&str, PowerAction, bool)> = match section {
+            CollectionSection::Collections => vec![
+                ("New from selection", PowerAction::CollectionsNew, true),
+                ("Create filter", PowerAction::CollectionsNewFilter, true),
+                (
+                    "Add selection",
+                    PowerAction::CollectionsAddSelection,
+                    defs_len > 0,
+                ),
+                (
+                    "Rename",
+                    PowerAction::CollectionsRename,
+                    defs_len > 0 && !collections.name_input.trim().is_empty(),
+                ),
+                ("Delete", PowerAction::CollectionsDelete, defs_len > 0),
+            ],
+            CollectionSection::Tags => vec![
+                ("New tag", PowerAction::CollectionsNew, true),
+                (
+                    "Tag selection",
+                    PowerAction::CollectionsAssignTag,
+                    defs_len > 0,
+                ),
+                (
+                    "Rename",
+                    PowerAction::CollectionsRename,
+                    defs_len > 0 && !collections.name_input.trim().is_empty(),
+                ),
+                ("Delete", PowerAction::CollectionsDelete, defs_len > 0),
+            ],
+            CollectionSection::SavedSearches => vec![
+                ("New saved search", PowerAction::CollectionsNew, true),
+                (
+                    "Rename",
+                    PowerAction::CollectionsRename,
+                    defs_len > 0 && !collections.name_input.trim().is_empty(),
+                ),
+                ("Delete", PowerAction::CollectionsDelete, defs_len > 0),
+                ("Run query", PowerAction::CollectionsRunQuery, defs_len > 0),
+            ],
+        };
+        let mut by = list_top;
+        for (label, action, enabled) in buttons {
+            let bw = ((label.chars().count() as f32 * 6.4) + 18.0).clamp(62.0, 148.0);
+            if bx + bw > content.right() {
+                bx = right_x;
+                by += 30.0;
+            }
+            self.power_button(
+                layer,
+                layout,
+                b(&mut bx, bw, by),
+                label,
+                action,
+                false,
+                enabled,
+            );
+        }
+        // Filter editor (reusable filename/extension/size/date filter).
+        let filter_y = list_top + 68.0;
+        self.power_section_title(
+            layer,
+            right_x,
+            filter_y,
+            "REUSABLE FILTER (filename · extension · size · date)",
+        );
+        let fy = filter_y + 16.0;
+        let fgap = 6.0;
+        let fw = (right_w - fgap * 2.0) / 3.0;
+        let filter_fields = [
+            (
+                PowerField::FilterNameContains,
+                &collections.filter_name_contains,
+                "contains",
+            ),
+            (
+                PowerField::FilterExtension,
+                &collections.filter_extension,
+                "ext",
+            ),
+            (
+                PowerField::FilterMinSize,
+                &collections.filter_min_size,
+                "min e.g. 1K",
+            ),
+            (
+                PowerField::FilterMaxSize,
+                &collections.filter_max_size,
+                "max e.g. 10M",
+            ),
+            (
+                PowerField::FilterAfterDate,
+                &collections.filter_after_date,
+                "YYYY-MM-DD",
+            ),
+            (
+                PowerField::FilterBeforeDate,
+                &collections.filter_before_date,
+                "YYYY-MM-DD",
+            ),
+        ];
+        for (i, (field, value, placeholder)) in filter_fields.into_iter().enumerate() {
+            let col = i % 3;
+            let row = i / 3;
+            let cell = Rect::new(
+                right_x + col as f32 * (fw + fgap),
+                fy + row as f32 * 44.0,
+                fw,
+                40.0,
+            );
+            self.power_field_box(layer, layout, cell, field, value, placeholder);
+        }
+        // Results panel.
+        let results_y = fy + 96.0;
+        let results_rect = Rect::new(
+            right_x,
+            results_y,
+            right_w,
+            (content.bottom() - results_y).max(100.0),
+        );
+        layer.rect(
+            RectPrim::solid(results_rect, 8.0, p.panel.mix(p.backdrop[0], 0.25))
+                .border(1.0, p.panel_border),
+        );
+        let header = format!(
+            "Resolved paths · {}{}{}",
+            collections.entries.len(),
+            if collections.loading {
+                " · resolving…"
+            } else {
+                ""
+            },
+            collections
+                .partial
+                .as_ref()
+                .map(|s| format!(" · partial: {s}"))
+                .unwrap_or_default()
+        );
+        layer.text(
+            self.text
+                .fit_line(&header, TextStyle::sans(10.5, 700), results_rect.w - 224.0),
+            results_rect.x + 8.0,
+            results_rect.y + 6.0,
+            Rgba::opaque(p.text_secondary),
+        );
+        let selected_entry_ok = collections.selected_entry.is_some();
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(
+                results_rect.right() - 216.0,
+                results_rect.y + 4.0,
+                66.0,
+                22.0,
+            ),
+            "Inspect",
+            PowerAction::CollectionsInspect,
+            false,
+            selected_entry_ok,
+        );
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(
+                results_rect.right() - 146.0,
+                results_rect.y + 4.0,
+                66.0,
+                22.0,
+            ),
+            "Reveal",
+            PowerAction::CollectionsReveal,
+            false,
+            selected_entry_ok,
+        );
+        let remove_label = match section {
+            CollectionSection::Tags => "Untag",
+            _ => "Remove",
+        };
+        self.power_button(
+            layer,
+            layout,
+            Rect::new(
+                results_rect.right() - 76.0,
+                results_rect.y + 4.0,
+                70.0,
+                22.0,
+            ),
+            remove_label,
+            if section == CollectionSection::Tags {
+                PowerAction::CollectionsUnassignEntry
+            } else {
+                PowerAction::CollectionsRemoveEntry
+            },
+            false,
+            selected_entry_ok,
+        );
+        let entry_top = results_rect.y + 34.0;
+        let erow_h = 28.0;
+        let visible =
+            (((results_rect.bottom() - entry_top - 6.0) / erow_h).floor() as usize).max(1);
+        let sel_e = collections.selected_entry.unwrap_or(0);
+        let start = sel_e.saturating_sub(visible.saturating_sub(1));
+        let end = (start + visible).min(collections.entries.len());
+        if collections.entries.is_empty() {
+            let msg = collections
+                .error
+                .clone()
+                .or_else(|| collections.status.clone())
+                .unwrap_or_else(|| {
+                    "Select a collection, tag or saved search to resolve real paths.".to_string()
+                });
+            layer.text(
+                self.text
+                    .fit_line(&msg, TextStyle::sans(10.5, 500), results_rect.w - 20.0),
+                results_rect.x + 10.0,
+                entry_top + 6.0,
+                Rgba::opaque(p.text_muted),
+            );
+        }
+        for (slot, idx) in (start..end).enumerate() {
+            let Some(entry) = collections.entries.get(idx) else {
+                continue;
+            };
+            let row = Rect::new(
+                results_rect.x + 5.0,
+                entry_top + slot as f32 * erow_h,
+                results_rect.w - 10.0,
+                erow_h - 2.0,
+            );
+            if collections.selected_entry == Some(idx) {
+                layer.rect(
+                    RectPrim::solid(row, 4.0, p.selection_left.mix(p.panel, 0.35))
+                        .border(1.0, p.selection_border),
+                );
+            } else {
+                layer.rect(RectPrim::solid(row, 4.0, p.chip).fill_alpha(0.3));
+            }
+            let label = if entry.exists {
+                crate::fs::display_path(&entry.path, Some(&self.state.home))
+            } else {
+                format!(
+                    "{} (missing target{})",
+                    crate::fs::display_path(&entry.path, Some(&self.state.home)),
+                    entry
+                        .error
+                        .as_ref()
+                        .map(|e| format!(": {e}"))
+                        .unwrap_or_default()
+                )
+            };
+            layer.text(
+                self.text
+                    .fit_line(&label, TextStyle::mono(10.0, 500), row.w - 120.0),
+                row.x + 7.0,
+                row.center_y() - 8.0,
+                Rgba::opaque(if entry.exists {
+                    p.text_secondary
+                } else {
+                    p.warning
+                }),
+            );
+            let size = if entry.exists {
+                crate::fs::format_size_detail(entry.size)
+            } else {
+                "missing".to_string()
+            };
+            layer.text(
+                self.text.fit_line(&size, TextStyle::mono(9.5, 500), 86.0),
+                row.right() - 90.0,
+                row.center_y() - 8.0,
+                Rgba::opaque(p.text_muted),
+            );
+            if let Some(power) = layout.power.as_mut() {
+                power
+                    .rows
+                    .push((PowerAction::CollectionsSelectEntry(idx), row));
+            }
+        }
+        if let Some(status) = &collections.status {
+            layer.text(
+                self.text
+                    .fit_line(status, TextStyle::sans(9.5, 500), content.w),
+                content.x,
+                content.bottom() - 12.0,
+                Rgba::opaque(p.accent_bright),
+            );
+        }
+    }
+
+    fn draw_power_recovery(&mut self, layer: &mut Layer, layout: &mut Layout, content: Rect) {
+        let p = self.p;
+        let Some(recovery) = self
+            .state
+            .power
+            .as_ref()
+            .map(|power| power.recovery.clone())
+        else {
+            return;
+        };
+        layer.text(
+            self.text.fit_line(
+                "Journal-backed narrow reversal — not universal undo. Verification refuses changed targets, conflicts or incomplete copies.",
+                TextStyle::sans(10.5, 500),
+                content.w - 120.0,
+            ),
+            content.x,
+            content.y,
+            Rgba::opaque(p.text_muted),
+        );
+        let btn = Rect::new(content.right() - 104.0, content.y - 2.0, 104.0, 26.0);
+        self.power_button(
+            layer,
+            layout,
+            btn,
+            if recovery.loading {
+                "Verifying…"
+            } else {
+                "Refresh ledger"
+            },
+            PowerAction::RecoveryRefresh,
+            false,
+            !recovery.loading,
+        );
+        let list_top = content.y + 34.0;
+        let list_w = (content.w * 0.40).clamp(190.0, 400.0);
+        let list_rect = Rect::new(
+            content.x,
+            list_top,
+            list_w,
+            (content.bottom() - list_top).max(120.0),
+        );
+        layer.rect(
+            RectPrim::solid(list_rect, 8.0, p.panel.mix(p.backdrop[0], 0.25))
+                .border(1.0, p.panel_border),
+        );
+        if recovery.proposals.is_empty() {
+            layer.text(
+                self.text.fit_line(
+                    recovery
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "No reversible journal receipts found for Rename, Move, Batch Rename or Copy.".to_string())
+                        .as_str(),
+                    TextStyle::sans(10.5, 500),
+                    list_rect.w - 16.0,
+                ),
+                list_rect.x + 8.0,
+                list_rect.y + 12.0,
+                Rgba::opaque(p.text_muted),
+            );
+        }
+        let row_h = 42.0;
+        let visible = ((list_rect.h - 8.0) / row_h).floor().max(1.0) as usize;
+        let start = recovery.selected.saturating_sub(visible.saturating_sub(1));
+        let end = (start + visible).min(recovery.proposals.len());
+        for (slot, idx) in (start..end).enumerate() {
+            let Some(proposal) = recovery.proposals.get(idx) else {
+                continue;
+            };
+            let row = Rect::new(
+                list_rect.x + 5.0,
+                list_rect.y + 5.0 + slot as f32 * row_h,
+                list_rect.w - 10.0,
+                row_h - 3.0,
+            );
+            if idx == recovery.selected {
+                layer.rect(
+                    RectPrim::solid(row, 5.0, p.selection_left.mix(p.panel, 0.35))
+                        .border(1.0, p.selection_border),
+                );
+            } else {
+                layer.rect(RectPrim::solid(row, 5.0, p.chip).fill_alpha(0.35));
+            }
+            let color = if proposal.available {
+                p.accent_teal
+            } else {
+                p.text_muted
+            };
+            layer.text(
+                self.text.fit_line(
+                    &format!(
+                        "{} · receipt {}",
+                        proposal.action.label(),
+                        proposal.receipt_job_id
+                    ),
+                    TextStyle::sans(10.5, 700),
+                    row.w - 10.0,
+                ),
+                row.x + 7.0,
+                row.y + 4.0,
+                Rgba::opaque(color),
+            );
+            layer.text(
+                self.text
+                    .fit_line(&proposal.summary, TextStyle::sans(9.0, 500), row.w - 10.0),
+                row.x + 7.0,
+                row.y + 21.0,
+                Rgba::opaque(p.text_muted),
+            );
+            if let Some(power) = layout.power.as_mut() {
+                power.rows.push((PowerAction::RecoverySelect(idx), row));
+            }
+        }
+        // Details panel.
+        let detail_x = content.x + list_w + 12.0;
+        let detail_w = (content.right() - detail_x).max(180.0);
+        let detail = Rect::new(
+            detail_x,
+            list_top,
+            detail_w,
+            (content.bottom() - list_top).max(120.0),
+        );
+        layer.rect(
+            RectPrim::solid(detail, 8.0, p.panel.mix(p.backdrop[0], 0.22))
+                .border(1.0, p.panel_border),
+        );
+        let selected = recovery.proposals.get(recovery.selected);
+        if let Some(proposal) = selected {
+            let mut dy = detail.y + 10.0;
+            layer.text(
+                self.text.fit_line(
+                    &format!("{} · {}", proposal.action.label(), proposal.summary),
+                    TextStyle::sans(11.0, 700),
+                    detail.w - 20.0,
+                ),
+                detail.x + 10.0,
+                dy,
+                Rgba::opaque(if proposal.available {
+                    p.text
+                } else {
+                    p.text_muted
+                }),
+            );
+            dy += 22.0;
+            if let Some(reason) = &proposal.reason {
+                layer.text(
+                    self.text
+                        .fit_line(reason, TextStyle::sans(10.0, 500), detail.w - 20.0),
+                    detail.x + 10.0,
+                    dy,
+                    Rgba::opaque(p.error),
+                );
+                dy += 18.0;
+            }
+            for item in &proposal.items {
+                if dy > detail.bottom() - 70.0 {
+                    break;
+                }
+                let src = crate::fs::display_path(&item.source, Some(&self.state.home));
+                let tgt = item
+                    .target
+                    .as_ref()
+                    .map(|t| crate::fs::display_path(t, Some(&self.state.home)))
+                    .unwrap_or_else(|| "—".to_string());
+                layer.text(
+                    self.text.fit_line(
+                        &format!("{} → {}", src, tgt),
+                        TextStyle::mono(9.5, 500),
+                        detail.w - 20.0,
+                    ),
+                    detail.x + 10.0,
+                    dy,
+                    Rgba::opaque(if item.verified {
+                        p.text_secondary
+                    } else {
+                        p.warning
+                    }),
+                );
+                dy += 15.0;
+                layer.text(
+                    self.text
+                        .fit_line(&item.detail, TextStyle::sans(9.0, 500), detail.w - 20.0),
+                    detail.x + 16.0,
+                    dy,
+                    Rgba::opaque(p.text_muted),
+                );
+                dy += 18.0;
+            }
+            let exec_label = match &proposal.kind {
+                crate::ops::OperationKind::Rename => "Reverse rename",
+                crate::ops::OperationKind::Move => "Move back to original path",
+                crate::ops::OperationKind::BatchRename => "Reverse batch rename",
+                crate::ops::OperationKind::Copy => "Trash verified copied target(s)",
+                _ => "Unavailable",
+            };
+            self.power_button(
+                layer,
+                layout,
+                Rect::new(
+                    detail.x + 10.0,
+                    detail.bottom() - 42.0,
+                    (detail.w - 20.0).min(300.0),
+                    30.0,
+                ),
+                exec_label,
+                PowerAction::RecoveryExecute,
+                false,
+                proposal.available && !recovery.loading,
+            );
+        } else {
+            layer.text(
+                self.text.fit_line(
+                    "Select a receipt proposal to review verification details.",
+                    TextStyle::sans(10.5, 500),
+                    detail.w - 20.0,
+                ),
+                detail.x + 10.0,
+                detail.y + 12.0,
+                Rgba::opaque(p.text_muted),
+            );
+        }
+        if let Some(status) = &recovery.status {
+            layer.text(
+                self.text
+                    .fit_line(status, TextStyle::sans(9.5, 500), content.w),
+                content.x,
+                content.bottom() - 12.0,
+                Rgba::opaque(p.accent_bright),
+            );
+        }
+    }
+
     fn draw_navigator(&mut self, layer: &mut Layer, layout: &mut Layout, rect: Rect) {
         let s = self.state;
         let p = self.p;
@@ -6770,6 +9117,11 @@ pub fn build_frame(state: &AppState, text: &mut TextEngine, viewport: (f32, f32)
         let height = (h - 100.0).clamp(280.0, 540.0);
         let rect = Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height);
         b.draw_palette(layer, &mut layout, rect);
+    }
+    if state.power.is_some() {
+        let mut b = Builder { state, p, text };
+        let layer = scene.push_layer();
+        b.draw_power(layer, &mut layout, Rect::new(0.0, 0.0, w, h));
     }
 
     Frame { scene, layout }
