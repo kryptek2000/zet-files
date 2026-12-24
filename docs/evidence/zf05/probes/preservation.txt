@@ -1,0 +1,23 @@
+recorded_utc=2026-12-23T00:18:30Z
+installed_package=/usr/bin/zet-files
+installed_package_version=zet-files 0.1.0-1 (unchanged ZF-04-F3 build)
+installed_binary_sha256=80c22af42b5a8c64b453ed8104f7923502564d8334e243debb02fd450f81ccc1
+default_directory_handler=folio.desktop (xdg-mime query default inode/directory; unchanged)
+owner_config_dir_files:
+- bookmarks.json: 156 B, mtime 2026-12-21T12:53:50-05:00, sha256 6b44840a538b8b0d38914a5e3252414571ffd3f6f4b0dda89aa4934120341842 (matches pre-ZF04-F3 baseline)
+- session.json: 2065 B, mtime 2026-12-22T18:10:30-05:00 (23:10:30Z, before final ZF-05 probes started 23:17Z), sha256 d956f20b466aea7c4e3a1e26f757d2e152923d84a7a65ec2aba37f498e47c408 (changed from F3 baseline by a pre-existing owner app instance before this final evidence run; not written by ZF-05 probes, all of which used isolated ZET_FILES_* dirs)
+- config.toml: 276 B, mtime 2026-12-22T17:04:49-05:00, sha256 70eb15088f1dd679e5db953e203900434655592a59289beb978de35d862ad575
+- collections.json: absent (no owner Smart Collections metadata created; all collections metadata in tests/probes was isolated temp config)
+owner_state:
+- ~/.local/state/zet-files/ops-journal.jsonl: 14757 B, mtime 2026-12-22T14:41:49-05:00, sha256 e49f42ef4afa674fdbbec2ff3cf7a3ce8f74e3a915654fb13cbf36582b5aa48a (matches pre-ZF04-F3 baseline)
+- ~/.local/share/Trash top-level only files/ and info/ (isolated probe Trash used ZET_FILES_TRASH_DIR)
+owner_cache:
+- ~/.cache/zet-files absent
+- our temporary nested-Hyprland crash reports (PIDs 1698371, 1699092, 1699208) removed from ~/.cache/hyprland; pre-existing reports left untouched
+config_preservation:
+- all 14 ~/.config/hypr files match pre-ZF04-F3 baseline SHA-256 values from /home/bandit/Projects/zet-files-zf04-f3-controlled-install/preinstall/config-before.txt
+- one Omarchy defaults file (/home/bandit/.config/omarchy/defaults/agent) changed at 2026-12-22T18:11:48-05:00 before final ZF-05 probes; not touched by ZF-05 (all other checked baseline entries match)
+- no Omarchy/Hyprland/default-handler/keybinding configuration was edited by ZF-05; nested fallback uses temp-only config under /tmp and runtime-only hyprctl commands
+isolation:
+- all tests/captures/probes/benchmarks used disposable fixtures under /tmp and isolated ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR/CACHE_DIR
+- no merge, system package replacement, release publication, default-handler change or ZF-06 work occurred

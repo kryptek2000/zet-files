@@ -1,0 +1,54 @@
+Independent ZF-05 audit baseline 8ad925616d9582909368662386f0293050e51cb0
+(binary 238c6f1a3dfd33a3c164faa9d3231457805cf4d812a97792a3f075d65e920a40)
+
+Original auditor probe (preserved at
+/home/bandit/Documents/Obsidian-Vault/OpenCode Chats/ZF-05-AUDIT-EVIDENCE/
+zf05-stale-plan-probe.rs and zf05-stale-plan-probe-output.txt) reported:
+
+  OBSERVED  duplicate verification then external replacement: stale plan authorized the mutation
+  OBSERVED  recovery proposal then changed target: stale plan authorized the mutation
+  0 case(s) failed
+
+Those reproductions mimicked the pre-repair app reduction of a verified plan to
+ordinary path-only OperationRequest::trash([b]) and OperationRequest::rename(...)
+requests. Ordinary user Delete/Rename remain path-based by design; ZF-05-F1
+introduces distinct verified operation kinds + typed preconditions
+(OperationKind::VerifiedDuplicateCleanup, RecoveryRename, RecoveryMove,
+RecoveryBatchRename, RecoveryTrash; BatchRename requires confirmed preview
+preconditions; Compare transfer carries VerifiedCompareTransfer preconditions).
+The regression cases below reproduce the same external replacement/content
+changes after verification using the repaired production paths:
+
+- stale_duplicate_cleanup_rejects_replacement_and_same_size_modification
+  (replacement and same-size in-place modification after verification ->
+  Fixed receipt Failed, replacement/content preserved, Trash empty)
+- duplicate_cleanup_set_handles_hardlinks_multiple_targets_retained_changes_and_queue
+  (entire selected set verified, retained equal copy preserved, hardlink aliases
+  handled, reclaimable estimate excludes retained copy)
+- duplicate_cleanup_retained_copy_removal_and_queued_requests_fail_closed
+  (retained copy modified/removed; queued cleanup requests cannot both rely on
+  each other as retained copies)
+- recovery_rename_and_move_stale_actions_fail_closed_and_unchanged_succeed
+  (changed rename/move target and destination conflict fail closed; unchanged
+  journal-bound reversal succeeds; repeated stale authorization fails)
+- recovery_batch_and_copy_stale_descendant_changes_fail_closed
+  (stale batch reversal, copy retained original/target changes, directory
+  descendants, repeated stale authorization; unchanged success)
+- recovery_proposal_refuses_directory_descendants_changed_before_verification
+  (operation-time content fingerprint catches deep descendant changes that do
+  not alter the directory root inode/metadata)
+- batch_rename_source_replacement_and_compare_conflict_revalidation
+  (batch source replacement/same-size modification/path-only rejection;
+  Compare source replacement and conflict-dialog source change fail closed;
+  metadata-only compare transfer refused; unchanged verified transfer succeeds)
+- queue_delay_revalidates_duplicate_cleanup_before_execution
+  (slow verified blocker job + queued cleanup; target modified before queued
+  cleanup plans -> Failed, source preserved, Trash empty)
+- recovery_preview_reports_actual_reversal_direction
+  (preview direction is renamed-target -> original for reversal; Trash target
+  with retained original for copy reversal)
+- missing_or_tampered_preconditions_fail_closed_and_journal_accurate
+  (missing/tampered precondition Failed with accurate journal receipt; missing
+  recovery precondition Failed; source/target preserved)
+
+Candidate test log: zf05-f1-precondition-tests.txt (10/10 passing).

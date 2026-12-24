@@ -6,7 +6,7 @@ directory, runs the release binary in --benchmark-json mode (optionally per
 view via --views list,grid with isolated ZET_FILES_CONFIG_DIR), samples idle
 CPU and RSS from /proc, and writes raw + summary JSON and a Markdown table.
 --baseline-summary optionally compares 100k warm medians against a previous
-summary.json (for example the recorded ZF-00 baseline).
+summary.json (for example the accepted ZF-04 baseline).
 
 Honesty notes recorded in the output:
 - Page cache is NOT dropped (requires root). Run 0 is a "first run after
@@ -522,12 +522,21 @@ def main() -> int:
             shutil.rmtree(tmp_root, ignore_errors=True)
 
     summary = build_summary(all_runs)
-    baseline_label = "ZF-00 baseline"
+    baseline_label = "baseline"
+    if args.baseline_summary:
+        lower = str(args.baseline_summary).lower()
+        for phase in ("zf04", "zf03", "zf02", "zf01", "zf00"):
+            if phase in lower:
+                baseline_label = f"ZF-{phase[2:]} baseline"
+                break
+        else:
+            baseline_label = Path(args.baseline_summary).parent.name or "baseline"
     result = {
         "hardware": hw,
         "method": __doc__,
         "views": views,
         "baseline_summary": args.baseline_summary,
+        "baseline_label": baseline_label,
         "summary": summary,
     }
     (out_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")

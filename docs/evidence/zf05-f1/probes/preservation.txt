@@ -1,0 +1,22 @@
+recorded_utc=2026-12-23T05:25:00Z
+installed_package=/usr/bin/zet-files
+installed_package_version=zet-files 0.1.0-1 (unchanged ZF-04-F3 build)
+installed_binary_sha256=80c22af42b5a8c64b453ed8104f7923502564d8334e243debb02fd450f81ccc1
+default_directory_handler=folio.desktop (xdg-mime query default inode/directory; unchanged)
+owner_config:
+- bookmarks.json: sha256 6b44840a538b8b0d38914a5e3252414571ffd3f6f4b0dda89aa4934120341842 (matches pre-ZF04-F3 baseline)
+- session.json: mtime 2026-12-22T18:10:30-05:00, sha256 d956f20b466aea7c4e3a1e26f757d2e152923d84a7a65ec2aba37f498e47c408 (unchanged through ZF-05-F1)
+- config.toml: sha256 70eb15088f1dd679e5db953e203900434655592a59289beb978de35d862ad575 (unchanged)
+- collections.json: absent
+owner_state:
+- ops-journal.jsonl: sha256 e49f42ef4afa674fdbbec2ff3cf7a3ce8f74e3a915654fb13cbf36582b5aa48a (matches pre-ZF04-F3 baseline)
+owner_cache:
+- ~/.cache/zet-files absent
+- no new ~/.cache/hyprland crash reports from ZF-05-F1 (pre-existing reports untouched)
+config_preservation:
+- all 14 ~/.config/hypr files match pre-ZF04-F3 baseline hashes
+- unchanged unrelated Omarchy defaults/agent discrepancy from prior record; no Omarchy/Hyprland config edits
+- runtime-only hyprctl workspace/focus commands were used for probes/benchmark geometry and restored; no config/keybindings/default-manager changes
+isolation:
+- all tests/probes/benchmarks used disposable fixtures and isolated ZET_FILES_* dirs
+- no merge, system install, release, default-handler change, or ZF-06 work performed

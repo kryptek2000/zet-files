@@ -41,6 +41,8 @@ OPTIONS:
     --copy-benchmark-dest <DIR>  Destination folder for --copy-benchmark (must exist)
     --benchmark-zf04-json <PATH>  Headless ZF-04 preview/thumbnail/Navigator benchmark for
                              a disposable fixture directory (see tools/bench/bench_zf04.py)
+    --benchmark-zf05-json <PATH>  Headless ZF-05 duplicate/storage/compare/collections benchmark
+                             for a disposable fixture directory
     -h, --help               Show this help
     -V, --version            Show version
 
@@ -151,6 +153,7 @@ fn main() {
     let mut capture_archive: Option<PathBuf> = None;
     let mut capture_openwith: Option<PathBuf> = None;
     let mut capture_commander = false;
+    let mut capture_power: Option<zet_files::power::PowerTab> = None;
     let mut capture_commander_right: Option<PathBuf> = None;
     let mut capture_lens = false;
     let mut capture_lens_page: usize = 1;
@@ -160,6 +163,7 @@ fn main() {
     let mut capture_palette: Option<String> = None;
     let mut capture_thumbnails = false;
     let mut benchmark_zf04_json: Option<PathBuf> = None;
+    let mut benchmark_zf05_json: Option<PathBuf> = None;
     let mut overlay = OverlayChoice::None;
     let mut copy_benchmark: Option<PathBuf> = None;
     let mut copy_benchmark_dest: Option<PathBuf> = None;
@@ -276,6 +280,20 @@ fn main() {
             "--capture-openwith" => {
                 capture_openwith = Some(PathBuf::from(need_value("--capture-openwith")));
             }
+            "--capture-power" => {
+                let value = need_value("--capture-power");
+                let Some(text) = value.to_str() else {
+                    eprintln!("zet-files: invalid --capture-power value");
+                    std::process::exit(2);
+                };
+                match zet_files::power::PowerTab::parse(text) {
+                    Some(tab) => capture_power = Some(tab),
+                    None => {
+                        eprintln!("zet-files: invalid --capture-power {text:?}");
+                        std::process::exit(2);
+                    }
+                }
+            }
             "--capture-commander" => capture_commander = true,
             "--capture-commander-right" => {
                 capture_commander = true;
@@ -330,6 +348,9 @@ fn main() {
             "--capture-thumbnails" => capture_thumbnails = true,
             "--benchmark-zf04-json" => {
                 benchmark_zf04_json = Some(PathBuf::from(need_value("--benchmark-zf04-json")));
+            }
+            "--benchmark-zf05-json" => {
+                benchmark_zf05_json = Some(PathBuf::from(need_value("--benchmark-zf05-json")));
             }
             "--capture-menu" => {
                 let value = need_value("--capture-menu");
@@ -426,9 +447,26 @@ fn main() {
             navigator_root: capture_nav_root,
             palette_query: capture_palette,
             wait_thumbnails: capture_thumbnails,
+            power: capture_power,
         });
     }
 
+    if let Some(out_json) = benchmark_zf05_json {
+        let Some(fixture) = options.start_dir.clone() else {
+            eprintln!("zet-files: --benchmark-zf05-json requires a fixture directory");
+            std::process::exit(2);
+        };
+        match zet_files::zf05_bench::run_zf05_benchmark(&out_json, &fixture) {
+            Ok(()) => {
+                println!("ZF05_BENCH ok path={}", out_json.display());
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("zet-files: ZF-05 benchmark failed: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(out_json) = benchmark_zf04_json {
         let Some(fixture) = options.start_dir.clone() else {
             eprintln!("zet-files: --benchmark-zf04-json requires a fixture directory");

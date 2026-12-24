@@ -1,0 +1,25 @@
+recorded_utc=2026-12-23T05:25:00Z
+host_os=Omarchy, Linux 7.3.6-17-omarchy x86_64
+cpu=Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz (4 threads)
+memory=7.6 GiB total
+rustc=rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo=cargo 1.99.1 (5f94df478 2026-08-27)
+python=Python 3.14.10
+host_compositor=Hyprland 0.57.2 (commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947)
+host_monitor=eDP-1 1920x1080 scale 1.5 (1280x720 logical)
+host_session_locked_at_final_probe=true (omarchy lock; dpms off; activewindow unavailable)
+candidate_binary=/home/bandit/Projects/zet-files/target/release/zet-files
+candidate_binary_sha256=2543bc4eb75688f46216697d33f5d23e14e3fc69b64d674e5c4b8b771414665d
+candidate_binary_bytes=29482888
+
+final_live_probe_runner=tools/probes/zf05_nested_hyprland_probe.sh
+final_live_probe_compositor=real Hyprland 0.57.2 nested via its Wayland backend inside disposable headless Sway 1.12 (1280x720@scale1, temp config only; compatibility shim caps only xdg_wm_base v6->v5; no owner config modified)
+final_live_probe_utc=2026-12-23T05:19:48Z
+final_live_probe_fixture=/tmp/zet-zf05-live-nqfdshxt/fixture (disposable, removed by probe)
+final_live_probe_result=passed rail wheel direction/bounds/touchpad/modal isolation + Batch Rename + Compare + Duplicate Finder + Storage + Smart Collections + Advanced Recovery; 13 final-binary grim screenshots and AT-SPI snapshots/results preserved under ../captures and ../probes
+
+feature_benchmark=docs/evidence/zf05-f1/benchmarks/features (production Duplicate/Storage/Compare/Collection workers; 10,156 entries; final binary; page cache not dropped)
+explorer_benchmark=docs/evidence/zf05-f1/benchmarks/explorer (10k/100k x list/grid x 3 warm + 1 first-run; host Hyprland, final binary; run on empty workspace 2 for 1280x720 geometry then restored original workspace 4; baseline docs/evidence/zf04/benchmarks/explorer/summary.json; baseline label corrected to ZF-04 in generated SUMMARY.md/summary.json and tools/bench/run_benchmarks.py)
+explorer_benchmark_utc=2026-12-23T05:23:00Z
+isolation=all tests/captures/probes/benchmarks used disposable /tmp fixtures and isolated ZET_FILES_CONFIG_DIR/STATE_DIR/TRASH_DIR/CACHE_DIR; owner data and Omarchy/Hyprland config untouched
+leftover_processes=none (only owner Hyprland watchdog process remains)

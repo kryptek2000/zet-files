@@ -1,0 +1,325 @@
+   Compiling zet-files v0.1.0 (/home/bandit/Projects/zet-files)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 19s
+     Running unittests src/lib.rs (target/debug/deps/zet_files-d48e68b5b814b5cb)
+
+running 126 tests
+test batch_rename::tests::detects_collisions_unchanged_invalid_and_regex_errors ... ok
+test batch_rename::tests::find_replace_regex_prefix_suffix_numbering_case_extension ... ok
+test batch_rename::tests::non_utf8_names_remain_byte_exact ... ok
+test batch_rename::tests::target_exists_and_case_transform ... ok
+test bookmarks::tests::add_rename_reorder_remove_and_persist_raw_paths ... ok
+test bookmarks::tests::corrupt_or_missing_bookmark_files_fail_safe ... ok
+test collections::tests::definitions_rename_remove_and_reusable_filter_matching ... ok
+test collections::tests::malformed_and_wrong_schema_are_preserved_honestly ... ok
+test collections::tests::persistence_roundtrip_raw_bytes_schema_and_atomic_save ... ok
+test collections::tests::reconciliation_follows_rename_move_batchrename_and_preserves_trash_missing ... ok
+test compare::tests::cancel_and_content_budget_unknown_are_honest ... ok
+test compare::tests::text_diff_replace_insert_delete_and_binary ... ok
+test compare::tests::worker_directory_compare_classifications_and_content ... ok
+test duplicates::tests::discovers_duplicates_distinguishes_hardlinks_and_rejects_changed_cleanup ... ok
+test duplicates::tests::rejects_cleanup_when_no_equal_sibling_remains ... ok
+test fs::places::tests::discovers_only_real_existing_directories_in_order ... ok
+test fs::places::tests::parses_quoted_home_and_absolute_values ... ok
+test fs::places::tests::without_config_only_existing_default_dirs_show ... ok
+test fs::properties::tests::directory_sizing_is_cancellable_and_reports_limits_and_inaccessible ... ok
+test fs::properties::tests::reads_metadata_distinguishes_symlinks_and_sizes_directories ... ok
+test fs::scan::tests::disappearing_entry_during_scan_keeps_scan_alive ... ok
+test fs::scan::tests::empty_directory_is_loaded_not_an_error ... ok
+test fs::scan::tests::file_path_is_not_a_directory ... ok
+test fs::scan::tests::missing_path_is_not_found ... ok
+test fs::scan::tests::newer_generation_wins_over_rapid_requests ... ok
+test fs::scan::tests::non_utf8_and_unicode_names_keep_raw_identity ... ok
+test fs::scan::tests::permission_denied_is_distinct_from_empty ... ok
+test fs::scan::tests::scan_cancels_when_generation_changes ... ok
+test fs::scan::tests::symlinks_are_not_followed_or_recursed ... ok
+test fs::scan::tests::worker_computes_scan_and_followup_sorts_off_ui_thread ... ok
+test fs::scan::tests::worker_streams_bounded_batches_in_default_order ... ok
+test fs::search::tests::matching_is_case_insensitive_hidden_aware_and_raw_safe ... ok
+test fs::search::tests::worker_rejects_stale_results_and_returns_raw_names ... ok
+test fs::tests::compare_names_is_ascii_case_insensitive_with_byte_tiebreak ... ok
+test fs::tests::formats_epoch_and_local_dates ... ok
+test fs::tests::formats_permissions_with_special_bits ... ok
+test fs::tests::formats_sizes_and_groups_digits ... ok
+test fs::tests::kind_labels_come_from_type_and_extension ... ok
+test fs::tests::sanitize_preserves_unicode_and_escapes_hostile_bytes ... ok
+test fs::tests::sort_keeps_directories_first_and_is_deterministic ... ok
+test icons::tests::atlas_contains_visible_pixels_for_every_icon ... ok
+test icons::tests::icon_atlas_tracks_theme_palette ... ok
+test ops::archive::tests::archive_client_reports_listing_events ... ok
+test ops::archive::tests::safe_paths_and_escape_rejection ... ok
+test ops::archive::tests::tar_and_zip_listing_and_safe_extraction ... ok
+test ops::archive::tests::tar_gz_and_unsafe_entries_and_checksum_errors ... ok
+test ops::archive::tests::zip_oversized_and_malformed_central_directory_are_rejected_before_allocation ... ok
+test ops::archive::tests::zip_symlink_traversal_and_bomb_limits_are_rejected ... ok
+test ops::fsops::tests::rename_noreplace_fails_closed_when_atomic_rename_unavailable ... ok
+test ops::journal::tests::active_job_lock_prevents_false_recovery_until_released ... ok
+test ops::journal::tests::concurrent_journal_appends_remain_whole_lines ... ok
+test ops::journal::tests::recovery_reports_interrupted_jobs_without_deleting_artifacts ... ok
+test ops::journal::tests::stale_unlocked_job_lock_is_recovered_and_removed ... ok
+test ops::trash::tests::private_trash_directory_rejects_foreign_owner ... ok
+test platform::a11y::tests::context_menu_nodes_expose_actions_and_validate_current_menu ... ok
+test platform::a11y::tests::error_state_is_exposed_not_as_empty ... ok
+test platform::a11y::tests::hidden_filter_updates_counts_and_stales_old_row_actions ... ok
+test platform::a11y::tests::multi_selection_and_grid_rows_are_exposed ... ok
+test platform::a11y::tests::path_editor_is_exposed_as_text_input ... ok
+test platform::a11y::tests::stale_breadcrumb_actions_are_rejected_by_revision_and_layout ... ok
+test platform::a11y::tests::tree_exposes_roles_names_selection_and_focus ... ok
+test platform::a11y::tests::tree_tracks_navigation_state_changes ... ok
+test platform::apps::tests::desktop_and_mimeapps_parsing_orders_associated_apps ... ok
+test platform::apps::tests::exec_expansion_preserves_raw_bytes_and_never_uses_shell ... ok
+test platform::apps::tests::fallback_mime_handles_unknown_extensions ... ok
+test platform::apps::tests::launch_failures_are_honest_and_terminal_apps_rejected ... ok
+test platform::apps::tests::nodisplay_default_association_still_resolves_and_orders_first ... ok
+test platform::data::tests::bounded_reader_rejects_oversized_and_truncated_streams ... ok
+test platform::data::tests::clipboard_payload_only_advertises_plaintext_for_utf8_paths ... ok
+test platform::data::tests::file_uri_round_trips_spaces_unicode_and_non_utf8_bytes ... ok
+test platform::data::tests::plain_uri_paths_are_accepted_for_drops ... ok
+test platform::data::tests::rejects_remote_hosts_and_non_file_uris ... ok
+test platform::data::tests::uri_and_plain_parsers_bound_entries_and_bytes ... ok
+test platform::data::tests::uri_list_parses_crlf_comments_and_ignores_remote_entries ... ok
+test platform::devices::tests::parses_mountinfo_and_discovers_capacity_and_unmounted_devices ... ok
+test platform::devices::tests::udisks_actions_use_direct_safe_argv_and_classify_failures ... ok
+test platform::devices::tests::unmatched_block_devices_are_available_and_filtered ... ok
+test prefs::tests::defaults_are_stable_and_documented ... ok
+test prefs::tests::malformed_values_and_unknown_keys_keep_defaults ... ok
+test prefs::tests::render_parse_round_trip ... ok
+test prefs::tests::save_and_load_round_trip_creates_directories_and_overwrites_atomically ... ok
+test preview::sandbox_tests::landlock_sandbox_enforces_filesystem_allowlist ... ok
+test recovery::tests::batch_rename_receipt_proposes_verified_batch_reversal ... ok
+test recovery::tests::directory_copy_equality_and_occupied_source_refusal ... ok
+test recovery::tests::rename_move_batch_and_copy_reversals_verify_and_refuse_unsafe_changes ... ok
+test session::tests::missing_or_corrupt_session_and_missing_tab_locations_are_safe ... ok
+test session::tests::session_round_trip_preserves_tabs_history_and_raw_names ... ok
+test session::tests::state_restore_reactivates_tab_and_preserves_missing_location_honestly ... ok
+test session::tests::state_tabs_support_open_switch_duplicate_close_reopen_and_recent ... ok
+test state::tests::completion_drops_disappeared_selection_and_resolves_pending ... ok
+test state::tests::context_menu_items_are_target_specific_and_honest ... ok
+test state::tests::empty_directory_navigation_clears_selection ... ok
+test state::tests::fatal_error_state_clears_entries_and_selection ... ok
+test state::tests::hidden_files_filter_and_counts_are_accurate ... ok
+test state::tests::keyboard_navigation_and_reveal_in_list_and_grid ... ok
+test state::tests::multi_selection_ctrl_shift_and_select_all ... ok
+test state::tests::path_edit_preserves_non_utf8_path_when_unmodified ... ok
+test state::tests::path_edit_typing_resolution_and_lexical_normalization ... ok
+test state::tests::refresh_restores_multi_selection_identities ... ok
+test state::tests::selection_summary_tracks_multi_kinds_and_unknowns ... ok
+test state::tests::selection_uses_raw_identity_across_worker_order_changes ... ok
+test state::tests::sort_spec_types_are_constructible ... ok
+test storage::tests::inaccessible_root_is_honest_and_cancel_flag_works ... ok
+test storage::tests::reports_hierarchy_hardlinks_sparse_symlinks_and_extensions ... ok
+test text::tests::bundled_fonts_load_fast_and_shape_latin ... ok
+test text::tests::fit_line_adds_ellipsis_within_width ... ok
+test text::tests::rtl_text_is_reordered_by_bidi_shaping ... ok
+test text::tests::tracking_widens_text_and_empty_text_is_safe ... ok
+test text::tests::unicode_scripts_shape_without_panicking ... ok
+test text::tests::wrapped_text_truncates_to_line_budget ... ok
+test theme::tests::color_parsing_and_mixing_helpers ... ok
+test theme::tests::dark_palette_tokens_meet_contrast_floors ... ok
+test theme::tests::light_palette_is_derived_with_readable_contrast ... ok
+test theme::tests::malformed_and_incomplete_palettes_are_rejected ... ok
+test theme::tests::missing_or_broken_theme_falls_back_to_signature ... ok
+test theme::tests::parses_quoted_bare_and_commented_colors ... ok
+test theme::tests::real_theme_file_parses_and_names_itself ... ok
+test theme::tests::signature_fallback_contrast_and_identity ... ok
+test ui::tests::empty_hidden_loading_and_error_states_are_distinct_scenes ... ok
+test ui::tests::grid_layout_adapts_columns_and_virtualizes_100k_entries ... ok
+test ui::tests::hit_testing_matches_controls_menu_and_items ... ok
+test ui::tests::minimum_window_width_has_no_horizontal_overlap ... ok
+test ui::tests::narrow_layout_uses_full_width_and_drawers_not_clipping ... ok
+test ui::tests::path_editor_and_hidden_only_render_without_panics ... ok
+test ui::tests::view_toggle_preserves_directory_selection_and_sort ... ok
+test ui::tests::wide_layout_docks_compact_panels_without_overlap ... ok
+
+test result: ok. 126 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.22s
+
+     Running unittests src/main.rs (target/debug/deps/zet_files-079d49708863c96f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/zf00_fixtures.rs (target/debug/deps/zf00_fixtures-b084b6198cf577a1)
+
+running 7 tests
+test empty_missing_and_permission_denied_are_distinct_states_and_scenes ... ok
+test places_discovery_uses_real_xdg_config_and_active_place_is_most_specific ... ok
+test rapid_navigation_discards_stale_generation_results ... ok
+test real_fixture_scan_preserves_identity_and_distinguishes_symlinks ... ok
+test sorting_and_selection_survive_real_scan_results ... ok
+test theme_fixture_loading_fallback_light_and_explicit_reload ... ok
+test worker_never_blocks_on_bounded_queue_overflow_from_construction ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+     Running tests/zf01_explorer.rs (target/debug/deps/zf01_explorer-10164af83aaa32d6)
+
+running 3 tests
+test minimum_width_layout_is_non_vacuous_and_bounded_payloads_reject_oversize ... ok
+test real_fixture_hidden_filter_sort_selection_and_a11y_revision ... ok
+test view_switch_grid_virtualization_and_context_menu_actions ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/zf02_ops.rs (target/debug/deps/zf02_ops-33c40f60c50459ff)
+
+running 27 tests
+test apply_to_remaining_resolves_multiple_conflicts_once ... ok
+test concurrent_engine_instances_have_unique_ids_and_do_not_false_recover_active_jobs ... ok
+test conflict_choices_for_copy_skip_keepboth_replace_and_ask ... ok
+test conflict_wait_revalidates_source_destination_and_cancellation ... ok
+test create_file_folder_conflicts_and_validation ... ok
+test failed_rename_replace_rollback_retains_ambiguous_artifacts ... ok
+test failed_replace_rollback_retains_ambiguous_artifacts_and_reports_paths ... ok
+test item_result_and_final_receipt_persistence_failures_are_exposed ... ok
+test journal_intent_persistence_failure_aborts_before_mutation ... ok
+test late_cancel_after_copy_publication_keeps_complete_destination ... ok
+test mid_transfer_cancel_and_simulated_no_space_preserve_source ... ok
+test move_same_filesystem_and_cross_filesystem_preserve_tree ... ok
+test permission_denials_fail_honestly_and_preserve_source ... ok
+test post_publish_cancel_preserves_source_and_reports_completed_destination ... ok
+test publication_failure_preserves_source_and_racing_destination ... ok
+test recursive_copy_preserves_metadata_hardlinks_sparse_symlinks_and_raw_names ... ok
+test rename_preserves_raw_bytes_and_handles_conflicts ... ok
+test self_copy_and_special_files_are_rejected ... ok
+test self_copy_onto_same_file_identity_is_rejected ... ok
+test source_changed_during_copy_aborts_without_publishing ... ok
+test source_removal_rechecks_each_node_and_refuses_substituted_objects ... ok
+test sparse_copy_cancel_is_not_success_and_preserves_source ... ok
+test sparse_cross_filesystem_move_cancel_preserves_source_and_never_deletes_it ... ok
+test trash_and_restore_freedesktop_contents_conflicts_and_raw_bytes ... ok
+test trash_cross_filesystem_copy_verify_then_remove_and_restore ... ok
+test trash_directories_are_validated_for_ownership_permissions_and_symlink_ancestors ... ok
+test trash_operation_fails_closed_for_unsafe_layout_without_touching_source ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.02s
+
+     Running tests/zf02_ui.rs (target/debug/deps/zf02_ui-4bb418a0afbadaca)
+
+running 4 tests
+test conflict_dialog_exposes_all_choices_apply_all_and_a11y ... ok
+test input_dialog_layout_hit_targets_and_a11y ... ok
+test operations_center_exposes_progress_cancel_and_receipts ... ok
+test trash_view_renders_contents_inspector_menu_and_a11y ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/zf03_features.rs (target/debug/deps/zf03_features-3b577e0f5d10131b)
+
+running 9 tests
+test archive_extraction_is_bounded_and_cancellable_without_partial_destination ... ok
+test archive_extraction_uses_engine_conflicts_and_rejects_unsafe_entries ... ok
+test device_action_on_removed_device_fails_and_active_ops_block_ejection ... ok
+test device_actions_and_operation_submissions_are_serialized_synchronously ... ok
+test external_app_launch_failures_are_reported_honestly ... ok
+test oversized_zip_central_directory_is_rejected_without_extraction_or_mutation ... ok
+test properties_worker_reads_metadata_and_async_directory_size ... ok
+test quick_search_is_case_insensitive_hidden_aware_raw_safe_and_stale_rejecting ... ok
+test tab_switch_keeps_captured_operation_target_paths ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
+
+     Running tests/zf03_ui.rs (target/debug/deps/zf03_ui-b8ab16e097f102f8)
+
+running 4 tests
+test bookmarks_recent_and_devices_rail_are_available_and_distinguished ... ok
+test open_with_properties_and_archive_modal_layouts_and_a11y ... ok
+test quick_search_ui_layout_filtering_and_a11y ... ok
+test tab_bar_layout_hit_testing_and_accessibility_actions ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/zf04_f1_isolation.rs (target/debug/deps/zf04_f1_isolation-dda3c72e70d7a6ad)
+
+running 3 tests
+test ffmpeg_concat_cannot_read_sibling_absolute_or_symlink_files ... ok
+test thumbnail_and_pdf_workers_inherit_filesystem_isolation ... ok
+test workers_fail_closed_without_a_valid_private_workspace ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.53s
+
+     Running tests/zf04_f2.rs (target/debug/deps/zf04_f2-6a74c42ebbf6faa9)
+
+running 4 tests
+test lens_wheel_scroll_matches_explorer_direction_bounds_and_pixels ... ok
+test lens_zoom_direction_and_modal_wheel_isolation ... ok
+test real_partial_and_same_directory_engine_receipts_drive_refresh_plan ... ok
+test receipt_plan_refreshes_both_commander_panes_and_preserves_state ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/zf04_f3.rs (target/debug/deps/zf04_f3-da56e04e231c070f)
+
+running 3 tests
+test frame_state_retries_unpresented_frames_and_counts_presented_frames ... ok
+test inactive_scan_invalidates_frame_and_reveals_offscreen_target_without_touching_active_state ... ok
+test inactive_scan_rejects_stale_generations_and_grid_reveal_matches_rendering ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/zf04_features.rs (target/debug/deps/zf04_features-f0bedea1c00c99be)
+
+running 6 tests
+test command_palette_has_real_contextual_commands_and_search ... ok
+test commander_panes_are_independent_persist_and_transfer_through_engine ... ok
+test instant_navigator_respects_hidden_exclusions_depth_limits_content_and_cancellation ... ok
+test lens_stale_results_are_rejected_and_cancelled_request_does_not_win ... ok
+test lens_worker_previews_supported_types_and_rejects_malformed_or_oversized_inputs ... ok
+test thumbnail_cache_is_metadata_keyed_bounded_and_invalidates_on_change ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+     Running tests/zf04_ui.rs (target/debug/deps/zf04_ui-5f7b394f098288a7)
+
+running 5 tests
+test commander_layout_is_independent_focusable_resizable_and_responsive ... ok
+test commander_lens_navigator_palette_expose_accessible_nodes_and_stale_tokens ... ok
+test grid_renders_loaded_thumbnails_and_falls_back_when_missing ... ok
+test lens_panel_renders_all_preview_kinds_in_wide_and_narrow_layouts ... ok
+test navigator_and_palette_overlays_fit_and_are_hit_testable ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/zf05_f1_preconditions.rs (target/debug/deps/zf05_f1_preconditions-cb402aa4512b426c)
+
+running 10 tests
+test batch_rename_source_replacement_and_compare_conflict_revalidation ... ok
+test duplicate_cleanup_retained_copy_removal_and_queued_requests_fail_closed ... ok
+test duplicate_cleanup_set_handles_hardlinks_multiple_targets_retained_changes_and_queue ... ok
+test missing_or_tampered_preconditions_fail_closed_and_journal_accurate ... ok
+test queue_delay_revalidates_duplicate_cleanup_before_execution ... ok
+test recovery_batch_and_copy_stale_descendant_changes_fail_closed ... ok
+test recovery_preview_reports_actual_reversal_direction ... ok
+test recovery_proposal_refuses_directory_descendants_changed_before_verification ... ok
+test recovery_rename_and_move_stale_actions_fail_closed_and_unchanged_succeed ... ok
+test stale_duplicate_cleanup_rejects_replacement_and_same_size_modification ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+
+     Running tests/zf05_features.rs (target/debug/deps/zf05_features-34908857e1da2d4d)
+
+running 6 tests
+test batch_rename_planner_worker_is_generation_tagged_and_reports_real_plan ... ok
+test collections_rail_entries_persist_and_resolve_filters_and_missing_targets ... ok
+test power_event_models_reject_stale_and_cancelled_results ... ok
+test power_workspace_layouts_render_and_hit_test_all_tabs ... ok
+test rail_wheel_uses_shared_normalization_direction_bounds_touchpad_and_modal_isolation ... ok
+test wheel_routing_prioritizes_modal_isolation_then_lens_then_rail_then_explorer ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+
+     Running tests/zf05_ops.rs (target/debug/deps/zf05_ops-855fe324411016b7)
+
+running 4 tests
+test batch_rename_collision_partial_failure_and_cancel_rollback ... ok
+test batch_rename_permission_failure_leaves_source_intact_and_reports_failed ... ok
+test batch_rename_real_engine_handles_chain_cycle_non_utf8_and_receipt_fingerprints ... ok
+test journal_backed_recovery_executes_real_rename_copy_and_refuses_changes ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+
+   Doc-tests zet_files
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

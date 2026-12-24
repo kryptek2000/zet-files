@@ -1,0 +1,7 @@
+{
+  "fixture": "/tmp/zet-zf05-bench-_b3ghzb4/fixture",
+  "duplicates": {"cold_ms": 219.261, "warm_ms": 219.729, "groups": 2561, "reclaimable_estimate": 10222376},
+  "storage": {"cold_ms": 41.438, "warm_ms": 39.835, "nodes": 10157, "logical_bytes": 11418570, "allocated_bytes": 41533440},
+  "compare": {"cold_ms": 196.381, "warm_ms": 198.628, "entries": 5000, "content_verified": 5000},
+  "collections_filter": {"cold_ms": 18.802, "warm_ms": 17.626, "matched": 5000}
+}

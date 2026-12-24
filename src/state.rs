@@ -72,6 +72,7 @@ pub enum FocusRegion {
 /// model changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    Power(crate::power::PowerAction),
     Back,
     Forward,
     Up,
@@ -1048,6 +1049,12 @@ pub enum MenuAction {
     CommanderCopyOther,
     CommanderMoveOther,
     SwitchPane,
+    BatchRename,
+    ComparePanes,
+    FindDuplicates,
+    AnalyzeStorage,
+    SmartCollections,
+    Recovery,
     InstantNavigator,
     InstantNavigatorContent,
     CommandPalette,
@@ -1164,6 +1171,15 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
                     ));
                 }
             }
+            items.push(item(
+                if multi {
+                    format!("Batch rename {count} items…")
+                } else {
+                    "Batch rename…".to_string()
+                },
+                IconId::Layers,
+                MenuAction::BatchRename,
+            ));
             let trash_label = if multi {
                 format!("Move {count} items to Trash")
             } else {
@@ -1231,6 +1247,31 @@ pub fn build_menu_items(state: &AppState, target: &MenuTarget) -> Vec<MenuItem> 
                     IconId::Star,
                     MenuAction::AddBookmark,
                 ));
+                items.push(item(
+                    "Find duplicate files…",
+                    IconId::Copy,
+                    MenuAction::FindDuplicates,
+                ));
+                items.push(item(
+                    "Storage analysis…",
+                    IconId::Layers,
+                    MenuAction::AnalyzeStorage,
+                ));
+                items.push(item(
+                    "Smart Collections…",
+                    IconId::Star,
+                    MenuAction::SmartCollections,
+                ));
+                if state.commander.enabled {
+                    items.push(item(
+                        "Compare Commander panes",
+                        IconId::PanelRight,
+                        MenuAction::ComparePanes,
+                    ));
+                }
+                if !state.ops.receipts.is_empty() {
+                    items.push(item("Recovery…", IconId::Restore, MenuAction::Recovery));
+                }
             }
             items.push(item("Refresh", IconId::Refresh, MenuAction::Refresh));
             if state.dir.visible_len() > 0 {
@@ -1699,6 +1740,45 @@ impl Default for LensState {
     }
 }
 
+pub const RAIL_WHEEL_STEP: f32 = 38.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelTarget {
+    ModalBlocked,
+    Lens,
+    Rail,
+    Explorer,
+}
+
+/// Deterministic wheel routing priority: modal surfaces isolate input first,
+/// then an open Lens over its rect consumes events, then the Places rail,
+/// then the explorer. A rail/Lens target never falls through to explorer
+/// scrolling in the same event.
+pub fn wheel_target(modal_blocks: bool, lens_contains: bool, rail_contains: bool) -> WheelTarget {
+    if modal_blocks {
+        WheelTarget::ModalBlocked
+    } else if lens_contains {
+        WheelTarget::Lens
+    } else if rail_contains {
+        WheelTarget::Rail
+    } else {
+        WheelTarget::Explorer
+    }
+}
+
+/// Apply normalized wheel/pixel input to the Places rail using the same
+/// direction and accumulation as the explorer and ZET Lens. Positive units
+/// (wheel down / toward user) scroll the rail downward (increase offset),
+/// clamped to `0..=max_scroll`.
+pub fn rail_wheel_scroll(accum: &mut f32, dy: f32, scroll: f32, max_scroll: f32) -> (f32, bool) {
+    let units = wheel_scroll_units(accum, dy);
+    if units == 0 {
+        return (scroll.clamp(0.0, max_scroll.max(0.0)), false);
+    }
+    let next = (scroll + units as f32 * RAIL_WHEEL_STEP).clamp(0.0, max_scroll.max(0.0));
+    (next, (next - scroll).abs() > f32::EPSILON)
+}
+
 impl LensState {
     /// Apply a preview worker result only if it matches the active request,
     /// open panel and exact preview path. Stale results are counted and
@@ -2032,6 +2112,9 @@ pub struct AppState {
     pub lens: LensState,
     pub navigator: Option<NavigatorUi>,
     pub palette: Option<PaletteUi>,
+    pub power: Option<crate::power::PowerUi>,
+    pub collections: crate::collections::CollectionsStore,
+    pub collection_warning: Option<String>,
     pub thumbnails: ThumbnailUiState,
     /// Revision for accessibility IDs on interactive collections.
     pub ui_revision: u64,
@@ -2086,6 +2169,9 @@ impl AppState {
                 | OperationKind::Rename
                 | OperationKind::Copy
                 | OperationKind::Move
+                | OperationKind::RecoveryRename
+                | OperationKind::RecoveryMove
+                | OperationKind::RecoveryBatchRename
                 | OperationKind::Restore
         );
         for item in &receipt.items {
@@ -2238,6 +2324,7 @@ impl AppState {
             || self.open_with.is_some()
             || self.properties.is_some()
             || self.archive_browser.is_some()
+            || self.power.is_some()
             || self.menu.is_some()
     }
 }
@@ -2294,6 +2381,9 @@ impl AppState {
             lens: LensState::default(),
             navigator: None,
             palette: None,
+            power: None,
+            collections: crate::collections::CollectionsStore::new(),
+            collection_warning: None,
             thumbnails: ThumbnailUiState::default(),
             ui_revision: 0,
             next_generation: 0,
@@ -2886,6 +2976,10 @@ pub enum RailEntry {
     Bookmark(usize),
     Recent(usize),
     Device(usize),
+    CollectionsManage,
+    Collection(usize),
+    Tag(usize),
+    SavedSearch(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2929,6 +3023,16 @@ pub fn rail_entries(state: &AppState) -> Vec<RailEntry> {
     for index in 0..state.devices.devices.len().min(DEVICE_RAIL_LIMIT) {
         out.push(RailEntry::Device(index));
     }
+    out.push(RailEntry::CollectionsManage);
+    for index in 0..state.collections.collections.len() {
+        out.push(RailEntry::Collection(index));
+    }
+    for index in 0..state.collections.tags.len() {
+        out.push(RailEntry::Tag(index));
+    }
+    for index in 0..state.collections.saved_searches.len() {
+        out.push(RailEntry::SavedSearch(index));
+    }
     out
 }
 
@@ -2944,6 +3048,7 @@ pub fn rail_rows(state: &AppState) -> Vec<RailRow> {
     let mut emitted_recent_header = false;
     let mut emitted_locations_header = false;
     let mut emitted_devices_header = false;
+    let mut emitted_collections_header = false;
     for entry in entries {
         match entry {
             RailEntry::Place(index) => {
@@ -2983,6 +3088,19 @@ pub fn rail_rows(state: &AppState) -> Vec<RailRow> {
                     }
                     rows.push(RailRow::Section("Devices"));
                     emitted_devices_header = true;
+                }
+                rows.push(RailRow::Entry(entry));
+            }
+            RailEntry::CollectionsManage
+            | RailEntry::Collection(_)
+            | RailEntry::Tag(_)
+            | RailEntry::SavedSearch(_) => {
+                if !emitted_collections_header {
+                    if !rows.is_empty() {
+                        rows.push(RailRow::Divider);
+                    }
+                    rows.push(RailRow::Section("Smart Collections"));
+                    emitted_collections_header = true;
                 }
                 rows.push(RailRow::Entry(entry));
             }
@@ -3375,6 +3493,7 @@ mod tests {
                 MenuAction::Cut,
                 MenuAction::Copy,
                 MenuAction::Rename,
+                MenuAction::BatchRename,
                 MenuAction::MoveToTrash,
                 MenuAction::Properties,
                 MenuAction::Inspect,
@@ -3395,6 +3514,7 @@ mod tests {
                 MenuAction::Copy,
                 MenuAction::Rename,
                 MenuAction::AddBookmark,
+                MenuAction::BatchRename,
                 MenuAction::MoveToTrash,
                 MenuAction::Properties,
                 MenuAction::Inspect,
@@ -3414,6 +3534,9 @@ mod tests {
                 MenuAction::Paste,
                 MenuAction::Search,
                 MenuAction::AddBookmark,
+                MenuAction::FindDuplicates,
+                MenuAction::AnalyzeStorage,
+                MenuAction::SmartCollections,
                 MenuAction::Refresh,
                 MenuAction::SelectAll,
                 MenuAction::CopyFolderPath,

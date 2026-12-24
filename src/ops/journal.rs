@@ -436,6 +436,8 @@ pub fn recover_journal(path: &Path) -> io::Result<Vec<OperationReceipt>> {
                         error: error.clone(),
                         bytes: *bytes,
                         notes: all_notes,
+                        target_fingerprint: None,
+                        target_content_fingerprint: None,
                     });
                 }
                 _ => {
@@ -457,6 +459,8 @@ pub fn recover_journal(path: &Path) -> io::Result<Vec<OperationReceipt>> {
                         error: Some(error),
                         bytes: 0,
                         notes,
+                        target_fingerprint: None,
+                        target_content_fingerprint: None,
                     });
                 }
             }

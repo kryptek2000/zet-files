@@ -75,3 +75,25 @@ and writes `raw.json`/`summary.json`/`SUMMARY.md` with peak combined/app/worker
 RSS, threads, concurrent preview+thumbnail workers, observed child limits and
 seccomp/no_new_privs status. It uses software GL llvmpipe and is a focused
 resource sample, not a general performance optimization claim.
+
+## ZF-05 feature-worker benchmark
+
+`bench_zf05.py` creates a disposable fixture (~10k entries with 5,000 files per
+compare side, duplicate pairs, hardlinks, sparse files and a symlink), runs the
+release binary with `--benchmark-zf05-json <out> <fixture>` using the production
+`DuplicateClient`, `StorageClient`, `CompareClient` and `CollectionClient`
+workers, and writes `zf05-workers.json`, `zf05-workers-summary.json` and
+`SUMMARY.md`:
+
+```bash
+cargo build --release --locked
+python3 tools/bench/bench_zf05.py --binary target/release/zet-files \
+  --out docs/evidence/zf05/benchmarks/features --files-per-side 5000
+```
+
+It measures cold (first request) and warm repeat latency for size→hash→byte
+duplicate discovery with hardlink separation, storage scan (logical vs allocated
+with hardlink/sparse accounting), verified-content directory compare, and
+collections filter resolution. It is headless and does not drop page cache;
+explorer responsiveness against the accepted baseline is measured separately
+with `run_benchmarks.py --baseline-summary docs/evidence/zf04/benchmarks/explorer/summary.json`.

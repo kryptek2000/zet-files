@@ -5,19 +5,75 @@ outcome-aware terminal. Native Rust + wgpu + winit + AccessKit, built to feel at
 home on [Omarchy](https://omarchy.org): keyboard-first, raw-byte safe, honest
 about failures and secure by default.
 
-## Current candidate: ZF-04 ZET Lens & Commander
+## Current candidate: ZF-05 Power Organization
 
-This branch (`feat/zf04-lens-commander`) builds on accepted ZF-00 through
-ZF-03-F1 with the **ZF-04 ZET Lens & Commander** milestone from the
+This branch (`feat/zf05-power-organization`) builds on accepted ZF-04-F3
+(`0254ed05`, installed package ZF-04-F3 left untouched during development) with
+the **ZF-05 Power Organization** milestone from the
 [game plan](docs/ZET-FILES-GAMEPLAN.md). Every filesystem mutation still flows
-through the journaled ZF-02 engine. Previews, thumbnails and Navigator results
-are read-only navigation/preview hints and never mutation authority; Command
-Palette entries dispatch only to existing supported actions/commands. Permanent
-deletion/Empty Trash and elevated privilege
-helpers remain deliberately absent; ZET Files does not install itself as a
-default handler or modify global Omarchy/Hyprland configuration.
+through the authoritative journaled `src/ops/` engine (Plan → Inspect →
+Authorize → Revalidate → Execute → Record → Reconcile). No background whole-disk
+index, AI, remote/SFTP/Git/ZF-06 feature, permanent deletion/Empty Trash,
+elevated helper or universal undo was added; ZET Files still does not install
+itself as a default handler or modify global Omarchy/Hyprland configuration.
 
-Implemented in ZF-04:
+Implemented in ZF-05:
+
+- **Unified Power Organization workspace**: a cohesive modal workspace with six
+  tabs (Batch Rename, Compare, Duplicates, Storage, Collections, Recovery),
+  searchable Command Palette entries, keyboard `Tab`/`Shift+Tab` tab cycling,
+  pointer/AT-SPI controls and responsive 560×600+ layouts. Every action is
+  explicit, real-data backed and journaled where mutating; advanced tools stay
+  out of the everyday explorer.
+- **ZET Batch Rename**: find/replace (literal or optional regex), prefix/suffix,
+  sequential numbering with start/padding/position, filename case transforms,
+  extension transforms, live dry-run preview and explicit plan confirmation.
+  Raw-byte planner preserves non-UTF-8 names; preview marks collisions, existing
+  targets, invalid names and unchanged items. Execution goes through the ZF-05
+  engine batch-rename path: connected rename chains/cycles are staged through
+  sibling temp names with atomic rollback per component and no silent
+  overwrites; receipts capture target fingerprints and partial results honestly.
+- **ZET Compare**: Commander-integrated read-only side-by-side directory
+  comparison (identical/changed/left-only/right-only/unknown), metadata
+  classification and optional verified content comparison, bounded text diffs,
+  binary equality without fake text diffs, explicit Copy/Move via the engine
+  only, stale/cancel request rejection and responsive layouts.
+- **Duplicate Finder**: explicit roots only; bounded cancellable size grouping
+  then content hashing/byte-equality verification with hardlink distinction and
+  symlink skipping. Lens/Explorer inspection and explicit checkbox selection
+  only; nothing is selected by default. Cleanup revalidates identity and content
+  equality and moves only explicitly checked verified copies to Trash through
+  the engine; never auto-deletes.
+- **Storage Intelligence**: bounded cancellable scoped scan, hierarchical
+  treemap rendering with drill-down/reveal, largest files/folders, logical vs
+  apparent vs allocated sizes, file-type breakdown, hardlink single-counting,
+  sparse savings, symlink non-following, filesystem-boundary respect and honest
+  partial/cancelled results. No persistent or background disk index.
+- **Smart Collections**: app-owned `collections.json` under XDG config with
+  schema version, raw-byte hex paths, atomic saves, malformed/schema-version
+  backup preservation and path reconciliation after engine receipts. User
+  collections, custom tags, saved searches and reusable filename/extension/
+  size/date filters resolve real files in bounded workers; Places rail
+  integration shows collections/tags/saved searches and missing targets
+  honestly. User files are never written with metadata.
+- **Advanced Recovery**: journal-backed narrow reversal of successful Rename,
+  Move, Batch Rename and Copy receipts only, with captured target fingerprints.
+  Verifies identity/content/destination conditions and refuses changed,
+  occupied, unsupported or predating-fingerprint receipts; explicit execution
+  goes through the engine (Copy reversal trashes verified copied targets only),
+  preserves Trash restore and never advertises universal undo.
+- **Places rail wheel repair**: the left Places rail now shares the explorer/
+  Lens wheel normalization and touchpad/pixel accumulation, scrolls in the same
+  direction as the explorer, clamps at top/bottom boundaries and consumes wheel
+  input only over the rail (modal workspace/palette/Navigator/dialog isolation
+  preserved; explorer never scrolls underneath). Covered by unit/feature tests
+  and a native Hyprland rail probe.
+- **Preserved ZF-00 through ZF-04 behavior and Signature Edition visual
+  language**: all earlier explorer, operation engine, tabs/bookmarks/search,
+  devices/archives, Lens/Commander/Instant Navigator/Command Palette features,
+  tests and accessibility remain green.
+
+Preserved ZF-04 (accepted baseline):
 
 - **ZET Commander dual panes**: `Ctrl+\` opens/closes a split Commander with
   two independent panes (path, history, view, hidden flag, selection, scroll
@@ -144,7 +200,7 @@ cargo build --release --locked
 ZET_FILES_CONFIG_DIR=/tmp/cfg ZET_FILES_STATE_DIR=/tmp/state \
 ZET_FILES_TRASH_DIR=/tmp/trash ./target/release/zet-files \
   --capture /tmp/out.png --view grid .
-# ZF-03/ZF-04 capture hooks
+# ZF-03/ZF-04/ZF-05 capture hooks
 ... --capture-search "report"   # quick search scene
 ... --capture-tab /some/dir     # extra tab (repeatable)
 ... --capture-properties        # properties modal
@@ -156,6 +212,8 @@ ZET_FILES_TRASH_DIR=/tmp/trash ./target/release/zet-files \
 ... --capture-content-search "needle" --capture-navigator-root /search/root
 ... --capture-palette commander
 ... --view grid --capture-thumbnails /media/folder
+... --capture-power batch|compare|duplicates|storage|collections|recovery
+... --benchmark-zf05-json /tmp/zf05.json /fixture/dir
 
 # desktop entry validation and isolated packaging build/verify
 desktop-file-validate packaging/org.zetfiles.ZetFiles.desktop
@@ -190,7 +248,8 @@ tools/package/verify_packaging.sh
 | `Space` / `Shift+Space` | Open/close ZET Lens for primary selection / Toggle primary selection |
 | `+`/`=` / `-` / `PageUp`/`PageDown` (Lens PDF) | Zoom Lens image/PDF / Previous/next PDF page |
 | `Ctrl+P` / `Ctrl+Shift+F` | Instant Navigator fuzzy names / scoped names + content |
-| `Ctrl+Shift+P` | Searchable Command Palette |
+| `Ctrl+Shift+P` | Searchable Command Palette (includes ZF-05 Organize commands: batch rename selection, compare Commander panes, find duplicate files, storage analysis, smart collections/tags/saved searches, recovery) |
+| `Tab` / `Shift+Tab` / `Esc` in Power Organization | Cycle workspaces / close workspace (arrow keys navigate rows in Compare/Duplicates/Collections/Recovery; `Enter` confirms/activates selected action) |
 | `Ctrl+R` / `F5` | Refresh folder/Trash/theme/bookmarks/devices |
 | Esc | Close modal/menu/search/path edit/ops/toast/drawer |
 | Mouse | Tabs/closes/new, rail (places/bookmarks/recents/devices incl right-click menu), items, dialogs, modals, ops center, scrollbar |
@@ -209,7 +268,12 @@ Extract All / Extract Selected / Close.
   `session.json` (raw-byte hex paths; same override). Corrupt/missing files
   fail safe; unavailable bookmarks/tabs are shown honestly.
 - Operation journal/receipts: `$XDG_STATE_HOME/zet-files/ops-journal.jsonl`
-  (`ZET_FILES_STATE_DIR` override). Receipt log, not a backup/undo.
+  (`ZET_FILES_STATE_DIR` override). Receipt log, not a backup/undo; ZF-05
+  recovery is narrow verified reversal, not universal undo.
+- Smart Collections metadata: `$XDG_CONFIG_HOME/zet-files/collections.json`
+  (same config override). App-owned schema v1 with raw-byte hex paths, atomic
+  saves, malformed/schema backup preservation, explicit paths/roots/tags/saved
+  searches; never writes metadata into user files.
 - Trash: freedesktop home Trash plus topdir volume trash when needed
   (`ZET_FILES_TRASH_DIR` override). Validation requires owner-only 0700 and
   symlink-free ancestors.
@@ -255,9 +319,27 @@ python3 tools/bench/run_benchmarks.py --binary target/release/zet-files \
   --views list,grid --warm-runs 3 --baseline-summary docs/evidence/benchmarks/summary.json
 ```
 
-ZF-04 evidence is indexed in [`docs/evidence/zf04/README.md`](docs/evidence/zf04/README.md);
-closure is [`docs/ZF-04-CLOSURE.md`](docs/ZF-04-CLOSURE.md). Preserved ZF-03
-evidence is indexed in [`docs/evidence/zf03/README.md`](docs/evidence/zf03/README.md);
+ZF-05 evidence commands:
+
+```bash
+tools/capture/run_zf05_captures.sh docs/evidence/zf05/offscreen
+python3 tools/probes/zf05_live_probe.py --binary target/release/zet-files \
+  --out docs/evidence/zf05
+# locked/display-unavailable fallback (real Hyprland nested in headless Sway):
+tools/probes/zf05_nested_hyprland_probe.sh target/release/zet-files docs/evidence/zf05
+python3 tools/bench/bench_zf05.py --binary target/release/zet-files \
+  --out docs/evidence/zf05/benchmarks/features --files-per-side 5000
+python3 tools/bench/run_benchmarks.py --binary target/release/zet-files \
+  --out docs/evidence/zf05/benchmarks/explorer --sizes 10000,100000 \
+  --views list,grid --warm-runs 3 \
+  --baseline-summary docs/evidence/zf04/benchmarks/explorer/summary.json
+```
+
+ZF-05 evidence is indexed in [`docs/evidence/zf05/README.md`](docs/evidence/zf05/README.md);
+closure is [`docs/ZF-05-CLOSURE.md`](docs/ZF-05-CLOSURE.md). Preserved ZF-04
+evidence is indexed in [`docs/evidence/zf04/README.md`](docs/evidence/zf04/README.md)
+and [`docs/ZF-04-CLOSURE.md`](docs/ZF-04-CLOSURE.md). Preserved ZF-03 evidence
+is indexed in [`docs/evidence/zf03/README.md`](docs/evidence/zf03/README.md);
 prior accepted evidence/closure remain under `docs/evidence/` and
 `docs/ZF-0*-CLOSURE.md`.
 
@@ -274,7 +356,44 @@ prior accepted evidence/closure remain under `docs/evidence/` and
   symlinks and any extraction limit overflow. Selection revalidates archive
   identity; extraction stages via the safe engine and uses conflict rules.
 
-## Known limitations (ZF-04, honest)
+## Known limitations (ZF-05, honest)
+
+- ZF-05 workers and UI are bounded and cancelable; large-directory operations
+  stop at explicit limits (e.g. storage nodes, collection/compare/duplicate
+  scan limits, recovery verification byte/entry limits) and report partial or
+  truncated results honestly. No background whole-disk index exists; scans run
+  only when explicitly started and do not follow symlinks or cross filesystem
+  boundaries unless explicitly enabled where applicable.
+- Batch Rename previews are explicit plans, but non-regex replacement uses
+  literal byte matching and case transforms are ASCII-safe; regex mode uses
+  byte regex semantics and may reject invalid UTF-8 patterns/expressions
+  honestly. Renaming is same-directory only, rejects special files and never
+  silently overwrites; partial failures/cancellation roll back per connected
+  component and report per-item outcomes in the receipt.
+- Compare text diffs are bounded; oversized/binary/non-UTF-8 files report
+  equality/unknown honestly without fake text diffs. Copy/Move from Compare
+  submits ordinary engine requests (conflict dialog/authorization revalidation
+  apply); compare never mutates directly.
+- Duplicate Finder cleanup only moves explicitly checked, verified independent
+  copies to Trash through the engine; it never selects or deletes by default,
+  hardlinks are distinguished and never offered as independent space savings.
+- Smart Collections metadata is app-owned JSON, not a database; concurrent
+  external edits are backed up/reconciled honestly on load/save. Metadata is
+  never written into user files, and missing targets are shown as missing rather
+  than silently dropped from explicit collections.
+- Advanced Recovery is intentionally narrow: only successful Rename/Move/Batch
+  Rename/Copy receipts with captured target fingerprints can produce proposals,
+  and only when target identity/content and destination conditions still
+  verify. It is not universal undo and never restores Trash contents; Trash
+  restore remains the separate freedesktop flow. Ambiguous recovery artifacts
+  are never auto-deleted.
+- Cold page-cache benchmarks still require root to drop caches and remain
+  unverified; physical disk-full, elevated/root operations, X11/other
+  compositors and the pinned `winit 0.31.0-beta.5` remain as previously
+  documented. Optional external preview decoders and live hardware-specific
+  checks retain their earlier honest limits.
+
+## Preserved ZF-04 limitations (honest)
 
 - ZET Lens PDF page rendering requires optional `pdfinfo`/`pdftoppm`
   (poppler-utils); audio/video decoding beyond pure-Rust WAV requires optional
@@ -307,8 +426,8 @@ prior accepted evidence/closure remain under `docs/evidence/` and
   matching. Exclusions default to `.git`, `node_modules`, `target`, `.cache`
   and `dist`; hidden inclusion follows the explorer hidden-file preference at
   open time and can be toggled inside Navigator. There is no Git intelligence,
-  AI, remote/SFTP/SMB, duplicate finder, batch rename or storage visualization
-  (ZF-05+ scope).
+  AI, remote/SFTP/SMB or Git intelligence (ZF-06+ scope); Power Organization
+  tools are intentionally separate workspaces rather than Navigator features.
 - Command Palette lists only implemented supported actions; disabled actions
   explain why and do not pretend to work. Commander copies/moves use the same
   ZF-02 engine and conflict/revalidation/journal rules as single-pane
@@ -342,11 +461,12 @@ prior accepted evidence/closure remain under `docs/evidence/` and
 
 ## Status
 
-ZF-04 implementation/evidence candidate. Independent audit, owner live
+ZF-05 implementation/evidence candidate. Independent audit, owner live
 acceptance, merge, installation, default-manager change and release require
-separate owner authorization. The existing system package remains ZF-03-F1
+separate owner authorization. The existing system package remains ZF-04-F3
 (`zet-files 0.1.0-1`, SHA-256
-`ef3f39fa27735a4408d0ec8a01e2d9d2d74e87544caac0d5696d052042d8f275`).
+`80c22af42b5a8c64b453ed8104f7923502564d8334e243debb02fd450f81ccc1`) and the
+default directory handler remains `folio.desktop`.
 
 ## License
 

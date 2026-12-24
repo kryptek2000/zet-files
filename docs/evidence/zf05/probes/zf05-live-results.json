@@ -1,0 +1,110 @@
+{
+  "date_utc": "2026-12-23T00:17:19Z",
+  "binary": "/home/bandit/Projects/zet-files/target/release/zet-files",
+  "binary_sha256": "238c6f1a3dfd33a3c164faa9d3231457805cf4d812a97792a3f075d65e920a40",
+  "fixture": "/tmp/zet-zf05-live-alqyf7u6/fixture",
+  "results": {
+    "rail": {
+      "top_visible": [],
+      "after_wheel_down": [
+        "Collection 07",
+        "Collection 08",
+        "Collection 09",
+        "Collection 10",
+        "Collection 11",
+        "Collection 12",
+        "Collection 13",
+        "Collection 14",
+        "Collection 15",
+        "Collection 16",
+        "Text project",
+        "#Important",
+        "Text files"
+      ],
+      "after_wheel_up_40": [],
+      "bottom_visible": [
+        "Collection 07",
+        "Collection 08",
+        "Collection 09",
+        "Collection 10",
+        "Collection 11",
+        "Collection 12",
+        "Collection 13",
+        "Collection 14",
+        "Collection 15",
+        "Collection 16",
+        "Text project",
+        "#Important",
+        "Text files"
+      ],
+      "after_touchpad_pixels": [
+        "Collection 07",
+        "Collection 08",
+        "Collection 09",
+        "Collection 10",
+        "Collection 11",
+        "Collection 12",
+        "Collection 13",
+        "Collection 14",
+        "Collection 15",
+        "Collection 16",
+        "Text project",
+        "#Important",
+        "Text files"
+      ],
+      "explorer_unchanged": true,
+      "modal_isolated": true
+    },
+    "batch_rename": {
+      "renamed_files": [
+        "renamed_alpha.txt",
+        "renamed_beta.txt"
+      ],
+      "originals_absent": true
+    },
+    "compare": {
+      "selected_row": "diff.txt",
+      "content_verify": true
+    },
+    "duplicates": {
+      "selected_and_trashed": "dup-b.bin",
+      "remaining": [
+        "dup-a.bin",
+        "hardlink.bin"
+      ]
+    },
+    "storage": {
+      "drilled_tile": "sub"
+    },
+    "collections": {
+      "collection": "Favorites",
+      "tag": "Important",
+      "saved_search": "Text files"
+    },
+    "recovery": {
+      "batch_rename_reversed": true,
+      "copy_target_trashed": "recover-source.txt"
+    }
+  },
+  "artifacts": [
+    "captures/rail-before.png",
+    "captures/rail-after-wheel-down.png",
+    "captures/rail-after-wheel-up.png",
+    "captures/rail-bottom.png",
+    "captures/rail-touchpad.png",
+    "probes/batch-rename.txt",
+    "captures/batch-rename.png",
+    "captures/batch-rename-result.png",
+    "probes/compare.txt",
+    "captures/compare.png",
+    "probes/duplicates.txt",
+    "captures/duplicates.png",
+    "probes/storage.txt",
+    "captures/storage.png",
+    "captures/storage-drill.png",
+    "probes/collections.txt",
+    "captures/collections.png",
+    "probes/recovery.txt",
+    "captures/recovery.png"
+  ]
+}

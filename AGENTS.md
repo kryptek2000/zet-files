@@ -5,7 +5,40 @@ These instructions derive from the owner-approved
 [ZF-00 execution contract](docs/phases/ZF-00-NATIVE-FOUNDATION.md). They apply
 to every change in this repository until the owner approves a new phase.
 
-## Current milestone: ZF-04 (ZET Lens & Commander)
+## Current milestone: ZF-05 (Power Organization)
+
+- ZF-05 Power Organization is now authorized:
+  - ZET Batch Rename workspace with find/replace (optional regex), prefix/suffix,
+    sequential numbering, filename/extension transforms, case conversion, live
+    dry-run preview, collision/invalid/unchanged detection and explicit plan
+    confirmation; chains/cycles are safely staged without silent overwrites;
+    execution and receipts use the authoritative `src/ops/` engine.
+  - ZET Compare integrated with Commander and Command Palette: read-only
+    side-by-side directory/file comparison (identical/changed/left-only/
+    right-only/unknown), metadata and optional verified content comparison,
+    bounded text diffs, binary equality without fake text diffs, explicit
+    copy/move through the engine only.
+  - Duplicate Finder: explicit roots, bounded cancellable size grouping then
+    content hashing/equality verification, hardlink distinction, Lens/Explorer
+    inspection, explicit selection to Trash through the engine with identity and
+    content revalidation; never auto-delete or auto-select copies for cleanup.
+  - Storage Intelligence: bounded cancellable scoped scan, hierarchical
+    treemap, largest files/folders, logical vs allocated sizes, file-type
+    breakdown, drill-down/reveal and honest partial results; account for
+    hardlinks, sparse files, symlinks and filesystem boundaries; no background
+    whole-disk index.
+  - Smart Collections: app-owned raw-byte path metadata with schema version and
+    atomic persistence under XDG config, user collections, custom tags, saved
+    searches and reusable filename/extension/size/date filters; Places rail
+    integration; safe missing-target/malformed-metadata reconciliation after
+    ZET-managed operations; never write tags/metadata into user files.
+  - Advanced Recovery: journal-backed narrow reversal of rename, move, batch
+    rename and copy via explicitly authorized Trash of verified copied targets;
+    preserve Trash restore; verify identities/content/destination conditions
+    and refuse unsafe reversals with conflicts. Never advertise universal undo.
+- Preserve all ZF-00 through ZF-04 behavior and Signature Edition visual
+  language; organize advanced tools as cohesive workspaces/dialogs instead of
+  overcrowding the explorer. Every visible control must work with real data.
 
 - ZET Files is a **safe writable** native everyday file manager; every
   filesystem mutation must go through the authoritative engine in `src/ops/`
@@ -96,14 +129,14 @@ to every change in this repository until the owner approves a new phase.
   navigator index or Trash data in Omarchy/Hyprland config. Never touch the
   owner's real Trash, cache or state during tests/probes/captures — use
   isolated temp dirs.
-- Do not begin ZF-05 or later features (batch rename, duplicate finder, storage
-  visualization, tags/smart collections, speculative indexing, Git
-  intelligence, AI, remote transport/SFTP/SMB, multi-window, batch
-  organization). Preserve ZF-00/ZF-01/ZF-02/ZF-03 functionality and visual
-  language. Do not change the owner's actual default file manager or global
-  Omarchy/Hyprland configuration; optional instructions live only in
-  docs/ZF-03-DESKTOP-INTEGRATION.md and are never executed automatically. Do
-  not replace the installed ZF-03-F1 system package during ZF-04 development.
+- Do not begin ZF-06 or later features (Git intelligence, AI, remote transport/
+  SFTP/SMB, multi-window, speculative indexing, permanent deletion, batch
+  automation beyond explicit plans). Preserve ZF-00/ZF-01/ZF-02/ZF-03/ZF-04
+  functionality and visual language. Do not change the owner's actual default
+  file manager or global Omarchy/Hyprland configuration; optional instructions
+  live only in docs/ZF-03-DESKTOP-INTEGRATION.md and are never executed
+  automatically. Do not replace the installed system package during ZF-05
+  development.
 - Do not create fake controls or placeholder data. Every visible control,
   context-menu action, dialog and progress/cancel control must work; every
   count/byte/status must come from the filesystem, engine events or journal.
@@ -174,7 +207,8 @@ headless `--print-theme` smoke check.
 - `src/thumbnail.rs` — constrained lazy thumbnail worker/client and metadata-keyed bounded XDG disk cache
 - `src/navigator.rs` — bounded cancellable recursive fuzzy-name/content Instant Navigator worker
 - `src/commands.rs` — real contextual Command Palette catalog and fuzzy command filter
-- `src/zf04_bench.rs` — headless benchmark driver for production preview/thumbnail/Navigator clients
+- `src/zf04_bench.rs`, `src/zf05_bench.rs` — headless benchmark drivers for production preview/thumbnail/Navigator clients and ZF-05 duplicate/storage/compare/collections workers
+- `src/batch_rename.rs`, `src/compare.rs`, `src/duplicates.rs`, `src/storage.rs`, `src/collections.rs`, `src/recovery.rs`, `src/power.rs` — ZF-05 pure planning/worker/persistence/UI-state modules (all mutations through `src/ops/`)
 - `src/theme.rs` — Omarchy `colors.toml` parser, semantic palette, fallback
 - `src/text.rs` — cosmic-text shaping, font loading, layout cache
 - `src/icons.rs`, `assets/` — embedded vector icons and bundled OFL fonts
@@ -186,9 +220,12 @@ headless `--print-theme` smoke check.
 - `tools/zf-pointer/` — probe-only virtual pointer injector for pointer evidence
 - `tools/capture/`, `tools/bench/` — reproducible capture/benchmark scripts
   (`run_zf02_captures.sh`, `run_zf03_captures.sh`, `run_zf04_captures.sh`,
-  `bench_copy.py`, `bench_zf04.py`, `run_benchmarks.py` with `--views list,grid`)
-- `tools/probes/` — live Wayland interaction probe (`zf04_live_probe.sh`) and
-  native Omarchy/AT-SPI probe (`zf04_native_probe.sh`) plus cooperating probes
+  `run_zf05_captures.sh`, `bench_copy.py`, `bench_zf04.py`, `bench_zf05.py`,
+  `run_benchmarks.py` with `--views list,grid`)
+- `tools/probes/` — live Wayland interaction probe (`zf04_live_probe.sh`,
+  `zf05_live_probe.py`) and native Omarchy/AT-SPI probes (`zf04_native_probe.sh`)
+  plus cooperating probes; `tools/zf-pointer` includes mouse wheel and
+  touchpad-style `scroll-pixel` injection
 - `docs/evidence/zf02/` — preserved ZF-02 captures, probes, journal, benchmarks
 - `docs/evidence/zf03/` — preserved ZF-03 native UI captures, feature probes, repeated explorer and copy benchmarks, packaging verification
 - `docs/evidence/zf04/` — ZF-04 native UI captures, live Wayland + native AT-SPI probes, repeated explorer and preview/thumbnail/Navigator benchmarks

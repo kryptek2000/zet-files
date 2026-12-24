@@ -1,0 +1,7 @@
+{
+  "fixture": "/tmp/zet-zf05-bench-q96arpql/fixture",
+  "duplicates": {"cold_ms": 214.685, "warm_ms": 212.096, "groups": 2561, "reclaimable_estimate": 10218152},
+  "storage": {"cold_ms": 43.577, "warm_ms": 39.377, "nodes": 10157, "logical_bytes": 11418570, "allocated_bytes": 41533440},
+  "compare": {"cold_ms": 366.328, "warm_ms": 380.386, "entries": 5000, "content_verified": 5000},
+  "collections_filter": {"cold_ms": 16.279, "warm_ms": 17.730, "matched": 5000}
+}
